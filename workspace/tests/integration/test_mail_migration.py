@@ -18,6 +18,8 @@ def test_mail_schema_migration_round_trip(db):
     migration = _load_migration("0309-Add-canonical-Mail-API-*.py")
     successor = _load_migration("0310-Add-personal-Calendar-*.py")
     groupware = _load_migration("0311-Store-groupware-credentials-*.py")
+    omitted_attachments = _load_migration("0312-Track-omitted-mail-attachments-*.py")
+    omitted_attachments.downgrade(db)
     groupware.downgrade(db)
     successor.downgrade(db)
     migration.downgrade(db)
@@ -47,6 +49,7 @@ def test_mail_schema_migration_round_trip(db):
         migration.upgrade(db)
         successor.upgrade(db)
         groupware.upgrade(db)
+        omitted_attachments.upgrade(db)
 
     assert db.execute(
         """
@@ -75,3 +78,12 @@ def test_mail_schema_migration_round_trip(db):
     assert db.execute(
         "SELECT to_regprocedure('mail_outgoing_wakeup()')"
     ).fetchone() == ("mail_outgoing_wakeup()",)
+    assert db.execute(
+        """
+        SELECT column_default, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'm_mail_messages'
+          AND column_name = 'attachments_not_loaded'
+        """
+    ).fetchone() == ("false", "NO")

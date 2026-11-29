@@ -95,8 +95,12 @@ The endpoint must resolve to public IP addresses and present a trusted certifica
 The worker imports incoming mail and attachments even when SMTP is unavailable.
 The account reports the SMTP error until sending becomes available again.
 IMAP synchronization accepts up to 512 folders and processes bounded batches.
-Messages larger than 16 MiB of raw mail data are skipped. Mail operations on
-the imported copy are local to Workspace.
+When the provider reports a message larger than 16 MiB, Workspace imports the
+headers and supported text and HTML sections within the byte budget. For
+omitted files, the message and its realtime snapshot expose
+`attachments_not_loaded: true`. Clients can display an attachment notice from
+this read-only field. An absent field in an older event is equivalent to
+`false`. Mail operations on the imported copy are local to Workspace.
 
 The password never appears in an API response or event. Disconnect with
 `{"disabled": true}` and reconnect with `disabled: false` plus a new

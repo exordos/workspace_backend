@@ -50,7 +50,9 @@ def test_mailbox_reads_without_marking_seen_and_ignores_old_wildcard_match():
     client.response.return_value = "UIDVALIDITY", [b"200"]
     client.uid.side_effect = [
         ("OK", [b"7"]),
+        ("OK", [b"2 (UID 7 RFC822.SIZE 8)"]),
         ("OK", [(b"2 (BODY[] {8}", b"new mail"), b" UID 7 FLAGS (\\Flagged))"]),
+        ("OK", [None]),
         ("OK", [None]),
     ]
     mailbox = groupware_mail.Mailbox(client)
@@ -71,10 +73,84 @@ def test_mailbox_reads_without_marking_seen_and_ignores_old_wildcard_match():
 def test_mailbox_skips_messages_beyond_the_download_limit(monkeypatch):
     monkeypatch.setattr(groupware_mail, "MAX_MESSAGE_BYTES", 8)
     client = mock.Mock()
-    client.uid.return_value = "OK", [(b"1 (UID 7 BODY[]<0>", b"some bytes"), b")"]
+    client.uid.side_effect = [
+        ("OK", [b"1 (UID 7 RFC822.SIZE 8)"]),
+        ("OK", [(b"1 (UID 7 BODY[]<0>", b"some bytes"), b")"]),
+    ]
     with pytest.raises(groupware_mail.MessageTooLarge) as failure:
         groupware_mail.Mailbox(client).fetch(7)
     assert failure.value.downloaded_bytes == len(b"some bytes")
+
+
+def test_mailbox_imports_text_and_html_of_oversized_mail_without_files():
+    client = mock.Mock()
+    oversized = 32 * 1024 * 1024
+    headers = b"From: sender@example.test\r\nSubject: Large mail\r\n\r\n"
+    plain = b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+    html = b"Content-Type: text/html; charset=utf-8\r\n\r\n"
+    structure = (
+        b'(("APPLICATION" "OCTET-STREAM" NIL NIL NIL "BASE64" 33554432 NIL '
+        b'("ATTACHMENT" ("FILENAME" "sample.bin")))'
+        b'(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 8 1)'
+        b'("TEXT" "HTML" NIL NIL NIL "7BIT" 15 1)'
+        b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 14 1) "ALTERNATIVE")'
+        b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 11 1) "MIXED")'
+    )
+
+    def literal(label, data):
+        return "OK", [(label + b" {%d}" % len(data), data), b")"]
+
+    def fetch(command, uid, attributes):
+        assert command == "FETCH"
+        if attributes == "(UID RFC822.SIZE)":
+            oversized_row = f"1 (RFC822.SIZE {oversized} UID 7)".encode()
+            if uid == "7":
+                return "OK", [oversized_row]
+            return "OK", [oversized_row, b"2 (UID 8 RFC822.SIZE 8)"]
+        if uid == "7":
+            if "BODYSTRUCTURE" in attributes:
+                return literal(
+                    b"1 (UID 7 FLAGS (\\Seen) BODYSTRUCTURE "
+                    + structure
+                    + b" BODY[HEADER]",
+                    headers,
+                )
+            for section, data in (
+                ("2.1.MIME", plain),
+                ("2.2.MIME", html),
+                ("2.1", b"the body"),
+                ("2.2", b"<p>the body</p>"),
+                ("3.MIME", plain),
+                ("3", b"second part"),
+            ):
+                if f"BODY.PEEK[{section}]" in attributes:
+                    return literal(f"1 (UID 7 BODY[{section}]".encode(), data)
+            raise imaplib.IMAP4.abort("IMAP response exceeds the configured limit")
+        return "OK", [(b"2 (UID 8 FLAGS () BODY[]<0> {8}", b"new mail"), b")"]
+
+    client.uid.side_effect = fetch
+    mailbox = groupware_mail.Mailbox(client)
+    message = mailbox.fetch(7)
+    assert message.attachments_not_loaded
+    assert message.read
+    parsed = groupware_content.parse_mail(
+        message.content, body_sections_only=message.body_sections_only
+    )
+    assert parsed.subject == "Large mail"
+    assert parsed.from_address == "sender@example.test"
+    assert [(part.KIND, part.content) for part in parsed.payload.parts] == [
+        ("text", "the body"),
+        ("html", "<p>the body</p>"),
+        ("text", "second part"),
+    ]
+    assert not parsed.attachments
+    assert all(
+        "BODY.PEEK[1" not in call.args[2]
+        and "BODY.PEEK[]" not in call.args[2]
+        and "BODY.PEEK[2.3" not in call.args[2]
+        for call in client.uid.call_args_list
+    )
+    assert mailbox.fetch(8) == groupware_mail.Message(8, b"new mail", False, False)
 
 
 def test_mailbox_rejects_more_folders_than_the_limit(monkeypatch):
@@ -107,7 +183,10 @@ def test_imap_response_budget_is_checked_before_reading_the_body(
 
 def test_mailbox_does_not_accept_an_unexpected_message_uid():
     client = mock.Mock()
-    client.uid.return_value = "OK", [(b"1 (UID 8 BODY[] {4}", b"mail"), b")"]
+    client.uid.side_effect = [
+        ("OK", [b"1 (UID 7 RFC822.SIZE 4)"]),
+        ("OK", [(b"1 (UID 8 BODY[] {4}", b"mail"), b")"]),
+    ]
 
     with pytest.raises(imaplib.IMAP4.error, match="Unexpected mail message UID"):
         groupware_mail.Mailbox(client).fetch(7)

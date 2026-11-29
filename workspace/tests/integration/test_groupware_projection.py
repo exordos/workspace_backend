@@ -387,7 +387,11 @@ def test_groupware_connect_sync_disconnect_and_reconnect_api(
     imap.select.return_value = 52
     imap.uids.return_value = [1]
     imap.fetch.return_value = groupware_mail.Message(
-        1, b"Subject: private\r\n\r\nbody", True, False
+        1,
+        b"Subject: private\r\n\r\nbody",
+        True,
+        False,
+        attachments_not_loaded=smtp_available,
     )
     imap_open = mock.Mock(return_value=contextlib.nullcontext(imap))
     smtp_open = mock.Mock(return_value=contextlib.nullcontext(mock.Mock()))
@@ -415,9 +419,17 @@ def test_groupware_connect_sync_disconnect_and_reconnect_api(
         "mail@example.test",
         secret,
     )
-    assert [
-        entry["subject"] for entry in workspace_api.get("/v1/mail/messages/").json()
-    ] == ["private"]
+    (imported,) = workspace_api.get("/v1/mail/messages/").json()
+    assert imported["subject"] == "private"
+    assert imported["payload"]["parts"] == [{"kind": "text", "content": "body"}]
+    assert imported["attachment_urns"] == []
+    assert imported["attachments_not_loaded"] is smtp_available
+    (created_event,) = [
+        item["payload"]
+        for item in workspace_api.get("/v1/events/", params={"page_limit": 100}).json()
+        if item["payload"]["kind"] == "mail.message.created"
+    ]
+    assert created_event["snapshot"]["attachments_not_loaded"] is smtp_available
     assert [
         entry["payload"]["title"]
         for entry in workspace_api.get("/v1/calendar/events/").json()

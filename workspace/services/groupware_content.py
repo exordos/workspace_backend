@@ -54,20 +54,28 @@ def _body_text(part: email.message.MIMEPart) -> str:
         return data.decode("utf-8", errors="replace")
 
 
-def parse_mail(data: bytes) -> IncomingMail:
+def parse_mail(data: bytes, *, body_sections_only: bool = False) -> IncomingMail:
     parsed = typing.cast(
         email.message.EmailMessage,
         email.parser.BytesParser(policy=email.policy.default).parsebytes(data),
     )
     parts: list[mail_payloads.TextPart | mail_payloads.HtmlPart] = []
-    plain = parsed.get_body(preferencelist=("plain",))
-    html = parsed.get_body(preferencelist=("html",))
-    if plain is not None:
-        parts.append(mail_payloads.TextPart(content=_body_text(plain)))
-    if html is not None:
-        parts.append(mail_payloads.HtmlPart(content=_body_text(html)))
+    bodies: collections.abc.Iterator[email.message.MIMEPart]
+    if body_sections_only:
+        bodies = parsed.iter_parts()
+    else:
+        bodies = (
+            part
+            for subtype in ("plain", "html")
+            if (part := parsed.get_body(preferencelist=(subtype,))) is not None
+        )
+    for part in bodies:
+        if part.get_content_subtype() == "plain":
+            parts.append(mail_payloads.TextPart(content=_body_text(part)))
+        else:
+            parts.append(mail_payloads.HtmlPart(content=_body_text(part)))
     attachments = []
-    for part in parsed.walk():
+    for part in () if body_sections_only else parsed.walk():
         content = part.get_payload(decode=True)
         if not isinstance(content, bytes):
             continue

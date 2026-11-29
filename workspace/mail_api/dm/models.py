@@ -124,6 +124,9 @@ class MailMessage(
         types.TypedList(types.String(min_length=1, max_length=4096)),
         default=list,
     )
+    attachments_not_loaded = properties.property(
+        types.Boolean(), default=False, read_only=True
+    )
     sent_at = properties.property(
         types.AllowNone(types.UTCDateTimeZ()),
         default=None,
