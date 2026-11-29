@@ -113,6 +113,7 @@ nav:
       - en/diagrams/sequence/external/README.md
       - en/diagrams/sequence/worker_flows/README.md
     - Operations and testing:
+      - en/backend_log_retention.md
       - en/diagrams/sequence/worker_flows/migration_release_runbook.md
       - en/messenger_regression_test_plan.md
   - Русский:

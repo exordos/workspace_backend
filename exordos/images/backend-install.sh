@@ -112,9 +112,18 @@ done
 sudo rm -f /etc/nginx/sites-enabled/default
 disable_packaged_nginx_service
 
-# Keep duplicate syslog archives from exhausting the managed guest root disk.
-sudo install -m 0644 "$GC_PATH/exordos/images/workspace-rsyslog.logrotate" /etc/logrotate.d/rsyslog
-sudo install -d -m 0755 /etc/systemd/system/logrotate.timer.d
-sudo install -m 0644 "$GC_PATH/exordos/images/workspace-logrotate-timer.conf" /etc/systemd/system/logrotate.timer.d/workspace.conf
+# Replace the package rules for these paths so logrotate reads each log once.
+sudo install -m 0644 "$GC_PATH/exordos/images/workspace-rsyslog.logrotate" \
+    /etc/logrotate.d/rsyslog
+sudo install -m 0644 "$GC_PATH/exordos/images/workspace-nginx.logrotate" \
+    /etc/logrotate.d/nginx
+sudo install -D -m 0644 "$GC_PATH/exordos/images/workspace-logrotate-timer.conf" \
+    /etc/systemd/system/logrotate.timer.d/workspace.conf
+sudo install -D -m 0644 "$GC_PATH/exordos/images/workspace-logrotate-service.conf" \
+    /etc/systemd/system/logrotate.service.d/workspace.conf
+sudo install -m 0755 "$GC_PATH/exordos/images/workspace-prune-log-archives.py" \
+    /usr/local/bin/workspace-prune-log-archives
+sudo install -D -m 0644 "$GC_PATH/exordos/images/workspace-journald.conf" \
+    /etc/systemd/journald.conf.d/50-workspace.conf
 sudo systemctl daemon-reload
 sudo systemctl enable logrotate.timer
