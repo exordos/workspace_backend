@@ -6,42 +6,33 @@
 import contextlib
 import datetime
 import logging
+import threading
 import types
 import uuid as sys_uuid
 
+import pytest
+
 from workspace.cmd import messenger_worker
 from workspace.common import messenger_worker_opts
+from workspace.common import mutation_journal_opts
 from workspace.services.messenger_workers import agents
 from workspace.services.messenger_workers import projection_wakeup
 from workspace.services.messenger_workers import v2_projection
 
 
-def test_stream_counter_snapshot_accepts_no_default_topic(monkeypatch):
+@pytest.fixture(autouse=True)
+def _no_pending_publications(monkeypatch):
+    monkeypatch.setattr(agents.publication, "publish_pending", lambda _session: 0)
+
+
+def test_legacy_stream_counter_task_only_queues_independent_recount():
     project_uuid = sys_uuid.uuid4()
     stream_uuid = sys_uuid.uuid4()
     user_uuid = sys_uuid.uuid4()
     calls = []
-    monkeypatch.setattr(
-        v2_projection,
-        "_refresh_recipient_counters",
-        lambda *args: calls.append(("refresh", args)),
+    session = types.SimpleNamespace(
+        execute=lambda query, values: calls.append((query, values))
     )
-    monkeypatch.setattr(
-        v2_projection,
-        "_emit_unread_snapshots",
-        lambda *args: calls.append(("emit", args)),
-    )
-    monkeypatch.setattr(
-        v2_projection,
-        "_enqueue_folder_outbox_events",
-        lambda *args, **kwargs: calls.append(("folder", args, kwargs)),
-    )
-    monkeypatch.setattr(
-        v2_projection,
-        "_try_lock_project_event_tail",
-        lambda *args: calls.append(("lock", args)),
-    )
-    session = types.SimpleNamespace(execute=lambda *_args, **_kwargs: None)
 
     v2_projection._process_read_counters(
         session,
@@ -60,10 +51,12 @@ def test_stream_counter_snapshot_accepts_no_default_topic(monkeypatch):
         },
     )
 
-    assert calls[0][0] == "refresh"
-    assert calls[0][1][3] is None
-    assert calls[-1][0] == "emit"
-    assert calls[-1][1][3] is None
+    assert len(calls) == 1
+    query, values = calls[0]
+    assert "INSERT INTO messenger_counter_updates" in query
+    assert "count(" not in query.lower()
+    assert "last_message_uuid" not in query
+    assert values == (True, project_uuid, user_uuid, stream_uuid)
 
 
 def test_projection_worker_count_is_bounded_and_defaults_to_four():
@@ -104,7 +97,10 @@ def test_worker_entrypoint_builds_one_primary_and_projection_only_peers():
             "v2_projection_workers", group=messenger_worker.DOMAIN
         )
 
-    assert len(services) == 4
+    assert len(services) == 6
+    *services, publisher, counter = services
+    assert isinstance(counter, agents.MessengerCounterAgent)
+    assert isinstance(publisher, agents.MessengerPublicationAgent)
     assert [service._projection_only for service in services] == [
         False,
         True,
@@ -137,6 +133,31 @@ def test_projection_only_worker_sleeps_only_after_an_empty_cycle(monkeypatch):
     assert sleeps == [0.5]
 
 
+def test_owned_dispatcher_cannot_run_slow_summary_or_presence_maintenance(monkeypatch):
+    messenger_worker.CONF.set_override(
+        "enabled", True, group=mutation_journal_opts.DOMAIN
+    )
+    try:
+        services = messenger_worker.build_worker_services()
+        dispatcher, maintenance, counter = services
+        assert isinstance(counter, agents.MessengerCounterAgent)
+        assert dispatcher._v2_projection_enabled and dispatcher._projection_only
+        assert (
+            not maintenance._v2_projection_enabled and not maintenance._projection_only
+        )
+        monkeypatch.setattr(dispatcher, "_run_v2_projection_tasks", lambda: True)
+
+        def forbidden():
+            raise AssertionError("Coordinator must not run a blocking summary request")
+
+        monkeypatch.setattr(dispatcher, "_summarize_one_topic", forbidden)
+        dispatcher._iteration()
+    finally:
+        messenger_worker.CONF.clear_override(
+            "enabled", group=mutation_journal_opts.DOMAIN
+        )
+
+
 def test_projection_worker_waits_for_database_notification(monkeypatch):
     waits = []
     wakeup = types.SimpleNamespace(
@@ -157,7 +178,10 @@ def test_projection_worker_waits_for_database_notification(monkeypatch):
     assert waits == [0.5]
 
 
-def test_projection_queue_wakeup_reuses_listener_connection(monkeypatch):
+@pytest.mark.parametrize("mutations", [False, True])
+def test_projection_queue_wakeup_closes_listener_before_returning(
+    monkeypatch, mutations
+):
     executed = []
     closed = []
     delivered = []
@@ -179,21 +203,135 @@ def test_projection_queue_wakeup_reuses_listener_connection(monkeypatch):
     connection = Connection()
     connections = []
 
-    def connect(db_url, *, autocommit):
+    def connect(db_url, *, autocommit, **kwargs):
         connections.append((db_url, autocommit))
         return connection
 
     monkeypatch.setattr(projection_wakeup.psycopg, "connect", connect)
-    wakeup = projection_wakeup.ProjectionQueueWakeup("postgresql://test")
+    wakeup = projection_wakeup.ProjectionQueueWakeup(
+        "postgresql://test", mutations=mutations
+    )
 
     assert wakeup.wait(0.5) is True
+    assert closed == [True]
     assert wakeup.wait(0.5) is True
     wakeup.close()
 
-    assert connections == [("postgresql://test", True)]
-    assert executed == [f"LISTEN {projection_wakeup.CHANNEL}"]
-    assert delivered == ["1", "1", "4", "1", "1", "4"]
-    assert closed == [True]
+    assert connections == [("postgresql://test", True)] * 2
+    assert (
+        executed
+        == (
+            [f"LISTEN {projection_wakeup.CHANNEL}"]
+            + (["LISTEN workspace_mutation_commands"] if mutations else [])
+        )
+        * 2
+    )
+    assert delivered == ["1", "1"]
+    assert closed == [True, True]
+
+
+@pytest.mark.parametrize("fail_at", ["projection", "mutation", "notifies"])
+def test_projection_wakeup_closes_failed_connection_and_resubscribes(
+    monkeypatch, fail_at
+):
+    connections = []
+    subscriptions = []
+
+    class Connection:
+        closed = False
+
+        def execute(self, query):
+            subscriptions.append(query)
+            if len(connections) == 1 and fail_at in query:
+                raise RuntimeError("disconnected during LISTEN")
+
+        def notifies(self, **kwargs):
+            if len(connections) == 1 and fail_at == "notifies":
+                raise RuntimeError("disconnected while waiting")
+            yield object()
+
+        def close(self):
+            self.closed = True
+
+    def connect(*args, **kwargs):
+        connection = Connection()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(projection_wakeup.psycopg, "connect", connect)
+    wakeup = projection_wakeup.ProjectionQueueWakeup(
+        "postgresql://test", mutations=True
+    )
+    assert wakeup.wait(0.001) is False
+    assert connections[0].closed
+    assert wakeup.wait(0.001) is True
+    assert all(connection.closed for connection in connections)
+    assert subscriptions[-2:] == [
+        "LISTEN workspace_projection_tasks",
+        "LISTEN workspace_mutation_commands",
+    ]
+
+
+def test_projection_wakeup_close_waits_for_owner_and_prevents_new_connections(
+    monkeypatch,
+):
+    waiting = threading.Event()
+    release = threading.Event()
+    closed_by = []
+
+    class Connection:
+        def execute(self, query):
+            pass
+
+        def notifies(self, **kwargs):
+            waiting.set()
+            assert release.wait(2)
+            yield from ()
+
+        def close(self):
+            closed_by.append(threading.get_ident())
+
+    monkeypatch.setattr(
+        projection_wakeup.psycopg, "connect", lambda *a, **k: Connection()
+    )
+    wakeup = projection_wakeup.ProjectionQueueWakeup("postgresql://test")
+    owner = threading.Thread(target=wakeup.wait, args=(0.5,))
+    closer = threading.Thread(target=wakeup.close)
+    owner.start()
+    try:
+        assert waiting.wait(2)
+        closer.start()
+        closer.join(0.02)
+        assert closer.is_alive()
+    finally:
+        release.set()
+        owner.join(2)
+        if closer.ident is not None:
+            closer.join(2)
+    assert not owner.is_alive() and not closer.is_alive()
+    assert closed_by == [owner.ident]
+    assert wakeup.wait(0.5) is False
+    assert closed_by == [owner.ident]
+
+
+def test_mutation_runtime_initialization_does_not_open_listener(monkeypatch):
+    from workspace.services.messenger_workers import mutation_runtime
+
+    connects = []
+    monkeypatch.setattr(agents.mutation_journal_opts, "enabled", lambda: True)
+    runtime = types.SimpleNamespace(tick=lambda: True, close=lambda: None)
+    monkeypatch.setattr(mutation_runtime, "MutationRuntime", lambda **kwargs: runtime)
+    monkeypatch.setattr(
+        projection_wakeup.psycopg, "connect", lambda *a, **k: connects.append(True)
+    )
+    worker = agents.MessengerWorkerAgent(
+        v2_projection_enabled=True,
+        projection_only=True,
+        v2_projection_db_url="postgresql://test",
+    )
+    assert worker._run_v2_projection_tasks() is True
+    assert connects == []
+    worker.stop()
 
 
 def test_projection_pass_keeps_earlier_progress_after_event_lock_contention(
@@ -472,3 +610,62 @@ def test_projection_metrics_log_surfaces_partition_activity(
     assert "event_lock_contention=2" in caplog.text
     assert "claim_ms_avg=2.500 claim_ms_max=4.000" in caplog.text
     assert "processing_ms_avg=5.000 task_age_max_s=3.000" in caplog.text
+
+
+def test_publication_has_an_independent_service_even_with_one_projection_worker():
+    messenger_worker.CONF.set_override(
+        "v2_projection_workers", 1, group=messenger_worker.DOMAIN
+    )
+    messenger_worker.CONF.set_override(
+        "enabled", False, group=mutation_journal_opts.DOMAIN
+    )
+    try:
+        services = messenger_worker.build_worker_services()
+        publishers = [
+            service
+            for service in services
+            if isinstance(service, agents.MessengerPublicationAgent)
+        ]
+        assert len(publishers) == 1
+        assert publishers[0]._iter_min_period == 0.1
+        assert len(services) == 3
+    finally:
+        messenger_worker.CONF.clear_override(
+            "v2_projection_workers", group=messenger_worker.DOMAIN
+        )
+        messenger_worker.CONF.clear_override(
+            "enabled", group=mutation_journal_opts.DOMAIN
+        )
+
+
+def test_publication_service_commits_each_pass_and_retries(monkeypatch):
+    calls = []
+
+    @contextlib.contextmanager
+    def session_context():
+        calls.append("begin")
+        try:
+            yield object()
+        except Exception:
+            calls.append("rollback")
+            raise
+        else:
+            calls.append("commit")
+
+    monkeypatch.setattr(agents, "database_session_context", session_context)
+    worker = agents.MessengerPublicationAgent(iter_min_period=0, iter_pause=0)
+    monkeypatch.setattr(agents.publication, "publish_pending", lambda session: 0)
+    worker._iteration()
+    assert calls == ["begin", "commit"]
+    calls.clear()
+
+    def failed(session):
+        raise RuntimeError("transient publication failure")
+
+    monkeypatch.setattr(agents.publication, "publish_pending", failed)
+    worker._loop_iteration()
+    assert calls == ["begin", "rollback"]
+    calls.clear()
+    monkeypatch.setattr(agents.publication, "publish_pending", lambda session: 1)
+    worker._iteration()
+    assert calls == ["begin", "commit"]

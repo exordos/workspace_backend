@@ -3,10 +3,9 @@
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
-push-device registrations, and REST events all use `workspace-api`.
-Standalone Mail, Calendar, and External Users endpoints are not part of this
-release. Provider-neutral external account, chat, operation, policy, health,
-and bridge-instance resources are part of the Messenger API.
+push-device registrations, Mail, Calendar, and REST events all use
+`workspace-api`. Mail and Calendar share Workspace external accounts and
+the existing realtime cursor.
 
 Native Messenger resources, membership, user state, events, provider mappings,
 and client settings are canonical in PostgreSQL. The existing provenance fields
@@ -18,10 +17,12 @@ Direct local services:
 
 ```text
 Messenger REST API:  http://127.0.0.1:21084/v1/messenger
+Mail REST API:       http://127.0.0.1:21084/v1/mail
 Events WebSocket:    ws://127.0.0.1:21082/v1/events/ws
 Workspace REST API:  http://127.0.0.1:21084/v1
 Worker:              workspace-messenger-worker
-History importer:    workspace-history-import
+Zulip incoming:      workspace-zulip-incoming
+Zulip history:       workspace-zulip-history
 Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```
 
@@ -32,13 +33,14 @@ the path:
 ```text
 Workspace REST root: /api/workspace/v1/...
 Messenger REST:      /api/workspace/v1/messenger/...
+Mail REST:           /api/workspace/v1/mail/...
 Events REST:         /api/workspace/v1/events/...
 Events WebSocket:    /api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>
 OpenAPI spec:        /api/workspace/specifications/3.0.3
 ```
 
 All REST requests under `/api/workspace/`, including
-`/api/workspace/v1/messenger/`, are proxied to `workspace-api` on
+`/api/workspace/v1/messenger/` and `/api/workspace/v1/mail/`, are proxied to `workspace-api` on
 `127.0.0.1:21084` without changing the public URL structure. The exact nginx
 location `/api/workspace/v1/events/ws` is proxied to the websocket service
 endpoint `/v1/events/ws` on `127.0.0.1:21082`.
@@ -265,6 +267,10 @@ authoritative snapshots before starting a new cursor.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/workspace/v1/` | List routes below `/api/workspace/v1/`. |
+| `GET` | `/api/workspace/v1/mail/` | See [Mail resources and actions](mail_api.md). |
+| `GET` | `/api/workspace/v1/calendar/` | See [Calendar resources and actions](calendar_api.md). |
+| `GET`, `POST` | `/api/workspace/v1/external_accounts/` | List or create external accounts. |
+| `GET`, `PUT`, `DELETE` | `/api/workspace/v1/external_accounts/{account_uuid}` | Read, update or delete an account. |
 | `GET` | `/api/workspace/v1/messenger/` | List Messenger routes below `/api/workspace/v1/messenger/`. |
 | `GET` | `/api/workspace/v1/messenger/server_settings` | Return Zulip-like server settings. |
 | `GET` | `/api/workspace/v1/messenger/server_settings/` | Same as above; trailing slash is supported. |
@@ -512,9 +518,11 @@ Responses hide `project_id` and `user_uuid`.
 | `background_color_value` | integer `0..2^32-1` or `null` | no | no | ARGB color value. |
 | `unread_count` | integer | no | yes | Aggregated active unread count. Muted traffic is excluded. |
 | `system_type` | `all`, `created`, or `null` | no | yes | System folder type; defaults to `created`. |
-| `folder_items` | array | no | yes | Nested folder items from the view. |
+| `folder_items` | array | no | yes | Nested folder items. `folder_uuid` identifies the enclosing folder in system and user-created folders. |
 | `created_at` | datetime | no | yes | Creation time. |
 | `updated_at` | datetime | no | yes | Update time. |
+
+The same `folder_uuid` field is used in `folder_items` inside folder events.
 
 Create request:
 
@@ -746,33 +754,25 @@ Supported source payloads:
 ```json
 {
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  }
+  "provider_uuid": null,
+  "provider_identity": null
 }
 ```
 
 ```json
 {
   "source_name": "zulip",
-  "source": {
-    "kind": "zulip",
-    "stream_id": 123,
-    "server_url": "https://zulip.example.com",
-    "topic_name": null,
-    "message_id": null
-  }
+  "provider_uuid": "11111111-1111-5111-8111-111111111111",
+  "provider_identity": "123"
 }
 ```
 
-The `zulip` payload shape is provider provenance. An enrolled Zulip runtime
-populates it through the private Provider HTTP API; the browser contract hides
-raw provider protocol identifiers, credentials, and synchronization state.
+Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
 
 | Field | Type | Required on create | Read-only | Description |
 | --- | --- | --- | --- | --- |
 | `uuid` | UUID | no | yes | Stream identifier. |
-| `name` | string, max 255 | yes | no | Stream name. |
+| `name` | string, max 2048 | yes | no | Stream name. |
 | `description` | string, max 255 | no | no | Stream description; defaults to an empty string. |
 | `project_id` | UUID | no | yes | IAM project scope. |
 | `owner` | UUID | no | yes | Owner from the user stream view. |
@@ -780,12 +780,14 @@ raw provider protocol identifiers, credentials, and synchronization state.
 | `role` | `guest`, `member`, `moderator`, `administrator`, `owner` | no | yes | Current user's role. |
 | `encryption` | boolean | no | creation-only | Shared flag; defaults to `false`, set only at creation and immutable afterwards. |
 | `current_encryption_key_uuid` | UUID or `null` | conditional | announcement-managed | Required at creation when `encryption` is `true`; otherwise absent or `null`. Later changed only by `key_announced`. |
+| `allow_key_sharing_by_holders` | boolean | no | owner-only update | Shared client key-sharing policy; defaults to `false`. Set with stream `PUT`, not on creation. |
 | `notification_mode` | `mentions_only`, `muted`, `all_messages` | no | user-scoped action-managed | Current user's stream notification mode; defaults to `all_messages`. |
 | `unread_count` | integer | no | yes | Current user's raw unread count. |
 | `active_unread_count` | integer | no | yes | Current user's unread count eligible under the effective stream/topic notification modes. |
 | `passive_unread_count` | integer | no | yes | Current user's remaining unread count from muted notification traffic. |
 | `source_name` | `native`, `zulip` | no | no | Source name; defaults to `native`. |
-| `source` | object | no | no | Source payload; defaults to `{"kind": "native"}`. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | boolean | no | no | Invite-only stream flag. |
 | `announce` | boolean | no | no | Announcement stream flag. |
 | `direct_user_uuid` | UUID | conditional | creation-only | Required for a private stream. Direct-chat counterpart; equals the current user UUID only for a self chat. |
@@ -806,9 +808,8 @@ Create request:
   "name": "Engineering",
   "description": "Engineering workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -821,9 +822,8 @@ Direct chat create request:
   "name": "Direct",
   "description": "Private workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -835,9 +835,8 @@ Self chat create request:
   "name": "Personal notes",
   "description": "",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -852,15 +851,7 @@ identity check. Native Workspace has no private-group mode: every private stream
 requires a non-null `direct_user_uuid`. Creating a stream with `private: true`
 without a peer returns HTTP `400`.
 
-Direct membership is immutable. Its bindings must equal the unique users in
-the identity pair: one binding for a self chat and two for an ordinary direct
-chat. Adding or removing participants and updating a binding role returns HTTP
-`400`. Deleting a self-chat stream also returns HTTP `400` so message history
-cannot be replaced by deleting and recreating the deterministic identity.
-`source_name` must match `source.kind` when a stream is created. Both source
-fields, `direct_user_uuid`, `private`, and the internal `private_index` are
-immutable for every stream; attempts to change them return HTTP `400`.
-An ordinary stream cannot be converted into a private stream.
+`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
 
 Stream notification mode request:
 
@@ -932,6 +923,21 @@ Content-Type: application/json
 `source_name` is one shared `native` or `zulip` value for the whole stream, identical for all participants. A Zulip stream cannot enable `encryption: true`, and cannot accept `e2ee` messages. Public stream creation is native-only; provider-managed Zulip streams retain `encryption: false`.
 
 After creation, `encryption` is immutable. `PUT` rejects both `encryption` and `current_encryption_key_uuid`, including unchanged values. Only an `owner` may send `key_announced`; the message and new current UUID commit atomically. An announcement is allowed even when `encryption` is `false` and changes only the current UUID, not the flag. A newly created unencrypted stream returns `current_encryption_key_uuid: null`.
+
+`allow_key_sharing_by_holders` is a stream-wide boolean that defaults to `false`. Clients use it to decide who can answer a key request. With `false`, only the stream owner may share the requested key. With `true`, any stream participant holding that key may share it.
+
+The canonical stream owner (`owner` UUID) may update this field. A binding role of `owner` or `administrator` does not grant this permission. Including the field as a non-owner returns `403`, even when its value is unchanged. Values must be JSON booleans; `null`, strings and numbers return `400`. Omitting the field from a metadata `PUT` preserves its current value, so existing callers do not need to send it.
+
+The field is present in stream create/list/get/update responses and newly generated `stream.created` and `stream.updated` snapshots, through both REST event catch-up and WebSocket delivery. The event envelope, `schema_version: 1`, WebSocket subprotocol and epoch cursor are unchanged. Saved events from before this field was introduced may omit it; clients must treat an absent field as `false` and ignore unknown fields. This policy is enforced by clients when answering key requests; older clients do not enforce it until updated.
+
+```http
+PUT /api/workspace/v1/messenger/streams/6f4dd690-6b6c-4d32-9abb-3771650b89b7
+Content-Type: application/json
+
+{
+  "allow_key_sharing_by_holders": true
+}
+```
 
 ## Stream Bindings
 
@@ -1013,7 +1019,8 @@ to the current IAM user through current stream membership.
 | `summary_system_prompt` | string, max 16384, or `null` | no | action-managed | Topic-specific LLM system prompt; `null` selects the application default. |
 | `summary_reasoning_effort` | `off`, `minimal`, `low`, `medium`, `high`, or `null` | no | action-managed | Per-summary reasoning choice; `off` explicitly disables reasoning, while `null` omits the provider option. Used only when the selected endpoint declares reasoning support. |
 | `source_name` | `native`, `zulip` | no | no | Topic source name; defaults to `native` when omitted. |
-| `source` | object | no | no | Topic source payload. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | object or `null` | no | yes | Provider badge for provider-backed topics; `null` for native topics. |
 | `delivery` | object or `null` | no | yes | Current provider command delivery projection. |
 | `created_at` | datetime | no | yes | Creation time. |
@@ -1252,9 +1259,13 @@ in `active_unread_count`; all remaining raw unread messages stay in
 `passive_unread_count`.
 
 For provider-backed Zulip streams and topics, notification actions are queued
-for the provider in the same transaction. Provider updates are applied back to
-Workspace with a per-setting timestamp, so an older update cannot replace a
-newer one.
+for the provider in the same transaction. Existing workers send them to Zulip
+and retry normal delivery failures. Changes from Zulip return through the
+existing realtime and catalog synchronization paths. The last processed change
+wins; there is no ordering guarantee between clicks in the two applications.
+Zulip has one channel mute flag: both Workspace `mentions_only` and `muted` send
+that flag, while Workspace retains its stricter local `muted` choice until the
+channel is unmuted in Zulip.
 
 Topic read action:
 
@@ -1287,7 +1298,9 @@ Realtime side effects:
 
 ### Message payloads {#message-payloads}
 
-All six `kind` values are allowed regardless of the stream encryption flag, except `e2ee` is forbidden in a Zulip stream. Every field shown in a payload example is required; unknown fields are rejected. `key_uuid` and `request_message_uuid` must be UUIDs. Device identifiers and names are opaque strings of at most 255 characters.
+See [Native Messenger polls](../messenger_polls.md) for the `poll` payload, `poll_state`, voting actions, visibility and pagination.
+
+Polls require a native stream without encryption. The other six `kind` values are independent of the stream encryption flag, except that Zulip streams reject `e2ee`. Unknown payload fields are rejected. `key_uuid` and `request_message_uuid` must be UUIDs. Device identifiers and names are opaque strings of at most 255 characters.
 
 Markdown `content` is a non-empty string of at most 40,000 characters. `e2ee.content` allows up to 213,336 characters: enough for Base64 of a length-preserving cipher applied to 40,000 characters encoded with up to four UTF-8 bytes each. `key_grant.content` is non-empty and limited to 40,000 characters. `key_request.public_key` is the requesting device public key, not the symmetric stream key; it is non-empty and limited to 2048 characters. Content and public keys pass through unchanged; the backend does not trim, validate Base64, encrypt, decrypt or store plaintext secret keys.
 
@@ -1391,7 +1404,8 @@ syntax. The URL part is a Workspace URN:
 | `reactions` | object | no | yes | Aggregated reaction counts keyed by `emoji_name`. |
 | `reaction_users` | object | no | yes | Complete persisted user UUID lists for bounded reaction groups, keyed by `emoji_name`. An empty object or missing key means count-only; lists are never partial. |
 | `source_name` | `native`, `zulip` | no | no | Message source name; the public API defaults it to `native` when omitted. |
-| `source` | object | no | no | Message source payload; defaults to `{"kind": "native"}`. Zulip `message_id` can be `null` until outbound sync succeeds. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | object or `null` | no | yes | Provider badge inherited from the selected provider-backed stream. |
 | `delivery` | object or `null` | no | yes | Current create/update/delete delivery projection. |
 | `created_at` | datetime | no | yes | Creation time. |
@@ -1424,9 +1438,8 @@ Response example:
     "content": "Hello, workspace"
   },
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "user_uuid": "11111111-1111-1111-1111-111111111111",
   "read": true,
   "pinned": false,
@@ -1513,7 +1526,7 @@ Realtime side effects:
 | read message or read up to message | `message.read` | `message` | Full user message snapshot returned by the action. |
 | read unread message | `topic.updated`, `stream.updated`, `folder.updated` | `topic`, `stream`, `folder` | Updated unread-count snapshots for the current user. |
 | star or unstar message | `message.updated` | `message` | Full user message snapshot for the current user when the flag changes. |
-| delete message | `message.deleted` | `message` | Deleted message `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`, and `source`, sent to every stream user. |
+| delete message | `message.deleted` | `message` | Deleted message `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`, `provider_uuid`, and `provider_identity`, sent to every stream user. |
 | delete unread message | `topic.updated`, `stream.updated` | `topic`, `stream` | Updated unread-count snapshots for users where the deleted message was unread; UI derives folder aggregates from the stream snapshot. |
 
 ## Drafts {#drafts}
@@ -1659,7 +1672,7 @@ The `reactions` field on message views is an aggregate map:
 ```
 
 The `reaction_users` field exposes complete UUID lists only for small groups
-selected by server configuration. The default per-group threshold is four
+selected by server configuration. The default per-group threshold is five
 users (`[messenger_reactions] user_list_limit`). The client does not send or
 infer the limit:
 
@@ -1679,22 +1692,41 @@ infer the limit:
 }
 ```
 
-Presence of an emoji key guarantees that the list was complete when the
-reaction group was last mutated. If the current count exceeds the configured
-limit, the write removes that key instead of storing a prefix. Historical
-messages are not backfilled and therefore return `reaction_users: {}` until a
-reaction mutation materializes an affected key. Changing the configured limit
-does not rewrite existing snapshots; the next mutation of a group applies the
-new limit. Clients replace the whole map on every REST or realtime message
-snapshot; they must not merge it with a previous value.
+Presence of an emoji key guarantees a complete list. With the default limit,
+groups of one through five users have avatars; groups of six or more expose
+only their count. A zero limit disables all user lists. The reaction projection
+counts every fact but loads user UUIDs only for groups within the limit, using
+the message-scoped covering index. Native writes, imported Zulip snapshots and
+Zulip realtime reactions use this same projection.
+
+Reaction projections replace the stored `reactions` and `reaction_users` maps
+atomically. Recent messages emit the same snapshot in `message.updated`,
+following the existing realtime age window. Groups above the
+limit have no user-list key; lists are never truncated. Existing messages are
+rebuilt once by migration 0260 through the durable reaction projection queue,
+including missing or previously unbounded user lists. The worker rebuilds
+them without another user reaction and without changing reaction facts.
+Subsequent configuration changes apply on the next reaction projection for a
+message. Clients replace the whole map
+on every REST or realtime message snapshot; they must not merge it with a
+previous value or fetch per-message lists to fill absent keys.
 
 Reaction realtime payloads include `uuid`, `project_id`, `message_uuid`,
-`user_uuid`, `emoji_name`, `source_name`, `source`, `provider`, and `delivery`.
+`user_uuid`, `emoji_name`, `source_name`, `provider_uuid`, `provider_identity`, `provider`, and `delivery`.
 They never expose raw `provider_metadata` or `delivery_metadata`. For
 `message_reaction.updated`, `old_message_uuid`, `old_emoji_name`,
-`old_source_name`, and `old_source` describe the previous reaction target.
+`old_source_name`, and `old_provider_uuid` and `old_provider_identity` describe the previous reaction target.
 
 ## Files {#files}
+
+Imported file `provider_identity` values may contain complete provider upload
+paths and can exceed 255 characters, up to 2048 bytes in UTF-8. The byte limit
+also applies to stored file links and keeps the full path below the database index
+entry limit. Oversized paths render a `file path too long` notice without preventing
+message synchronization. File UUIDs remain stable. Other entity identity limits
+are unchanged. Temporary Zulip download links are resolved to authenticated
+upload paths; a currently inaccessible or deleted attachment renders an explicit
+notice without preventing message synchronization.
 
 File bytes and a separate JSON sidecar are stored through the configured
 messenger file storage backend. S3 is the deployed backend; the local backend
@@ -1722,6 +1754,14 @@ current canonical PostgreSQL stream bindings. A newly added
 participant gains access immediately; a removed participant loses it
 immediately without an S3 rewrite.
 
+The same Workspace authorization applies to native chats and chats synchronized
+with a provider. A locally uploaded file is readable by Workspace participants
+as soon as the upload commits, including participants without a linked provider
+account. Imported files use the same rule once their bytes are stored locally.
+Provider upload identities and personal receipts record synchronization only;
+they neither grant access nor delay or revoke Workspace access. No provider
+request or worker round trip is required to authorize a local download.
+
 Files intentionally visible throughout the authenticated Workspace use this
 ACL instead:
 
@@ -1746,7 +1786,7 @@ metadata. Nginx rejects multipart requests larger than `50m` before they reach
 | `uuid` | UUID | no | yes | File identifier. |
 | `project_id` | UUID | no | yes | IAM project scope; hidden in API responses. |
 | `user_uuid` | UUID | no | yes | Owner/uploader. |
-| `stream_uuid` | UUID or `null` | yes | no | Stream that owns a chat file. Required for JSON create and `stream_members` multipart uploads; omitted for multipart uploads with `acl.mode=public`. |
+| `stream_uuid` | UUID or `null` | yes | no | Stream that owns a chat file. Required for JSON create and `stream_members` multipart uploads; omitted for multipart uploads with `acl.mode=owner` or `acl.mode=public`. |
 | `name` | string, max 255 | yes | no | File display name. |
 | `description` | string, max 255 | no | no | File description; defaults to an empty string. |
 | `content_type` | string | yes | no | MIME content type. |
@@ -1797,9 +1837,10 @@ description=Authenticated Workspace-wide file
 ```
 
 For multipart uploads, `file` is required and exactly one scope must be
-provided: either `stream_uuid`, or the JSON form field
-`acl={"mode":"public"}`. Public uploads reject `stream_uuid`; stream uploads
-retain the `stream_members` ACL. `name` defaults to the uploaded filename and
+provided: `stream_uuid`, `acl={"mode":"owner"}`, or
+`acl={"mode":"public"}`. Owner and public uploads reject `stream_uuid`;
+stream uploads retain the `stream_members` ACL. Owner mode is intended for
+private mail attachments. `name` defaults to the uploaded filename and
 `description` defaults to an empty string. The backend stores the bytes, sets
 `content_type` from the uploaded part, calculates `size_bytes`, and writes a
 SHA-256 `hash`. Both modes preserve the same binary plus JSON sidecar layout and
@@ -1885,7 +1926,8 @@ from the current user's visible PostgreSQL event surface.
     "author_uuid": "author-user-uuid",
     "payload": {"kind": "markdown", "content": "Hello"},
     "source_name": "native",
-    "source": {"kind": "native"},
+    "provider_uuid": null,
+    "provider_identity": null,
     "read": true,
     "pinned": false,
     "starred": false,
@@ -1918,7 +1960,7 @@ Messenger entity delete events are minimal:
 - `stream.deleted`, `folder.deleted`, `folder_item.deleted`: `kind`, `uuid`
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name`, `source`
+  `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`
 
 `stream_bindings.created` is a batch action payload:
 
@@ -2161,11 +2203,17 @@ as generated OpenAPI paths. The private Provider contract is maintained
 separately in
 `workspace_provider_api_v1.yaml`.
 
-The Workspace backend element installs `workspace-api`,
-`workspace-messenger-events`, `workspace-messenger-worker`, and
-`workspace-history-import`. The history importer is a scaffold with an empty
-`step()` method, called every three seconds by default; configure its minimum
-period with `[history_import] step_interval`. The REST API
+The Workspace backend installs `workspace-api`, `workspace-messenger-events`,
+`workspace-messenger-worker`, `workspace-zulip-incoming` and
+`workspace-zulip-outgoing` and `workspace-zulip-history`. The incoming service receives live events using
+long polling and publishes object changes through Workspace client events.
+History import and queue-reset recovery run in a separate bounded process.
+History writes and deferred counter projections do not publish WebSocket events;
+clients fetch imported data through the unchanged REST API. Realtime events continue
+to publish normally.
+It compares pages before recording differences and preserves its progress across
+reconnections. Configure its limits in `[zulip_history]`, and the incoming HTTP
+pool and fallback checks in `[zulip_incoming]`. The REST API
 uses sixteen HTTP workers by default. DBaaS provides PostgreSQL storage, and
 S3aaS stores file bytes and JSON sidecars. The separately versioned
 `workspace_ui` element serves the web UI and proxies API requests to the

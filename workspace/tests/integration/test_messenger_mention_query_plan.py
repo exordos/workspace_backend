@@ -5,6 +5,8 @@
 import json
 import uuid
 
+import pytest
+
 from workspace.tests.integration import conftest
 
 
@@ -14,7 +16,10 @@ def _nodes(plan):
         yield from _nodes(child)
 
 
-def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
+@pytest.mark.parametrize("has_unread_mention", [False, True])
+def test_unread_mentions_avoid_scanning_the_users_entire_history(
+    api, db, has_unread_mention
+):
     stream = conftest.seed_user_stream(db, api.project_id, api.user_uuid, "Mentions")
     topic = conftest.seed_stream_topic(
         db, api.project_id, stream, api.user_uuid, "General", is_default=True
@@ -30,9 +35,12 @@ def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
             (prefix, prefix, count),
         )
         db.execute(
-            """INSERT INTO messenger_messages(uuid,project_id,author_uuid,payload)
-               SELECT message,%s,%s,'{"kind":"markdown","content":"history"}'::jsonb
-               FROM mention_plan_ids""",
+            """WITH content AS MATERIALIZED (
+                   SELECT messenger_resolve_message_content(
+                       '{"kind":"markdown","content":"history"}'::jsonb,NULL) AS uuid
+               )
+               INSERT INTO messenger_messages(uuid,project_id,author_uuid,content_uuid)
+               SELECT message,%s,%s,content.uuid FROM mention_plan_ids CROSS JOIN content""",
             (api.project_id, api.user_uuid),
         )
         db.execute(
@@ -43,34 +51,36 @@ def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
         )
         db.execute(
             """INSERT INTO messenger_user_message_bindings
-                   (uuid,project_id,placement_uuid,user_uuid,membership_generation,
-                    relation_role,visibility,permissions)
-               SELECT ids.placement,%s,ids.placement,%s,member.membership_generation,
-                      'member','visible','{}'::jsonb
-               FROM mention_plan_ids ids CROSS JOIN messenger_stream_bindings member
-               WHERE member.project_id=%s AND member.stream_uuid=%s AND member.user_uuid=%s""",
-            (api.project_id, api.user_uuid, api.project_id, stream, api.user_uuid),
+                   (uuid,project_id,placement_uuid,user_uuid)
+               SELECT placement,%s,placement,%s FROM mention_plan_ids""",
+            (api.project_id, api.user_uuid),
         )
         db.execute(
-            """INSERT INTO messenger_user_message_states
-                   (uuid,project_id,placement_uuid,user_uuid,membership_generation,mentioned)
-               SELECT ids.placement,%s,ids.placement,%s,member.membership_generation,ids.i=%s
-               FROM mention_plan_ids ids CROSS JOIN messenger_stream_bindings member
-               WHERE member.project_id=%s AND member.stream_uuid=%s AND member.user_uuid=%s""",
-            (
-                api.project_id,
-                api.user_uuid,
-                count,
-                api.project_id,
-                stream,
-                api.user_uuid,
-            ),
+            """INSERT INTO messenger_user_message_unreads
+                   (project_id,user_uuid,placement_uuid,stream_uuid,topic_uuid)
+               SELECT %s,%s,placement,%s,%s FROM mention_plan_ids""",
+            (api.project_id, api.user_uuid, stream, topic),
         )
+        db.execute(
+            """INSERT INTO messenger_user_message_mentions
+                   (project_id,user_uuid,placement_uuid,stream_uuid,topic_uuid)
+               SELECT %s,%s,placement,%s,%s FROM mention_plan_ids WHERE i=%s""",
+            (api.project_id, api.user_uuid, stream, topic, count),
+        )
+        if not has_unread_mention:
+            db.execute(
+                "DELETE FROM messenger_user_message_unreads WHERE project_id=%s "
+                "AND user_uuid=%s AND placement_uuid=("
+                "SELECT placement FROM mention_plan_ids WHERE i=%s)",
+                (api.project_id, api.user_uuid, count),
+            )
         for table in (
             "messenger_messages",
+            "messenger_message_contents",
             "messenger_message_placements",
             "messenger_user_message_bindings",
-            "messenger_user_message_states",
+            "messenger_user_message_unreads",
+            "messenger_user_message_mentions",
             "messenger_stream_bindings",
         ):
             db.execute(f"ANALYZE {table}")
@@ -81,13 +91,11 @@ def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
         values = (api.project_id, api.user_uuid)
         explain = "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) "
         plan = db.execute(explain + query, values).fetchone()[0][0]
-        assert "messenger_user_message_states_unread_mentions_idx" in {
-            node.get("Index Name") for node in _nodes(plan["Plan"])
-        }, json.dumps(plan)
         scans = [
             node
             for node in _nodes(plan["Plan"])
-            if node.get("Relation Name") == "messenger_user_message_states"
+            if node.get("Relation Name")
+            in {"messenger_user_message_unreads", "messenger_user_message_mentions"}
         ]
         assert (
             sum(
@@ -96,6 +104,25 @@ def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
                 for node in scans
             )
             < 50
+        ), json.dumps(plan)
+        history_scans = [
+            node
+            for node in _nodes(plan["Plan"])
+            if node.get("Relation Name")
+            in {
+                "messenger_messages",
+                "messenger_message_placements",
+                "messenger_user_message_bindings",
+            }
+        ]
+        # Counting returned flag rows alone misses thousands of unsuccessful
+        # probes and the history scan/sort which happens before those probes.
+        assert history_scans
+        assert all(
+            (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+            * node["Actual Loops"]
+            < 50
+            for node in history_scans
         ), json.dumps(plan)
         expected = db.execute(
             "SELECT placement FROM mention_plan_ids WHERE i=%s", (count,)
@@ -112,10 +139,12 @@ def test_unread_mentions_avoid_scanning_the_users_entire_history(api, db):
             },
         )
         assert response.status_code == 200, response.text
-        assert [row["uuid"] for row in response.json()] == [str(expected)]
+        assert [row["uuid"] for row in response.json()] == (
+            [str(expected)] if has_unread_mention else []
+        )
         print(
             json.dumps(
-                {"history_states": count, "mention_query_ms": plan["Execution Time"]}
+                {"history_messages": count, "mention_query_ms": plan["Execution Time"]}
             )
         )
     finally:

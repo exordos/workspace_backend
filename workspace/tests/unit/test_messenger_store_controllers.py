@@ -5,10 +5,12 @@
 
 import contextlib
 import inspect
+import json
 import types
 import uuid as sys_uuid
 
 import pytest
+from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api.api import controllers
 from workspace.messenger_api.api import routes
@@ -145,6 +147,24 @@ def _controller(controller_class):
     return controller_class(request)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        [],
+        "text",
+        1,
+        True,
+        {"resource": None},
+        {"self": None},
+        {"controller": None},
+    ],
+)
+def test_message_json_rejects_non_objects_and_reserved_arguments(body):
+    with pytest.raises(ra_exc.ValidationErrorException):
+        controllers.ObjectJSONPacker(None, None).unpack(json.dumps(body))
+
+
 def test_message_mutations_use_dedicated_canonical_store_operations(fake_store):
     controller = _controller(controllers.WorkspaceMessageController)
 
@@ -161,7 +181,7 @@ def test_message_mutations_use_dedicated_canonical_store_operations(fake_store):
     deleted = controller.delete(MESSAGE_UUID)
 
     assert created["source_name"] == "native"
-    assert created["source"] == {"kind": "native"}
+    assert created.get("provider_uuid") is None
     assert "provider" not in created
     assert "delivery" not in created
     assert updated["uuid"] == MESSAGE_UUID
@@ -339,7 +359,9 @@ def test_draft_mutations_require_if_match(fake_store):
 
 
 def test_external_accounts_are_part_of_messenger_routes():
-    assert workspace_routes.MessengerRoute.external_accounts is routes.ExternalAccountRoute
+    assert (
+        workspace_routes.MessengerRoute.external_accounts is routes.ExternalAccountRoute
+    )
 
 
 def test_controllers_do_not_access_sql_objects_or_deleted_provider_api():

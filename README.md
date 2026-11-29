@@ -31,248 +31,129 @@ The generated public Workspace and Messenger specification uses OpenAPI 3.0.3.
 
 ## Runtime entry points
 
-Direct local services:
+- REST API: `workspace-api`
+- Client WebSocket events: `workspace-messenger-events`
+- Canonical projections: `workspace-messenger-worker`
+- Incoming Zulip events: `workspace-zulip-incoming`
+- History import and recovery: `workspace-zulip-history`
+- Outgoing Zulip intentions: `workspace-zulip-outgoing`
 
-- Messenger REST API: `http://127.0.0.1:21084/v1/messenger`
-- WebSocket API: `ws://127.0.0.1:21082/v1/events/ws`
-- Workspace REST API: `http://127.0.0.1:21084/v1`
-- Messenger worker: `workspace-messenger-worker`
-- History import service: `workspace-history-import`
-- Zulip realtime service: `workspace-zulip-realtime`
-- Zulip realtime task worker: `workspace-zulip-task-worker`
-- Workspace OpenAPI spec: `http://127.0.0.1:21084/specifications/3.0.3`
+Run one `workspace-messenger-worker` instance per database, as declared by the
+element manifest. It creates one independent unread-counter process regardless
+of the projection-worker count. Counter scopes are processed sequentially;
+producers only advance their queued revision while COUNT is running.
 
-The single `workspace-api` process serves all REST resources, including Messenger,
-with sixteen HTTP workers by default.
+Run each Zulip service as one separate process with
+`--config-file /etc/workspace/workspace.conf`. They use asyncio, direct PostgreSQL
+and persistent aiohttp connections. SQL transactions end before HTTP or waits.
 
-The history import service executes the `background` queue with a bounded thread
-pool (`[history_import] workers`, default: four). Run `workspace-zulip-task-worker`
-as a separate process for the `realtime` queue, in addition to the realtime event
-receiver. It has a dedicated execution thread and checks for work every 100 ms.
-The equivalent module command is `python -m workspace.cmd.zulip_task_worker`.
-Each task-worker process sizes its PostgreSQL pool to its worker count plus one
-dispatcher connection: five for the default background pool, two for realtime.
-This overrides `[db] connection_pool_max_size` only in these task-worker processes.
+The incoming service supervises enabled external accounts and keeps one long poll
+per account. It persists each received batch and its queue cursor atomically,
+then applies the durable inbox in account order. Different accounts run
+concurrently. Duplicate deliveries are ignored by account, queue and event ID.
+An object change and its client-event snapshot commit together. The existing
+Workspace event projection publishes snapshots over WebSocket, including edits,
+reactions and personal flags on old messages. Provider changes never create
+outgoing intentions. Native copies retain empty `provider_identity`.
 
-Migration 0243 adds explicit task queues and classifies pending tasks by origin.
-Live message imports, edits, sends, reactions and flag updates use `realtime`;
-backfills, catalog polling, stored-content conversion and historical flag repair
-use `background`. Both queues preserve the existing numeric priorities. Stop old
-history workers before applying the migration and start both task workers after
-updating: older workers do not filter by queue.
+Initial registration saves its catalog and fixed realtime boundary for the account.
+The separate `workspace-zulip-history` process imports history silently in durable
+pages of up to 1000 messages, newest first. Accounts of the same project/provider
+advance at approximately the same message-ID frontier: a newly connected account
+catches up before existing accounts continue into older history. Different providers
+can run independently. A process restart resumes the saved page; a new realtime
+queue registration establishes a fresh boundary and repeats the history scan
+idempotently, including any gap while disconnected.
 
-Dispatchers reserve only as many tasks as there are free execution slots. Claims
-commit before execution and use `FOR UPDATE SKIP LOCKED` and recoverable leases.
-Each queue has its own dispatcher lock and an explicit indexed queue filter,
-including when PostgreSQL reuses a generic prepared plan. Migration 0244 adds a
-small partial index for pending reconciliation and counter-refresh tasks; looking
-for these recurring tasks does not scan the history backlog or completed tasks.
-Each execution has its own database session. Tasks for the same account within a
-queue are serialized; global maintenance and conversion chains each have their
-own execution key. Catalog refreshes for a project share a key across both queues.
-Transaction advisory locks fence overlapping execution even
-after a lease expires. Outbound sends retain their committed attempt marker, so
-an ambiguous HTTP result waits for the echo rather than repeating the POST.
+Each page prepares Workspace-shaped temporary tables for contents, messages,
+placements, visibility, sparse flags, reactions and files. Attachment hashes identify
+reusable blobs; missing bytes reach the configured S3 storage before the merge.
+`INSERT ... SELECT`, `UPDATE ... FROM` and scoped `DELETE` statements merge the page
+in one transaction, together with its cursor. Existing identical rows stay unchanged.
+History emits no message WebSocket events or provider outgoing intentions. The
+independent counter process recomputes affected topic, stream and folder counts.
+Concurrent changes to old messages and personal flags may be overwritten by the
+import snapshot; this deliberately avoids a second conflict/replay mechanism.
 
-Realtime imports schedule bounded reconciliation of only their affected messages,
-streams and topics, so publishing them does not wait for the global history
-reconciliation queue. Shared database locks can still cause waits between queues.
+`[zulip_history]` defaults to pages of 1000 messages, four HTTP connections and four
+concurrent providers, with one active page per provider. History yields when realtime
+work is delayed by 0.5 seconds or the project's publication backlog reaches 256.
+The per-message history-intent queue, rolling repair scanner and stale-snapshot
+comparison path are retired. Upgrading requires stopping incoming/history writers
+and a verified database backup; the forward-only cutover preserves Workspace data,
+removes old importer work and requests fresh realtime registration.
+After a successful merge, its downloaded JSON batch is deleted in the same
+transaction and its temporary tables disappear at commit. Failed batches remain
+available for retry. Workspace records and attachment bytes stay in their normal
+storage.
 
-The `[history_import] step_interval` option controls idle checks (default: three
-seconds); successful work continues immediately.
-Worker completion also renews the immediate pacing, so a completion during a
-dispatcher iteration cannot lose its wakeup and wait for the next idle check.
-Ready tasks run by priority descending, message creation time and provider ID
-descending, then task creation time ascending and UUID. Independent accounts may
-finish in a different order. Stored-content conversion keeps its sequential
-newest-first batch chain, while prefetching references and deliveries for the
-whole batch instead of reading them separately for every message.
-History import tasks cover at most 100 consecutive message IDs, newest ranges
-first. Migration 0237 splits unfinished larger tasks, preserving their priority,
-schedule, status, account, cutoff, and backfill/event links. The original tasks
-are cancelled and detached from backfill completion tracking.
+`[zulip_incoming] connections` limits ordinary provider requests (default 128).
+Long polling has a separate connector so waiting accounts cannot block lookups.
+Both connectors reuse connections and close idle sockets. `poll_interval`
+defaults to one second and recovers lost database notifications;
+`dependency_delay` defaults to 10 ms.
 
-Run the opt-in comparison on the disposable integration database with
-`WORKSPACE_ZULIP_BENCHMARK_REPORT=/tmp/zulip-worker-benchmark.json .tox/develop/bin/python -m pytest -q -s workspace/tests/integration/test_zulip_worker_performance.py`.
-It compares conversion against commit `e431b88`, then compares a single task
-worker with separate realtime/background workers. The I/O comparison emulates
-Zulip latency; database operations use PostgreSQL. No live Zulip requests are made.
+Run `workspace-zulip-outgoing --config-file /etc/workspace/workspace.conf` as a
+separate, single process. It uses asyncio, direct PostgreSQL statements and a
+persistent aiohttp connection pool. API mutations record `zulip_outgoing_intents`
+in the same transaction as their domain changes. Importer writes never set the
+API mutation marker and do not create outgoing work. Independent entities run
+concurrently; each entity's intentions execute in insertion order. An error
+blocks later intentions for that entity until it is resolved.
 
-Migration 0238 adds nullable `execution_time` and `queue_wait_time` fields in
-seconds. They accumulate execution and ready-queue waiting across attempts,
-including send preparation. Scheduled delays, retry delays, and active leases
-do not count as queue waiting. Existing tasks retain `NULL` until measured.
+The sender uses no explicit database/application locks, revisions or leases.
+Each SQL statement commits before HTTP or a dependency wait. Missing parent IDs
+are reread after 10 ms. `LISTEN workspace_zulip_outgoing` wakes the dispatcher;
+a one-second poll recovers missed notifications. Native entities are local and
+never enter the provider outbox. Entities created in a Zulip context inherit
+`source_name=zulip` and `provider_uuid` immediately; `provider_identity` remains
+empty until the provider receipt arrives. A canonical message has one destination;
+a copy requires a new UUID.
 
-Message reconciliation acknowledges the revisions it read before processing.
-Migration 0236 prevents its own writes from marking those messages again, scoped
-to the current connection and batch of project/message pairs. Concurrent writers
-and changes outside that batch still advance revisions and remain queued. The
-scope is restored before acknowledgement and rolls back with failed processing.
-Messages that still differ after processing keep their original queue entries.
+One-to-one Zulip messages resolve the selected direct peer in the sender's
+project and provider, including imported contacts without credentials or a
+local stream subscription. A missing peer identity leaves the send pending.
+Group-message recipients come from the group's active bindings. A group send
+waits until every member has a provider identity rather than sending to a
+partial group or back to the sender alone.
 
-The Zulip realtime service runs one asyncio poller per verified, enabled account
-with an API key. It reconciles accounts at startup, on PostgreSQL notifications,
-and every `[zulip_realtime] step_interval` seconds (default: one second). Changing
-credentials or account ownership replaces the poller; disabling or disconnecting
-an account stops it. The subscription revision excludes credentials, so a verified
-key rotation for the same source resumes its saved queue and cursor. Unrelated
-settings and displayed status do not replace the poller or cancel pending work.
-Synchronous database work uses a bounded executor and short
-transactions, independent of the long-polling requests.
+`[zulip_outgoing] concurrency` and `connections` default to 128. The HTTP connector
+opens connections on demand, reuses them and closes connections idle for 15 seconds.
+Zulip rate-limit responses delay retries. A prepared request is durable before
+HTTP; after an uncertain result or restart, GET verifies the operation. Unknown
+message sends await their correlated event receipt; unknown uploads use a stable
+UUID-prefixed filename. If GET cannot establish the outcome, the intention stays
+`checking` instead of risking a duplicate. Deletes contain their required
+snapshots and treat 404 as success.
 
-Pollers subscribe to every Zulip event type. Raw events, including heartbeat and
-currently unsupported types, are stored in `bridge_zulip_v5_events` atomically
-with the subscription cursor. A subscriber in the same service schedules history
-tasks for messages, message edits, user changes, subscription/channel changes,
-and topic notification changes. Known user/channel/topic changes apply the event
-payload directly. Missing user details trigger a single-user fetch; catalog
-snapshots are a fallback for events that cannot be applied locally. Other event
-types remain stored without creating tasks. Event consumption and task creation
-also commit together.
+Zulip topics are created by their first message. Stream deletion archives the
+channel. Workspace-only attributes (colors, pins, summaries and Workspace roles)
+stay local. Exported attachments retain their blob until queued uploads finish.
 
-The realtime service consumes flag and reaction changes in separate transactions.
-Background reconciliation only projects users, streams, bindings, topics and
-messages; it does not consume those same flag/reaction queues while holding
-projection and project-event locks.
+Incoming messages only read ready users, streams, topics and personal bindings.
+A missing dependency creates one active `ensure_dependency` intention in the
+existing inbox, deduplicated by project, provider, dependency type, provider identity
+and user for personal bindings. Inserting it and deferring its parent are one short
+transaction. The existing dispatcher runs the intention, including any parent
+dependencies; successful creation and intention removal commit together and wake
+the dispatcher. Catalog updates run in their own provider event handlers.
+Permanent failures remain visible with an error and do not block subsequent events.
 
-Registering a new Zulip queue enqueues an internal `full_backfill` event for an
-account that has never completed import, or `actualize_backfill` for an imported
-account. The latter covers the preceding 30 days. Both use the message boundary
-returned by queue registration; neither fetches a later upper boundary. The API
-only schedules connection verification when connection settings change; it no
-longer starts backfill or cancels existing imports for a metadata update.
-An account becomes `active` after every task in its backfill group succeeds.
-User and channel imports do not schedule periodic catalog refreshes. Migration 0232 sets
-`has_completed_backfill` only for existing Zulip accounts in `backfill` state.
-
-PostgreSQL channel `workspace_zulip_realtime` carries wakeups (`accounts` or
-`events`); durable data stays in the database. Periodic checks recover missed
-notifications. Saved queues resume after a service restart; an expired Zulip
-queue is registered again and schedules a new backfill. Run one realtime service
-instance for this database.
-
-The same realtime service independently subscribes to new message creation and
-edit records in `messenger_domain_outbox_events`, using the existing
-`workspace_projection_tasks` notification channel. Subscriber receipts and
-history tasks commit together; Messenger projection processing remains independent.
-Migration 0233 starts this subscription with new events, without sending retained
-outbox history. The history service executes `send_message` and `edit_message`
-tasks using the author's verified external account for the destination channel
-or direct conversation. Markdown content is converted in both directions through
-`workspace/bridges/zulip/content_conversion.py`. Its context resolves the current
-external-account owner, channels, topics, and public message placement UUIDs from
-persisted data in the request project and Zulip server. Outgoing references use
-the destination server's identifiers. References to messages awaiting delivery
-retry until their Zulip IDs are known; unsupported outgoing identities fail
-before a send attempt is marked. Zulip messages use `read_by_sender=true`.
-
-Uploaded Zulip attachments are copied into Workspace file storage with the
-destination stream's access rules. Workspace attachments are uploaded to Zulip
-once per destination stream, with persisted file mappings for retries and echoes.
-Temporary download URLs are fetched without forwarding Zulip API credentials.
-Externally hosted media retain their original URLs.
-Attachments returning HTTP 404 or 410 are replaced with their caption or filename
-followed by `(file deleted)`; HTTP 403 uses `(access denied)` instead. Other content
-and available attachments still import. Other download failures remain retryable.
-Full and partial quotes use persisted message identities; outgoing quotes require
-the sender's access to the referenced message. Missing incoming targets retain a
-provider URL or quoted snapshot instead of an invented internal identity. Features
-that Workspace cannot represent retain an explicit notice and a link to the
-original message.
-Malformed URLs, reference URNs, and Base64 or UTF-8 quote snapshots remain verbatim
-as text. A parsing failure affects only that element; conversion continues for
-the rest of the message.
-
-Migration 0241 schedules bounded conversion of existing imported content without
-changing the provider's edit timestamps or overwriting newer local edits. Failed
-records retry independently. Disconnected accounts can convert stored text;
-attachments without local copies retain their provider URLs until a later import
-can download them. Only `markdown` payloads enter the conversion path.
-
-Migration 0242 indexes repair queues by original message time and Zulip message
-ID. Content conversion, file transfer, message projection, flag reconciliation,
-and reaction reconciliation process recent messages before older history.
-Refresh tasks also traverse known messages from newer IDs to older ones.
-Realtime content and attachments are converted before Workspace publication and
-before an outgoing Zulip send, including forwarded snapshots. Provider events
-retain their original ordering so newer state cannot be undone by older events.
-
-Delivery bindings retain the Workspace UUID and the Zulip message ID. After
-delivery, the canonical message and placement creation dates are updated to the
-Zulip timestamp, and a Messenger update event is published. Local echo and later
-imports update the original message instead of creating a duplicate. Persisted
-Workspace/Zulip content snapshots preserve the original Workspace representation
-when its own send or edit returns as an echo. Later provider edits are converted
-back to Workspace, and older observations cannot overwrite a newer one. A send
-attempt commits before the HTTP request; an ambiguous send outcome waits for
-local echo rather than automatically posting another message. Once an ID is
-known, metadata fetches can be retried independently of sending.
-
-Priorities are numeric: users 500000, channels 450000, realtime message creation
-300000, realtime edits 250000, reconciliation (including topics) 200000, and
-history batches 10000 or lower. Missing prerequisites retry after three seconds;
-database deadlocks retry the same task after one minute without changing the
-account status. A retry also survives a database deadlock in an error callback. There are no task
-dependency chains. Superseded edit tasks do not overwrite a newer local edit.
-Migration 0245 requeues history imports left in `error` by older workers when the
-stored error starts with either PostgreSQL's deadlock message or its RestAlchemy
-wrapper. It retains task identities, payloads, priorities and source-event links;
-other errors and completed or cancelled tasks are left alone.
-Migration 0246 cancels old periodic catalog tasks, guards account triggers against
-unchanged routing fields, and updates saved subscription/task revisions without
-replacing queue IDs or cursors. It also requeues user imports stopped by a deadlock.
-Future read and reaction tasks must also run below message creation priority
-and retry when the target message has not been created yet.
-
-Unicode reactions and message shortcodes use `workspace/common/unicode_emoji.json`. Its separate
-Workspace and Zulip dictionaries preserve shortcode meanings across providers;
-conversion uses Unicode codes, including skin tones, ZWJ sequences, and keycaps.
-The catalog records its Zulip and emojibase versions. Regenerate it from the
-server's published `emoji_api.json` and the installed Workspace UI dependencies:
-
-```sh
-.tox/develop/bin/python tools/sync_emoji.py \
-  --zulip-data https://zulip.example.com/static/generated/emoji/emoji_api.json \
-  --zulip-version 12.1.2 --ui ../workspace_ui
-```
-
-Existing Workspace canonical names remain stable during regeneration. Unicode
-support in Workspace is independent of the connected Zulip version: unsupported
-Zulip reactions remain local and retain an explicit synchronization error. When
-a server reports an additional Unicode emoji, its observed code and name can be
-used to update that reaction without guessing or losing modifiers. Migration
-0240 normalizes existing symbol/shortcode duplicates and preserves intent times.
-
-Nginx exposes:
-
-- Common REST API: `/api/workspace/v1/{users,services,me,events,epoch}/...`
-- Messenger REST API: `/api/workspace/v1/messenger/...`
-- WebSocket API: `/api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>`
-- OpenAPI spec: `/api/workspace/specifications/3.0.3`
-- Upload request limit: `50m`
-
-The backend image contains only the Workspace services and their internal nginx
-API gateway. The independently versioned `workspace_ui` element owns the public
-load balancer, serves its immutable web artifact at `/`, and proxies `/api/` to
-the `backend_node` resource exported by this element. Backend releases no longer
-resolve, build, or package UI source.
-
-For a tagged backend revision, CI publishes the versioned backend element and
-refreshes `workspace/latest`. Updating the UI does not rebuild or replace the
-backend VM.
-
-`GET /v1/messenger/server_settings` is public and is handled by middleware for
-Workspace client bootstrap behavior. Its `realm_icon` is a public URL
-URN derived from the canonical request realm as
-`urn:url:<realm>/logo-512x512.png`; the `workspace_ui` load balancer serves that
-path from its versioned web artifact. All other Workspace and Messenger
-resources are scoped using the IAM bearer token, its user UUID, and its project
-ID.
-
-An event cursor is the pair `(epoch_generation, epoch_version)`. A cold
-connection may use `last_epoch_version=0` without a generation; every non-zero
-resume must include the saved generation. After missed events, the websocket
-sends a `ready` control frame before it can deliver live events.
+Before upgrading, back up the database and stop the old realtime, history,
+incoming, outgoing and Messenger projection workers. Apply all migrations through
+0286 before starting the new workers and WebSocket services. Migration 0266
+preserves live queue cursors and received events while retiring history tasks;
+0267 enforces local native entities, 0269 retires queued delivery snapshots,
+0270 orders independent incoming messages separately, and 0271 deduplicates active
+dependency intentions. Migration 0272 avoids duplicate incoming counter scope
+invalidations; 0273 introduces immutable message contents and per-message revision
+history; 0274 adds resumable history reconciliation; and 0275 makes content hashes
+safe to restore with an empty search path. Migration 0285 separates message
+visibility from sparse flags and counters; 0286 replaces history intentions with
+bounded bulk batches. Start `workspace-zulip-history` alongside
+the incoming and outgoing services to import history silently. These
+cutovers are forward-only; rollback requires the backup. Deploy the matching Web
+UI after the backend because provider metadata now uses the flattened v6 fields.
 
 ## Storage
 
@@ -330,3 +211,64 @@ do not use `ra-rollback-migration` for this upgrade path.
 
 Use the `admin/admin` account for local manual checks when the environment
 provides the test IAM user.
+
+## Test execution
+
+Run the full local integration suite against a disposable PostgreSQL database:
+
+```bash
+WORKSPACE_TEST_DB_URL=postgresql://workspace:pass@localhost:5432/workspace_test \
+  tox -e 3.12-integration-nocoverage
+```
+
+CI runs the same integration cases in four jobs, each with its own PostgreSQL
+service. `--integration-shard INDEX COUNT` assigns each test module to exactly
+one job using its stable relative path. Its tests and parameterized cases retain
+their order and share the same module-scoped fixtures as an unsharded run. For
+example, run the first of four shards with:
+
+```bash
+tox -e 3.12-integration-nocoverage -- --integration-shard 0 4
+```
+
+Omit the option to run every case. Shards must never share a database: migration
+fixtures switch the entire schema and configure process-wide ORM state. Every
+shard remains mandatory through the `Integration` check, and each uploads its own
+JUnit results. `--durations=20` reports setup and teardown as well as test calls.
+
+The Python 3.10–3.14 unit and functional jobs use the `nocoverage` tox factor.
+Coverage is still collected and reported separately with `tox -e begin,3.12,end`;
+other tox environments retain coverage by default. CI runs for every PR, pushes
+to `master`, and tags. A newer PR revision cancels that PR's obsolete run.
+
+## Completed service history retention
+
+The primary `workspace-messenger-worker` maintenance process collects successful
+service work in bounded transactions. Configure its lifetime in seconds:
+
+```ini
+[messenger_worker_agent]
+history_retention_seconds = 3600
+history_prune_interval_seconds = 60
+history_prune_batch_size = 1000
+```
+
+The default history lifetime is one hour. Each pass removes at most the configured
+batch size per category, with a maximum of 1000. Full batches continue on the next
+worker iteration until the backlog drains; otherwise maintenance waits for the
+configured interval. Projection-only processes do not run maintenance.
+
+Collection includes completed domain outbox aggregates (tasks and fanout rows
+cascade from their root), successful Zulip inbox events behind the durable queue
+cursor, completed outgoing intents, expired standalone conversion cache entries,
+and content pages without references. The outbox and all fanout descendants must
+have completed before the cutoff. Pending work, unresolved failures and dead
+letters remain available for recovery. Message content pages remain pinned by
+current messages, every edit revision and delivery snapshots. Outgoing conversion
+cache/pages are preserved while any unfinished message intent may still use them.
+
+Browser event replay retains its separate existing `event_retention_seconds`
+setting, and mutation receipt deduplication retains its separate
+`[messenger_mutations] receipt_retention_seconds` setting. Service history expiry
+does not shorten either contract. Deleted PostgreSQL rows become reusable space;
+this worker does not run table rewrites or index rebuilds.

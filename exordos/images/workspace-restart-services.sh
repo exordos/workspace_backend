@@ -21,12 +21,19 @@ set -o pipefail
 
 SERVICE_NAMES=(
     workspace-api
-    workspace-history-import
-    workspace-zulip-realtime
-    workspace-zulip-task-worker
+    workspace-zulip-incoming
+    workspace-zulip-outgoing
     workspace-messenger-worker
     workspace-messenger-events
+    workspace-push-handler
+    workspace-push-sender
 )
+
+case "$*" in
+    "") ;;
+    --push-sender) SERVICE_NAMES=(workspace-push-sender) ;;
+    *) echo "Usage: $0 [--push-sender]" >&2; exit 2 ;;
+esac
 
 for service_name in "${SERVICE_NAMES[@]}"; do
     pattern="(^|[ /])${service_name}([[:space:]]|$)"

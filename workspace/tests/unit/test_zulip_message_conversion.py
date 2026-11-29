@@ -7,16 +7,136 @@ import base64
 import copy
 import json
 import pathlib
+import re
+import uuid
 
 import pytest
 
 from workspace.bridges.zulip import message_conversion
+from workspace.bridges.zulip import content_cache
+from workspace.bridges.zulip import incoming_operations
+
+
+@pytest.mark.parametrize(
+    ("origin", "recipient", "mapped"),
+    [
+        ("https://zulip.example.test", "8", True),
+        ("https://zulip.example.test", "999", False),
+        ("https://other.example.test", "8", False),
+    ],
+)
+def test_strict_dm_links_use_persisted_workspace_identity(origin, recipient, mapped):
+    namespace = uuid.UUID("11111111-1111-4111-8111-111111111111")
+    remote = uuid.uuid5(namespace, "dm:7,8")
+    workspace_uuid = "22222222-2222-4222-8222-222222222222"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/1",
+        "strict_identities": True,
+        "own_user_id": "7",
+        "zulip_namespace": str(namespace),
+        "dm_stream_uuids": {f"dm:{remote}": workspace_uuid},
+    }
+    url = f"{origin}/#narrow/dm/{recipient}-conversation"
+    result = message_conversion.zulip_to_workspace(
+        {"id": 1, "content": f"[Conversation]({url})"}, context
+    )
+    expected = f"urn:stream:{workspace_uuid}" if mapped else f"urn:url:{url}"
+    assert result["content"] == f"[Conversation]({expected})"
 
 
 EXAMPLES = json.loads(
     (pathlib.Path(__file__).parents[1] / "fixtures" / "zulip_messages.json").read_text()
 )
 MESSAGES = {str(example["message"]["id"]): example["message"] for example in EXAMPLES}
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "narrow/near/101",
+        "narrow/with/101",
+        "narrow/channel/42-Channel/topic/General/near/101",
+        "narrow/channel/42-Channel/topic/General/with/101",
+    ],
+)
+def test_message_reference_fingerprints_cover_accepted_provider_link_forms(fragment):
+    url = "https://zulip.example.test/#" + fragment
+    assert message_conversion._near_id(url) == "101"
+    assert incoming_operations.references(
+        [{"sender_id": 7, "content": f"[Target]({url})"}]
+    )["messages"] == ["101"]
+
+
+@pytest.mark.parametrize("anchor", ["near", "with"])
+@pytest.mark.parametrize("nested", ["plain", "fence", "blockquote"])
+def test_source_quote_snapshot_is_a_standalone_markdown_block(anchor, nested):
+    origin = "https://zulip.example.test"
+    target = f"{origin}/#narrow/{anchor}/101"
+    quoted = {
+        "plain": "Supplied text",
+        "fence": "```quote\nSupplied text\n```",
+        "blockquote": "> Supplied text",
+    }[nested]
+    fence = "````" if nested == "fence" else "```"
+    message = {
+        "id": 201,
+        "content": f"@_**Alice|7** [said]({target}):\n{fence}quote\n{quoted}\n{fence}",
+    }
+    context = {
+        "server_url": origin,
+        "current_message_uuid": "11111111-1111-4111-8111-111111111111",
+        "strict_identities": True,
+        "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
+    }
+    result = message_conversion.zulip_to_workspace(message, context)
+    first, _, remaining = result["content"].partition("\n\n")
+    # Clients render a forward snapshot only when its link is the whole block.
+    assert re.fullmatch(
+        r"\[[^\]\n]+\]\(urn:forward:[0-9a-f-]+\?snapshot=[A-Za-z0-9_-]+\)", first
+    )
+    assert f"[Alice](urn:url:{target})" in remaining
+    snapshot = base64.urlsafe_b64decode(
+        first.split("?snapshot=", 1)[1][:-1] + "==="
+    ).decode()
+    assert "urn:forward:" not in snapshot
+    assert snapshot == ("Supplied text" if nested == "plain" else "> Supplied text")
+
+
+@pytest.mark.parametrize("syntax", ["link", "bare", "channel", "quote", "nested_quote"])
+def test_shared_provider_links_do_not_depend_on_local_target_knowledge(syntax):
+    origin = "https://zulip.example.test"
+    target = origin + "/#narrow/near/101"
+    content = {
+        "link": f"[Target]({target})",
+        "bare": target,
+        "channel": "#**Channel>General@101**",
+        "quote": f"@_**Alice|7** [said]({target}):\n```quote\nSupplied text\n```",
+        "nested_quote": (
+            f"@_**Alice|7** [said]({target}):\n````quote\n"
+            "```quote\nSupplied text\n```\n````"
+        ),
+    }[syntax]
+    context = {
+        "server_url": origin,
+        "original_url": origin + "/#narrow/near/201",
+        "current_message_uuid": "11111111-1111-4111-8111-111111111111",
+        "strict_identities": True,
+        "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
+        "message_uuids": {},
+        "messages": {},
+    }
+    message = {"id": 201, "content": content}
+    before = message_conversion.zulip_to_workspace(message, context)
+    context["message_uuids"]["101"] = "22222222-2222-4222-8222-222222222222"
+    context["messages"]["101"] = {"content": "Private target body"}
+    after = message_conversion.zulip_to_workspace(message, context)
+    assert after == before
+    assert f"urn:url:{target}" in after["content"]
+    assert "urn:message:" not in after["content"]
+    assert "urn:quote:" not in after["content"]
+
+
 FILE_COUNTS = {
     "fenced_literal_markup": 1,
     "uploaded_document": 1,
@@ -28,6 +148,214 @@ FILE_COUNTS = {
     "audio_attachment": 1,
     "mixed_formatting": 2,
 }
+
+
+@pytest.mark.parametrize(
+    "content,reusable",
+    [("Plain **text**", True), ("> quoted text", False), ("```math\nx+y\n```", False)],
+)
+def test_conversion_cache_excludes_current_message_identity(content, reusable):
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/71",
+        "current_message_uuid": "11111111-1111-4111-8111-111111111111",
+    }
+    message = {"id": 71, "content": content}
+    payload, actual = message_conversion.zulip_to_workspace_cached(message, context)
+    assert actual == reusable
+    assert payload == message_conversion.zulip_to_workspace(message, context)
+
+
+def test_conversion_cache_key_is_scoped_to_provider_source_and_resolved_context():
+    provider = "11111111-1111-4111-8111-111111111111"
+    other = "22222222-2222-4222-8222-222222222222"
+    context = {"files": {"/upload": "urn:file:" + provider}}
+    original = content_cache.key(provider, "incoming", "Source", context)
+    assert original == content_cache.key(provider, "incoming", "Source", context)
+    assert original != content_cache.key(other, "incoming", "Source", context)
+    assert original != content_cache.key(provider, "outgoing", "Source", context)
+    assert original != content_cache.key(provider, "incoming", "Edited", context)
+    assert original != content_cache.key(
+        provider, "incoming", "Source", {"files": {"/upload": "urn:file:" + other}}
+    )
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+@pytest.mark.parametrize("suffix", ["", "|8"])
+def test_silent_user_references_keep_the_clickable_identity(mapped, suffix):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "mention_uuids": (
+            {"id:8": identifier, "name:Admin [Ops]": identifier} if mapped else {}
+        ),
+    }
+    payload = message_conversion.zulip_to_workspace(
+        {
+            "id": 2,
+            "content": f"@_**Admin [Ops]{suffix}** пометил/а тему как нерешенную.",
+        },
+        context,
+    )
+
+    if mapped:
+        assert payload == {
+            "kind": "markdown",
+            "content": rf'[Admin \[Ops\]](urn:user:{identifier} "silent") пометил/а тему как нерешенную.',
+        }
+        assert message_conversion.workspace_to_zulip(payload, context) == (
+            "@_**Admin [Ops]|8** пометил/а тему как нерешенную."
+        )
+    else:
+        assert (
+            "Not supported in Workspace: unresolved user Admin [Ops]"
+            in payload["content"]
+        )
+
+
+@pytest.mark.parametrize("mapped_source", [False, True])
+def test_silent_name_inside_a_bot_quote_stays_readable(mapped_source):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "strict_identities": True,
+        "current_message_uuid": "22222222-2222-4222-8222-222222222222",
+        "message_uuids": {"1": identifier} if mapped_source else {},
+        "messages": {"1": {"content": "A longer original notification."}},
+        "mention_uuids": {"id:8": identifier},
+    }
+    payload = message_conversion.zulip_to_workspace(
+        {
+            "id": 2,
+            "content": (
+                "@_**Notification Bot|6** [сказал/а](https://zulip.example.test/#narrow/near/1):\n"
+                "```quote\n@_**Admin Example|8** пометил/а тему как нерешенную.\n```"
+            ),
+        },
+        context,
+    )
+    snapshot = re.search(r"snapshot=([^)]*)", payload["content"])[1]
+    assert message_conversion.parse_snapshot("snapshot=" + snapshot) == (
+        f'[Admin Example](urn:user:{identifier} "silent") пометил/а тему как нерешенную.'
+    )
+    assert (
+        f"urn:forward:{identifier}" in payload["content"]
+        if mapped_source
+        else "urn:forward:" in payload["content"]
+    )
+    assert "Not supported" not in payload["content"]
+    assert "Original message" not in payload["content"]
+
+
+@pytest.mark.parametrize("title", ['"silent"', "'silent'", "(silent)"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_silent_user_link_exports_without_turning_into_an_active_mention(title, strict):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "strict_identities": strict,
+        "mention_uuids": {"id:8": identifier},
+        "user_ids": {identifier: ("8", "Admin Example")},
+    }
+    assert (
+        message_conversion.workspace_to_zulip(
+            {
+                "kind": "markdown",
+                "content": f"[Admin Example](urn:user:{identifier} {title})",
+            },
+            context,
+        )
+        == "@_**Admin Example|8**"
+    )
+
+
+@pytest.mark.parametrize(
+    "source", ["@_**|8**", "@_**Admin Example|8**", "@_**Admin Example**"]
+)
+def test_silent_reference_variants_resolve_the_same_profile(source):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "mention_uuids": {"id:8": identifier, "name:Admin Example": identifier},
+        "user_ids": {identifier: ("8", "Admin Example")},
+    }
+    assert message_conversion.zulip_to_workspace(
+        {"id": 2, "content": source}, context
+    ) == {
+        "kind": "markdown",
+        "content": f'[Admin Example](urn:user:{identifier} "silent")',
+    }
+
+
+def test_id_only_reference_without_a_persisted_name_keeps_the_original_source():
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "mention_uuids": {"id:8": "11111111-1111-4111-8111-111111111111"},
+    }
+    payload = message_conversion.zulip_to_workspace(
+        {"id": 2, "content": "@_**|8**"}, context
+    )
+    assert "unresolved user |8" in payload["content"]
+    assert "[Original message]" in payload["content"]
+    assert "urn:user:" not in payload["content"]
+
+
+@pytest.mark.parametrize("syntax", ["@**Admin Example|8**", "@_**Admin Example|8**"])
+@pytest.mark.parametrize("wrapper", ["> {}", "```quote\n{}\n```", "> > {}"])
+def test_all_user_mentions_in_quotes_are_silent(syntax, wrapper):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "mention_uuids": {"id:8": identifier},
+    }
+    payload = message_conversion.zulip_to_workspace(
+        {"id": 2, "content": wrapper.format(syntax)}, context
+    )
+    snapshot = re.search(r"snapshot=([^)]*)", payload["content"])[1]
+    content = message_conversion.parse_snapshot("snapshot=" + snapshot)
+    while "snapshot=" in content:
+        snapshot = re.search(r"snapshot=([^)]*)", content)[1]
+        content = message_conversion.parse_snapshot("snapshot=" + snapshot)
+    assert (
+        content.removeprefix("> ") == f'[Admin Example](urn:user:{identifier} "silent")'
+    )
+    assert "Not supported" not in payload["content"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"\@_**Admin Example|8**",
+        "`@_**Admin Example|8**`",
+        "```text\n@_**Admin Example|8**\n```",
+    ],
+)
+def test_literal_silent_mention_is_not_a_user_reference(source):
+    payload = message_conversion.zulip_to_workspace({"id": 2, "content": source}, {})
+    assert payload == {"kind": "markdown", "content": source}
+
+
+@pytest.mark.parametrize("name", ["Engineering", "role:administrators", "Missing"])
+def test_silent_group_mentions_are_explicitly_unsupported(name):
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "user_group_ids": {"Engineering": 101, "role:administrators": 102},
+    }
+    payload = message_conversion.zulip_to_workspace(
+        {"id": 2, "content": f"@_*{name}*"}, context
+    )
+    assert "Not supported in Workspace:" in payload["content"]
+    assert name in payload["content"]
+    assert (
+        "[Original message](urn:url:https://zulip.example.test/#narrow/near/2)"
+        in payload["content"]
+    )
+    assert "urn:user:" not in payload["content"]
 
 
 @pytest.fixture(params=EXAMPLES, ids=lambda example: example["name"])
@@ -517,7 +845,7 @@ def test_malformed_quote_links_preserve_the_source_and_converted_snapshot():
     }
     snapshot = (
         base64.urlsafe_b64encode(
-            f"https://[broken/ [Bob](urn:user:{user_uuid})".encode()
+            f'https://[broken/ [Bob](urn:user:{user_uuid} "silent")'.encode()
         )
         .decode()
         .rstrip("=")
@@ -813,3 +1141,37 @@ def test_full_quote_preserves_source_whitespace(content):
         message_conversion.zulip_to_workspace({"id": 2, "content": quoted}, context)
         == payload
     )
+
+
+@pytest.mark.parametrize("original_available", [True, False])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " to @_**Bob**",
+        " to @_**Bob|12** and @_**Zoë|13**",
+        " in [#**general>topic**](https://zulip.example.test/#narrow/near/999)",
+    ],
+)
+def test_contextual_quote_keeps_the_first_message_identity(suffix, original_available):
+    identifier = "11111111-1111-4111-8111-111111111111"
+    context = {
+        "server_url": "https://zulip.example.test",
+        "original_url": "https://zulip.example.test/#narrow/near/2",
+        "strict_identities": True,
+        "message_uuids": {"1": identifier},
+        "messages": {"1": {"content": "Original leaf."}} if original_available else {},
+    }
+    message = {
+        "id": 2,
+        "content": (
+            "@_**Alice|9** [said](https://zulip.example.test/#narrow/near/1)"
+            f"{suffix}:\n```quote\nOriginal leaf.\n```\nImmediate reply."
+        ),
+    }
+    target = f"urn:quote:{identifier}"
+    if not original_available:
+        target += "?text=Original%20leaf."
+    assert message_conversion.zulip_to_workspace(message, context) == {
+        "kind": "markdown",
+        "content": f"[Alice]({target})\n\nImmediate reply.",
+    }

@@ -27,6 +27,18 @@ Messages, streams and topics retain `source_name` and `source` as
 `native` and `{"kind":"native"}`. Architecture proposals below predate this
 cleanup; the generated public API describes the current supported contract.
 
+## Query plan validation
+
+- [Message pages, sparse flags and reference lookups](message_page_queries.md)
+- [Topic summary refresh and stale statistics](topic_summary_refresh.md)
+- [Physical deletion and prepared unread facts](messenger_physical_deletion.md)
+- [Unread and deletion validation](messenger_physical_deletion_testing.md)
+- [Zulip topic renames and completion](zulip_topic_renames.md)
+
+## Deployment
+
+- [Core API proxy transport and regression checks](core_api_proxy.md)
+
 ## Translation contract
 
 All four language trees contain the same Markdown and PlantUML paths. Code

@@ -11,9 +11,8 @@ processes tasks under a fenced scope lease and retains bounded derivation for
 operator repair.  All projection writes and the corresponding public event
 snapshot commit in the same worker transaction.
 
-Imported Zulip counters reconcile bounded viewer-message changes into unread
-and mentioned totals per topic and membership epoch. Notification modes use
-these totals; native streams retain their authoritative history-based repair.
+Unread facts mark counter scopes dirty. A separate process counts those facts
+and publishes topic, stream and folder snapshots independently of fanout.
 """
 
 import datetime
@@ -26,13 +25,18 @@ import types
 import typing
 import uuid as sys_uuid
 
+from oslo_config import cfg
 from restalchemy.common import contexts
 from restalchemy.dm import filters as dm_filters
 
+from workspace.common import messenger_reaction_opts
+from workspace.messenger_api import publication
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api.api import resource_projection
 from workspace.messenger_api.dm import message_payloads
+from workspace.messenger_api.dm import synchronization
 from workspace.messenger_api.dm import v2_models
+from workspace.services.messenger_workers import owned_projection
 
 
 LOG = logging.getLogger(__name__)
@@ -47,8 +51,6 @@ EVENT_LOCK_CONTENTION_BASE_DELAY_SECONDS = 0.1
 EVENT_LOCK_CONTENTION_MAX_DELAY_SECONDS = 3.0
 GLOBAL_ADMISSION_LOCK_TIMEOUT = "500ms"
 REACTION_COALESCE_LIMIT = 128
-PREVIEW_CANDIDATE_LIMIT = 1000
-COUNTER_DELTA_BATCH_SIZE = 1000
 PROJECTION_PROJECT_GATE_PREFIX = "messenger-v2-projection-project-v1"
 PROJECTION_PROJECT_ADMISSION_PREFIX = "messenger-v2-projection-admission-v1"
 PROJECTION_PROJECT_ADMISSION_SCOPE_KIND = "project-admission"
@@ -392,12 +394,23 @@ def _claim_partition_scan_is_truncated(
     )
 
 
+def _projection_users_sql(alias: str) -> str:
+    return f"""
+        CASE
+            WHEN {alias}.task_kind = 'read_counters'
+                 AND {alias}.payload ? 'user_uuids'
+                THEN {alias}.payload->'user_uuids'
+            WHEN {alias}.task_kind IN ('read_counters', 'folder_projection')
+                 AND {alias}.payload->>'user_uuid' IS NOT NULL
+                THEN jsonb_build_array({alias}.payload->>'user_uuid')
+            ELSE '[]'::jsonb
+        END
+    """
+
+
 def _user_claim_admission_predicate(alias: str) -> str:
     return f"""
-        NOT (
-            {alias}.task_kind IN ('read_counters', 'folder_projection')
-            AND {alias}.payload->>'user_uuid' IS NOT NULL
-        )
+        ({_projection_users_sql(alias)}) = '[]'::jsonb
         OR NOT EXISTS (
             SELECT 1
             FROM messenger_projection_tasks AS global_blocker
@@ -731,6 +744,7 @@ def _claim_task_for_lane(
                         OR scope_lease.owner = %s
                       )
                   AND ({candidate_lane_predicate})
+                  AND ({candidate_admission_predicate})
                 ORDER BY candidate.created_at,
                          candidate.ordering_created_at,
                          candidate.outbox_event_uuid
@@ -855,32 +869,34 @@ def _claim_task_for_lane(
                             'completed', 'dead_letter'
                           )
               )
-              AND NOT EXISTS (
-                    SELECT 1
-                    FROM messenger_projection_tasks AS partition_predecessor
-                    WHERE task.task_kind IN (
-                            'read_counters', 'folder_projection'
-                          )
-                      AND task.payload->>'user_uuid' IS NOT NULL
-                      AND partition_predecessor.project_id = task.project_id
-                      AND partition_predecessor.task_kind IN (
-                            'read_counters', 'folder_projection'
-                          )
-                      AND partition_predecessor.payload->>'user_uuid' IS NOT NULL
-                      AND partition_predecessor.payload->>'user_uuid'
-                          = task.payload->>'user_uuid'
-                      AND (
-                            partition_predecessor.created_at,
-                            partition_predecessor.ordering_created_at,
-                            partition_predecessor.outbox_event_uuid
-                          ) < (
-                            task.created_at,
-                            task.ordering_created_at,
-                            task.outbox_event_uuid
-                          )
-                      AND partition_predecessor.status NOT IN (
-                            'completed', 'dead_letter'
-                          )
+              AND (
+                    ({_projection_users_sql("task")}) = '[]'::jsonb
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM messenger_projection_tasks AS partition_predecessor
+                        WHERE partition_predecessor.project_id = task.project_id
+                          AND partition_predecessor.status NOT IN (
+                                'completed', 'dead_letter'
+                              )
+                          AND ({_projection_users_sql("partition_predecessor")})
+                              ?| ARRAY(
+                                  SELECT jsonb_array_elements_text(
+                                      {_projection_users_sql("task")}
+                                  )
+                              )
+                          AND (
+                                partition_predecessor.created_at,
+                                partition_predecessor.ordering_created_at,
+                                partition_predecessor.outbox_event_uuid
+                              ) < (
+                                task.created_at,
+                                task.ordering_created_at,
+                                task.outbox_event_uuid
+                              )
+                          AND partition_predecessor.status NOT IN (
+                                'completed', 'dead_letter'
+                              )
+                    )
               )
               AND ({task_lane_predicate})
               AND ({task_admission_predicate})
@@ -991,10 +1007,14 @@ def _try_lock_projection_partition(
     task: typing.Mapping[str, typing.Any],
 ) -> tuple[bool, bool]:
     """Fence global work while allowing different project users in parallel."""
-    user_uuid = task["payload"].get("user_uuid")
-    user_partition = (
-        task["task_kind"] in USER_PARTITION_TASK_KINDS and user_uuid is not None
-    )
+    payload = task["payload"]
+    users = []
+    if task["task_kind"] in USER_PARTITION_TASK_KINDS and (
+        payload.get("user_uuid") is not None
+        or (task["task_kind"] == "read_counters" and payload.get("user_uuids"))
+    ):
+        users = _counter_users(payload)
+    user_partition = bool(users)
     admission_key = f"{PROJECTION_PROJECT_ADMISSION_PREFIX}:{task['project_id']}"
     if user_partition:
         admitted = session.execute(
@@ -1047,22 +1067,19 @@ def _try_lock_projection_partition(
     if not project_gate:
         return False, False
     if user_partition:
-        user_gate_key = (
-            f"{PROJECTION_USER_PARTITION_PREFIX}:{task['project_id']}:{user_uuid}"
-        )
-        return (
-            bool(
-                session.execute(
-                    """
-                    SELECT pg_try_advisory_xact_lock(
-                        hashtextextended(%s, 0)
-                    ) AS locked
-                    """,
-                    (user_gate_key,),
-                ).fetchone()["locked"]
-            ),
-            False,
-        )
+        for user_uuid in users:
+            user_gate_key = (
+                f"{PROJECTION_USER_PARTITION_PREFIX}:{task['project_id']}:{user_uuid}"
+            )
+            locked = session.execute(
+                """
+                SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS locked
+                """,
+                (user_gate_key,),
+            ).fetchone()["locked"]
+            if not locked:
+                return False, False
+        return True, False
     return (
         bool(
             session.execute(
@@ -1080,6 +1097,8 @@ def _try_lock_projection_partition(
 
 def _try_lock_project_event_tail(session: typing.Any, project_id: object) -> None:
     """Acquire cursor ordering only after user projection writes are ready."""
+    if owned_projection.CURRENT.get() is not None or publication.DEFERRED.get():
+        return
     locked = session.execute(
         """
         SELECT pg_try_advisory_xact_lock(
@@ -1106,14 +1125,32 @@ def _v2_rows(
     )
 
 
+def _canonical_message_filters(
+    session: typing.Any, project_id: object, message_uuid: object
+) -> dict[str, typing.Any]:
+    # The canonical identity is behind a LATERAL limit in the message view.
+    # Resolve placements first so the view starts from their access bindings.
+    placements = session.execute(
+        "SELECT uuid FROM messenger_message_placements "
+        "WHERE project_id=%s AND message_uuid=%s",
+        (project_id, message_uuid),
+    ).fetchall()
+    return {
+        "canonical_message_uuid": dm_filters.EQ(message_uuid),
+        "uuid": dm_filters.In([row["uuid"] for row in placements]),
+    }
+
+
 def _emit_message_updated_rows(
     session: typing.Any,
     project_id: object,
     rows: typing.Iterable[typing.Any],
+    *,
+    poll_changed: bool = False,
 ) -> None:
     grouped: dict[object, list[typing.Any]] = {}
     for row in rows:
-        if messenger_events.is_recent_message(row.created_at):
+        if poll_changed or messenger_events.is_recent_message(row.created_at):
             grouped.setdefault(row.uuid, []).append(row)
     for placement_uuid in sorted(grouped, key=str):
         placement_rows = grouped[placement_uuid]
@@ -1128,6 +1165,11 @@ def _emit_message_updated_rows(
             emitted,
             project_id=project_id,
             stream_uuid=placement_rows[0].stream_uuid,
+            membership_generations={
+                row.user_uuid: row.membership_generation for row in placement_rows
+            }
+            if poll_changed
+            else None,
         )
 
 
@@ -1140,252 +1182,23 @@ def _message_namespace(
         """
         SELECT placement.uuid, placement.stream_uuid, placement.topic_uuid,
                message.uuid AS canonical_message_uuid,
-               message.author_uuid AS user_uuid, message.payload,
+               message.author_uuid AS user_uuid, contents.workspace_content AS payload,
                message.created_at, message.updated_at, message.source_name,
-               message.source, message.reaction_users
+               message.provider_uuid,
+               message.provider_identity, message.status, message.reaction_users
         FROM messenger_message_placements AS placement
         JOIN messenger_messages AS message
           ON message.project_id = placement.project_id
          AND message.uuid = placement.message_uuid
+        JOIN messenger_message_contents contents ON contents.uuid=message.content_uuid
         WHERE placement.project_id = %s AND placement.uuid = %s
-          AND message.deleted_at IS NULL
+
         """,
         (project_id, placement_uuid),
     ).fetchone()
     if row is None:
         return None
     return types.SimpleNamespace(**dict(row))
-
-
-def _refresh_recipient_counters(
-    session: typing.Any,
-    project_id: object,
-    stream_uuid: object,
-    topic_uuid: object,
-    user_uuids: typing.Iterable[object],
-    scope_kind: str,
-) -> bool:
-    recipients = [_uuid(value) for value in user_uuids]
-    if not recipients:
-        return False
-    if scope_kind == "user-stream":
-        table = "messenger_stream_bindings"
-        scope_column = "stream_uuid"
-        scope_uuid = stream_uuid
-        targets = """
-            SELECT target.uuid, target.project_id, target.user_uuid,
-                   target.stream_uuid AS scope_uuid, target.stream_uuid, target.membership_generation
-            FROM messenger_stream_bindings AS target
-            JOIN messenger_streams AS stream
-              ON stream.project_id = target.project_id AND stream.uuid = target.stream_uuid
-            WHERE target.project_id = %s AND target.stream_uuid = %s
-              AND target.user_uuid = ANY(%s::uuid[]) AND target.active
-        """
-    elif scope_kind == "user-topic":
-        table = "messenger_user_topic_bindings"
-        scope_column = "topic_uuid"
-        scope_uuid = topic_uuid
-        targets = """
-            SELECT target.uuid, target.project_id, target.user_uuid,
-                   target.topic_uuid AS scope_uuid, membership.stream_uuid, membership.membership_generation
-            FROM messenger_user_topic_bindings AS target
-            JOIN messenger_topics AS topic
-              ON topic.project_id = target.project_id AND topic.uuid = target.topic_uuid
-            JOIN messenger_streams AS stream
-              ON stream.project_id = topic.project_id AND stream.uuid = topic.stream_uuid
-            JOIN messenger_stream_bindings AS membership
-              ON membership.project_id = topic.project_id
-             AND membership.stream_uuid = topic.stream_uuid
-             AND membership.user_uuid = target.user_uuid AND membership.active
-            WHERE target.project_id = %s AND target.topic_uuid = %s
-              AND target.user_uuid = ANY(%s::uuid[])
-        """
-    else:
-        raise ValueError(f"Unsupported counter scope {scope_kind}")
-
-    stream = session.execute(
-        "SELECT source_name FROM messenger_streams WHERE project_id = %s AND uuid = %s",
-        (project_id, stream_uuid),
-    ).fetchone()
-    pending = False
-    if stream is not None and stream["source_name"] == "zulip":
-        for user_uuid in recipients:
-            more = v2_models.WorkspaceMessageCounterChange.reconcile_batch(
-                project_id, user_uuid, stream_uuid, COUNTER_DELTA_BATCH_SIZE
-            )
-            pending = pending or more
-        unread_query = f"""
-            SELECT user_uuid, sum(unread_count) AS unread_count,
-                   sum(active_unread_count) AS active_unread_count
-            FROM messenger_topic_counter_totals
-            WHERE project_id = %s AND {scope_column} = %s AND user_uuid = ANY(%s::uuid[])
-            GROUP BY user_uuid
-        """
-    else:
-        unread_query = f"""
-            SELECT state.user_uuid, count(*) AS unread_count,
-                   count(*) FILTER (WHERE CASE
-                       WHEN topic_binding.notification_mode = 'mute'
-                           THEN stream.source_name = 'zulip' AND state.mentioned
-                       WHEN topic_binding.notification_mode = 'follow' THEN true
-                       WHEN topic_binding.notification_mode = 'unmute'
-                           THEN stream.source_name = 'zulip' OR state.mentioned
-                       WHEN membership.notification_mode = 'all_messages' THEN true
-                       WHEN membership.notification_mode = 'mentions_only' THEN state.mentioned
-                       ELSE false
-                   END) AS active_unread_count
-            FROM messenger_user_message_states AS state
-            JOIN messenger_message_placements AS placement
-              ON placement.project_id = state.project_id AND placement.uuid = state.placement_uuid
-            JOIN messenger_messages AS message
-              ON message.project_id = placement.project_id AND message.uuid = placement.message_uuid
-             AND message.deleted_at IS NULL
-            JOIN messenger_topics AS topic
-              ON topic.project_id = placement.project_id AND topic.uuid = placement.topic_uuid
-             AND topic.deleted_at IS NULL
-            JOIN messenger_user_message_bindings AS access
-              ON access.project_id = state.project_id AND access.user_uuid = state.user_uuid
-             AND access.placement_uuid = state.placement_uuid
-             AND access.membership_generation = state.membership_generation
-             AND access.visibility = 'visible'
-            JOIN messenger_stream_bindings AS membership
-              ON membership.project_id = placement.project_id
-             AND membership.stream_uuid = placement.stream_uuid
-             AND membership.user_uuid = state.user_uuid
-             AND membership.membership_generation = state.membership_generation
-             AND membership.active
-            JOIN messenger_streams AS stream
-              ON stream.project_id = membership.project_id AND stream.uuid = membership.stream_uuid
-            LEFT JOIN messenger_user_topic_bindings AS topic_binding
-              ON topic_binding.project_id = placement.project_id
-             AND topic_binding.topic_uuid = placement.topic_uuid
-             AND topic_binding.user_uuid = state.user_uuid
-            WHERE state.project_id = %s AND placement.{scope_column} = %s
-              AND state.user_uuid = ANY(%s::uuid[]) AND state.read_at IS NULL
-            GROUP BY state.user_uuid
-        """
-
-    visible_joins = """
-        JOIN messenger_topics AS topic
-          ON topic.project_id = placement.project_id AND topic.uuid = placement.topic_uuid
-         AND topic.deleted_at IS NULL
-        JOIN messenger_user_message_states AS personal
-          ON personal.project_id = placement.project_id
-         AND personal.placement_uuid = placement.uuid AND personal.user_uuid = target.user_uuid
-         AND personal.membership_generation = target.membership_generation
-        JOIN messenger_user_message_bindings AS access
-          ON access.project_id = personal.project_id AND access.user_uuid = personal.user_uuid
-         AND access.placement_uuid = personal.placement_uuid
-         AND access.membership_generation = personal.membership_generation
-         AND access.visibility = 'visible'
-    """
-    # A standalone SELECT permits parallel aggregation; UPDATE would disable it.
-    snapshots = session.execute(
-        f"""
-        WITH unread AS ({unread_query})
-        SELECT target.uuid, target.stream_uuid, target.membership_generation,
-               COALESCE(unread.unread_count, 0) AS unread_count,
-               COALESCE(unread.active_unread_count, 0) AS active_unread_count,
-               COALESCE(recent_preview.uuid, older_preview.uuid) AS last_message_uuid
-        FROM ({targets}) AS target
-        LEFT JOIN unread ON unread.user_uuid = target.user_uuid
-        LEFT JOIN LATERAL (
-            -- A visible placement supplies a safe lower date bound. Imported
-            -- placements already have the source date, so the canonical date
-            -- index can find the preview without sorting the entire history.
-            SELECT message.created_at
-            FROM messenger_message_placements AS placement
-            JOIN messenger_messages AS message
-              ON message.project_id = placement.project_id AND message.uuid = placement.message_uuid
-             AND message.deleted_at IS NULL
-            {visible_joins}
-            WHERE placement.project_id = target.project_id
-              AND placement.{scope_column} = target.scope_uuid
-            ORDER BY placement.created_at DESC, placement.uuid DESC
-            LIMIT 1
-        ) AS preview_floor ON true
-        LEFT JOIN LATERAL (
-            SELECT copy.uuid
-            FROM (
-                SELECT message.uuid, message.created_at
-                FROM messenger_messages AS message
-                WHERE message.project_id = target.project_id AND message.deleted_at IS NULL
-                  AND message.created_at >= preview_floor.created_at
-                ORDER BY message.created_at DESC
-                FETCH FIRST {PREVIEW_CANDIDATE_LIMIT} ROWS WITH TIES
-            ) AS recent
-            CROSS JOIN LATERAL (
-                SELECT placement.uuid
-                FROM messenger_message_placements AS placement
-                {visible_joins}
-                WHERE placement.project_id = target.project_id
-                  AND placement.message_uuid = recent.uuid
-                  AND placement.{scope_column} = target.scope_uuid
-                ORDER BY placement.uuid DESC
-                LIMIT 1
-            ) AS copy
-            ORDER BY recent.created_at DESC, copy.uuid DESC
-            LIMIT 1
-        ) AS recent_preview ON true
-        LEFT JOIN LATERAL (
-            -- Materialize the visible scope and look up each canonical row.
-            -- Otherwise the date-order LIMIT can drive a project-wide scan.
-            WITH scoped AS MATERIALIZED (
-                SELECT placement.uuid, placement.message_uuid
-                FROM messenger_message_placements AS placement
-                {visible_joins}
-                WHERE recent_preview.uuid IS NULL
-                  AND placement.project_id = target.project_id
-                  AND placement.{scope_column} = target.scope_uuid
-            )
-            SELECT scoped.uuid
-            FROM scoped
-            CROSS JOIN LATERAL (
-                SELECT message.created_at
-                FROM messenger_messages AS message
-                WHERE message.project_id = target.project_id AND message.uuid = scoped.message_uuid
-                  AND message.deleted_at IS NULL
-                LIMIT 1
-            ) AS message
-            ORDER BY message.created_at DESC, scoped.uuid DESC
-            LIMIT 1
-        ) AS older_preview ON true
-        """,
-        (project_id, scope_uuid, recipients, project_id, scope_uuid, recipients),
-    ).fetchall()
-    if not snapshots:
-        return pending
-    session.execute(
-        f"""
-        UPDATE {table} AS binding
-        SET unread_count = snapshot.unread_count,
-            active_unread_count = snapshot.active_unread_count,
-            passive_unread_count = snapshot.unread_count - snapshot.active_unread_count,
-            last_message_uuid = snapshot.last_message_uuid, updated_at = NOW()
-        FROM unnest(%s::uuid[], %s::bigint[], %s::bigint[], %s::uuid[],
-                    %s::integer[], %s::uuid[])
-             AS snapshot(uuid, unread_count, active_unread_count, last_message_uuid,
-                         membership_generation, stream_uuid)
-        WHERE binding.project_id = %s AND binding.uuid = snapshot.uuid
-          AND EXISTS (
-              SELECT 1 FROM messenger_stream_bindings AS membership
-              WHERE membership.project_id = binding.project_id
-                AND membership.stream_uuid = snapshot.stream_uuid
-                AND membership.user_uuid = binding.user_uuid AND membership.active
-                AND membership.membership_generation = snapshot.membership_generation
-          )
-        """,
-        (
-            [row["uuid"] for row in snapshots],
-            [row["unread_count"] for row in snapshots],
-            [row["active_unread_count"] for row in snapshots],
-            [row["last_message_uuid"] for row in snapshots],
-            [row["membership_generation"] for row in snapshots],
-            [row["stream_uuid"] for row in snapshots],
-            project_id,
-        ),
-    )
-    return pending
 
 
 def _emit_unread_snapshots(
@@ -1395,10 +1208,10 @@ def _emit_unread_snapshots(
     topic_uuid: object,
     user_uuids: typing.Iterable[object],
     scope_kind: str,
-) -> None:
+) -> list[typing.Any]:
     recipients = [_uuid(value) for value in user_uuids]
     if not recipients:
-        return
+        return []
     if scope_kind == "user-topic":
         topics = _v2_rows(
             v2_models.WorkspaceUserTopic,
@@ -1419,7 +1232,7 @@ def _emit_unread_snapshots(
                 project_id=project_id,
                 stream_uuid=stream_uuid,
             )
-        return
+        return emitted
     if scope_kind != "user-stream":
         raise ValueError(f"Unsupported counter scope {scope_kind}")
     streams = _v2_rows(
@@ -1442,6 +1255,8 @@ def _emit_unread_snapshots(
             stream_uuid=stream_uuid,
         )
 
+    return emitted
+
 
 def _enqueue_counter_outbox_events(
     session: typing.Any,
@@ -1454,37 +1269,28 @@ def _enqueue_counter_outbox_events(
     topic_uuid: object,
     placement_uuid: object | None = None,
     include_topic: bool = True,
+    emit_public_event: bool = True,
 ) -> None:
-    common_payload = {
-        "source_kind": source_kind,
-        "user_uuid": user_uuid,
-        "stream_uuid": stream_uuid,
-        "topic_uuid": topic_uuid,
-    }
-    if placement_uuid is not None:
-        common_payload["placement_uuid"] = placement_uuid
-    scopes = [("user-stream", stream_uuid)]
-    if include_topic:
-        scopes.append(("user-topic", topic_uuid))
-    for scope_kind, scope_uuid in scopes:
+    """Mark a scope dirty; only the independent counter process recounts it."""
+    if topic_uuid is not None:
+        session.execute(
+            "SELECT messenger_queue_counters(%s,%s,%s,%s,%s)",
+            (project_id, user_uuid, stream_uuid, topic_uuid, emit_public_event),
+        )
+    else:
         session.execute(
             """
-            INSERT INTO messenger_domain_outbox_events (
-                uuid, project_id, event_kind, scope_kind, scope_key, payload
-            ) VALUES (
-                messenger_uuid_v5(%s, %s), %s, 'read_counters', %s, %s,
-                %s::jsonb
+            INSERT INTO messenger_counter_updates(
+                project_id,user_uuid,stream_uuid,topic_uuid,publish_updates
             )
-            ON CONFLICT (project_id, uuid) DO NOTHING
+            SELECT personal.project_id,personal.user_uuid,topic.stream_uuid,personal.topic_uuid,%s
+            FROM messenger_user_topic_bindings personal
+            JOIN messenger_topics topic ON topic.project_id=personal.project_id AND topic.uuid=personal.topic_uuid
+            WHERE personal.project_id=%s AND personal.user_uuid=%s AND topic.stream_uuid=%s
+            ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
+                SET revision=EXCLUDED.revision,stream_uuid=EXCLUDED.stream_uuid,publish_updates=messenger_counter_updates.publish_updates OR EXCLUDED.publish_updates,next_retry_at=NULL
             """,
-            (
-                source_event_uuid,
-                f"counter:{scope_kind}:{user_uuid}",
-                project_id,
-                scope_kind,
-                f"{project_id}:{user_uuid}:{scope_uuid}",
-                json.dumps(_plain(common_payload)),
-            ),
+            (emit_public_event, project_id, user_uuid, stream_uuid),
         )
 
 
@@ -1496,6 +1302,7 @@ def _enqueue_folder_outbox_events(
     source_kind: str,
     user_uuid: object,
     stream_uuid: object,
+    emit_public_event: bool = True,
 ) -> None:
     stream = session.execute(
         """
@@ -1548,6 +1355,7 @@ def _enqueue_folder_outbox_events(
                     _plain(
                         {
                             "source_kind": source_kind,
+                            "emit_public_event": emit_public_event,
                             "user_uuid": user_uuid,
                             "stream_uuid": stream_uuid,
                             "folder_uuid": folder_uuid,
@@ -1584,8 +1392,9 @@ def _process_fanout(
         (root_uuid, project_id, task["outbox_event_uuid"], placement_uuid),
     ).fetchone()
     cursor = root["next_user_uuid"]
+    membership_lock = "FOR KEY SHARE" if owned_projection.CURRENT.get() is None else ""
     recipients = session.execute(
-        """
+        f"""
         SELECT user_uuid, membership_generation
         FROM messenger_stream_bindings
         WHERE project_id = %s AND stream_uuid = %s AND active
@@ -1593,7 +1402,7 @@ def _process_fanout(
           AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
         ORDER BY user_uuid
         LIMIT %s
-        FOR UPDATE
+        {membership_lock}
         """,
         (
             project_id,
@@ -1616,92 +1425,34 @@ def _process_fanout(
             (project_id, root_uuid),
         )
         return True
-    content = message_payloads.markdown_content(message.payload).lower()
-    author_uuid = _uuid(message.user_uuid)
-    now = datetime.datetime.now(datetime.timezone.utc)
     accepted_recipients = []
     for recipient in recipients:
         user_uuid = _uuid(recipient["user_uuid"])
-        membership_generation = int(recipient["membership_generation"])
-        current_membership = session.execute(
-            """
-            SELECT 1 FROM messenger_stream_bindings
-            WHERE project_id = %s AND stream_uuid = %s AND user_uuid = %s
-              AND active AND membership_generation = %s
-              AND membership_started_at <= %s::timestamptz
-            """,
-            (
-                project_id,
-                message.stream_uuid,
-                user_uuid,
-                membership_generation,
-                audience_created_before,
-            ),
-        ).fetchone()
-        if current_membership is None:
-            continue
-        accepted_recipients.append(user_uuid)
         row_uuid = sys_uuid.uuid5(placement_uuid, str(user_uuid))
         session.execute(
             """
             INSERT INTO messenger_user_message_bindings (
-                uuid, project_id, placement_uuid, user_uuid,
-                membership_generation, relation_role, visibility,
-                permissions, created_at, updated_at
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, 'visible',
-                '{"read":true,"react":true,"star":true,"pin":true}'::jsonb,
-                %s, %s
+                uuid,project_id,placement_uuid,user_uuid
             )
-            ON CONFLICT (project_id, placement_uuid, user_uuid) DO UPDATE
-            SET membership_generation = EXCLUDED.membership_generation,
-                relation_role = EXCLUDED.relation_role,
-                visibility = EXCLUDED.visibility,
-                permissions = EXCLUDED.permissions,
-                updated_at = NOW()
-            WHERE messenger_user_message_bindings.membership_generation
-                  <> EXCLUDED.membership_generation
+            SELECT %s,%s,%s,user_uuid
+            FROM messenger_stream_bindings
+            WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s
+              AND active AND membership_generation=%s
+              AND membership_started_at<=%s::timestamptz
+            ON CONFLICT(project_id,placement_uuid,user_uuid) DO NOTHING
             """,
             (
                 row_uuid,
                 project_id,
                 placement_uuid,
-                user_uuid,
-                membership_generation,
-                "author" if user_uuid == author_uuid else "member",
-                now,
-                now,
-            ),
-        )
-        session.execute(
-            """
-            INSERT INTO messenger_user_message_states (
-                uuid, project_id, placement_uuid, user_uuid,
-                membership_generation, read_at, mentioned,
-                created_at, updated_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (project_id, user_uuid, placement_uuid) DO UPDATE
-            SET membership_generation = EXCLUDED.membership_generation,
-                read_at = EXCLUDED.read_at,
-                mentioned = EXCLUDED.mentioned,
-                starred = false,
-                pinned = false,
-                updated_at = NOW()
-            WHERE messenger_user_message_states.membership_generation
-                  <> EXCLUDED.membership_generation
-            """,
-            (
-                row_uuid,
                 project_id,
-                placement_uuid,
+                message.stream_uuid,
                 user_uuid,
-                membership_generation,
-                now if user_uuid == author_uuid else None,
-                f"](urn:user:{str(user_uuid).lower()})" in content,
-                now,
-                now,
+                recipient["membership_generation"],
+                audience_created_before,
             ),
         )
+        accepted_recipients.append(user_uuid)
     recipient_uuids = accepted_recipients
     if task["payload"].get(
         "emit_public_event", True
@@ -1723,17 +1474,6 @@ def _process_fanout(
                 for recipient in recipients
                 if _uuid(recipient["user_uuid"]) in set(recipient_uuids)
             },
-        )
-    for user_uuid in recipient_uuids:
-        _enqueue_counter_outbox_events(
-            session,
-            source_event_uuid=task["outbox_event_uuid"],
-            project_id=project_id,
-            source_kind="message.created",
-            placement_uuid=placement_uuid,
-            user_uuid=user_uuid,
-            stream_uuid=message.stream_uuid,
-            topic_uuid=message.topic_uuid,
         )
     batch_no = int(root["processed_count"]) // batch_size
     session.execute(
@@ -1791,7 +1531,7 @@ def _process_content_mentions(
     states = session.execute(
         """
         SELECT user_uuid
-        FROM messenger_user_message_states
+        FROM messenger_user_message_bindings
         WHERE project_id = %s AND placement_uuid = %s
           AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
         ORDER BY user_uuid
@@ -1811,29 +1551,29 @@ def _process_content_mentions(
     for row in states:
         user_uuid = _uuid(row["user_uuid"])
         recipient_uuids.append(user_uuid)
-        session.execute(
-            """
-            UPDATE messenger_user_message_states
-            SET mentioned = %s, updated_at = NOW()
-            WHERE project_id = %s AND placement_uuid = %s AND user_uuid = %s
-            """,
-            (
-                f"](urn:user:{str(user_uuid).lower()})" in content,
-                task["project_id"],
-                placement_uuid,
-                user_uuid,
-            ),
-        )
-        _enqueue_counter_outbox_events(
-            session,
-            source_event_uuid=task["outbox_event_uuid"],
-            project_id=task["project_id"],
-            source_kind=task["payload"]["source_kind"],
-            user_uuid=user_uuid,
-            stream_uuid=message.stream_uuid,
-            topic_uuid=message.topic_uuid,
-            placement_uuid=placement_uuid,
-        )
+        if f"](urn:user:{str(user_uuid).lower()})" in content:
+            session.execute(
+                """
+                INSERT INTO messenger_user_message_mentions
+                    (project_id,user_uuid,placement_uuid,stream_uuid,topic_uuid)
+                VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                """,
+                (
+                    task["project_id"],
+                    user_uuid,
+                    placement_uuid,
+                    message.stream_uuid,
+                    message.topic_uuid,
+                ),
+            )
+        else:
+            session.execute(
+                """
+                DELETE FROM messenger_user_message_mentions
+                WHERE project_id=%s AND user_uuid=%s AND placement_uuid=%s
+                """,
+                (task["project_id"], user_uuid, placement_uuid),
+            )
     if (
         task["payload"]["source_kind"] == "message.updated"
         and task["payload"].get("emit_message_updated", True)
@@ -1876,8 +1616,11 @@ def _process_reaction_snapshot(
     message = _message_namespace(session, task["project_id"], placement_uuid)
     if message is None:
         return
+    sibling_lock = (
+        "FOR UPDATE SKIP LOCKED" if owned_projection.CURRENT.get() is None else ""
+    )
     siblings = session.execute(
-        """
+        f"""
         SELECT sibling.uuid, sibling.project_id, sibling.outbox_event_uuid,
                sibling.task_kind, sibling.scope_kind, sibling.scope_key,
                sibling.ordering_key, sibling.ordering_created_at,
@@ -1906,7 +1649,7 @@ def _process_reaction_snapshot(
               )
         ORDER BY event.created_at, event.uuid
         LIMIT %s
-        FOR UPDATE SKIP LOCKED
+        {sibling_lock}
         """,
         (
             task["project_id"],
@@ -1967,6 +1710,7 @@ def _process_reaction_snapshot(
         task["_execution_stats"]["reaction_placement_count"] = len(
             event_placement_uuids
         )
+    user_list_limit = cfg.CONF[messenger_reaction_opts.DOMAIN].user_list_limit
     changed = session.execute(
         """
         UPDATE messenger_messages AS message
@@ -1977,15 +1721,29 @@ def _process_reaction_snapshot(
                    jsonb_object_agg(grouped.emoji_name, grouped.reaction_count)
                        FILTER (WHERE grouped.emoji_name IS NOT NULL) AS reactions,
                    jsonb_object_agg(grouped.emoji_name, grouped.users)
-                       FILTER (WHERE grouped.emoji_name IS NOT NULL) AS reaction_users
+                       FILTER (WHERE grouped.users IS NOT NULL) AS reaction_users
             FROM messenger_messages AS target
             LEFT JOIN (
-                SELECT canonical_message_uuid, emoji_name,
+                SELECT fact.canonical_message_uuid, fact.emoji_name,
                        count(*) AS reaction_count,
-                       jsonb_agg(user_uuid::text ORDER BY created_at, uuid) AS users
-                FROM messenger_message_reaction_facts
-                WHERE project_id = %s AND canonical_message_uuid = %s
-                GROUP BY canonical_message_uuid, emoji_name
+                       CASE WHEN count(*) <= %s THEN (
+                           SELECT jsonb_agg(
+                               bounded.user_uuid::text
+                               ORDER BY bounded.created_at, bounded.uuid
+                           )
+                           FROM (
+                               SELECT user_uuid, created_at, uuid
+                               FROM messenger_message_reaction_facts
+                               WHERE project_id = %s
+                                 AND canonical_message_uuid = fact.canonical_message_uuid
+                                 AND emoji_name = fact.emoji_name
+                               ORDER BY created_at, uuid
+                               LIMIT %s
+                           ) AS bounded
+                       ) END AS users
+                FROM messenger_message_reaction_facts AS fact
+                WHERE fact.project_id = %s AND fact.canonical_message_uuid = %s
+                GROUP BY fact.canonical_message_uuid, fact.emoji_name
             ) AS grouped ON grouped.canonical_message_uuid = target.uuid
             WHERE target.project_id = %s AND target.uuid = (
                 SELECT message_uuid FROM messenger_message_placements
@@ -2000,6 +1758,9 @@ def _process_reaction_snapshot(
         RETURNING message.uuid
         """,
         (
+            user_list_limit,
+            task["project_id"],
+            user_list_limit,
             task["project_id"],
             message.canonical_message_uuid,
             task["project_id"],
@@ -2031,7 +1792,10 @@ def _process_reaction_snapshot(
             old_message = types.SimpleNamespace(
                 uuid=_uuid(payload["old_message_uuid"]),
                 source_name=payload["old_source_name"],
-                source=payload["old_source"],
+                provider_uuid=_uuid(payload["old_provider_uuid"])
+                if payload["old_provider_uuid"] is not None
+                else None,
+                provider_identity=payload["old_provider_identity"],
             )
             emitted = messenger_events.create_message_reaction_updated_event(
                 reaction,
@@ -2061,7 +1825,9 @@ def _process_reaction_snapshot(
         rows = _v2_rows(
             v2_models.WorkspaceUserMessage,
             task["project_id"],
-            {"canonical_message_uuid": dm_filters.EQ(message.canonical_message_uuid)},
+            _canonical_message_filters(
+                session, task["project_id"], message.canonical_message_uuid
+            ),
             order_by={"uuid": "asc", "user_uuid": "asc"},
         )
         _emit_message_updated_rows(session, task["project_id"], rows)
@@ -2098,127 +1864,54 @@ def _process_reaction_snapshot(
         )
 
 
+def _counter_users(payload: typing.Mapping[str, typing.Any]) -> list[sys_uuid.UUID]:
+    return sorted(
+        {
+            _uuid(value)
+            for value in (
+                payload["user_uuids"]
+                if "user_uuids" in payload
+                else [payload["user_uuid"]]
+            )
+        }
+    )
+
+
 def _process_read_counters(
     session: typing.Any, task: typing.Mapping[str, typing.Any]
 ) -> None:
+    """Translate counter tasks queued before the sparse-state migration."""
     payload = task["payload"]
-    user_uuid = _uuid(payload["user_uuid"])
-    topic_value = payload.get("topic_uuid")
-    topic_uuid = None if topic_value is None else _uuid(topic_value)
-    if task["scope_kind"] == "user-topic" and topic_uuid is None:
-        raise ValueError("Topic counter task is missing its topic UUID")
-    if payload.get("source_kind") == "history.imported":
-        # The import transaction already applied bounded counter deltas. Never
-        # scan message history again to publish its completion snapshot.
-        if task["scope_kind"] == "user-stream":
-            _enqueue_folder_outbox_events(
-                session,
-                source_event_uuid=task["outbox_event_uuid"],
-                project_id=task["project_id"],
-                source_kind="history.imported",
-                user_uuid=user_uuid,
-                stream_uuid=_uuid(payload["stream_uuid"]),
-            )
-        _try_lock_project_event_tail(session, task["project_id"])
-        _emit_unread_snapshots(
-            session,
-            task["project_id"],
-            _uuid(payload["stream_uuid"]),
-            topic_uuid,
-            [user_uuid],
-            task["scope_kind"],
-        )
-        return
-    if not payload.get("emit_message_read", False):
-        # Counter tasks are authoritative snapshots.  One claimed snapshot can
-        # absorb every idle snapshot-only sibling for the same user scope;
-        # tasks that must emit a per-message read event remain independent.
-        session.execute(
-            """
-            WITH siblings AS MATERIALIZED (
-                SELECT uuid
-                FROM messenger_projection_tasks
-                WHERE project_id = %s AND task_kind = 'read_counters'
-                  AND scope_kind = %s AND scope_key = %s AND uuid <> %s
-                  AND status IN ('pending', 'failed')
-                  AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())
-                  AND COALESCE(
-                      (payload->>'emit_message_read')::boolean,
-                      FALSE
-                  ) = FALSE
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE messenger_projection_tasks AS task
-            SET status = 'completed', lease_owner = NULL,
-                lease_expires_at = NULL, next_retry_at = NULL,
-                last_error = NULL, updated_at = NOW()
-            FROM siblings
-            WHERE task.project_id = %s AND task.uuid = siblings.uuid
-            """,
-            (
-                task["project_id"],
-                task["scope_kind"],
-                task["scope_key"],
-                task["uuid"],
-                task["project_id"],
-            ),
-        )
-    pending = _refresh_recipient_counters(
-        session,
-        task["project_id"],
-        _uuid(payload["stream_uuid"]),
-        topic_uuid,
-        [user_uuid],
-        task["scope_kind"],
-    )
-    if pending:
+    for user_uuid in _counter_users(payload):
         _enqueue_counter_outbox_events(
-            session,
-            source_event_uuid=task["outbox_event_uuid"],
-            project_id=task["project_id"],
-            source_kind="zulip.reconciled",
-            user_uuid=user_uuid,
-            stream_uuid=_uuid(payload["stream_uuid"]),
-            topic_uuid=topic_uuid,
-            include_topic=topic_uuid is not None,
-        )
-    if task["scope_kind"] == "user-stream":
-        _enqueue_folder_outbox_events(
             session,
             source_event_uuid=task["outbox_event_uuid"],
             project_id=task["project_id"],
             source_kind=payload["source_kind"],
             user_uuid=user_uuid,
             stream_uuid=_uuid(payload["stream_uuid"]),
+            topic_uuid=payload.get("topic_uuid"),
+            emit_public_event=payload.get("emit_public_event", True),
         )
-    _try_lock_project_event_tail(session, task["project_id"])
-    if payload.get("placement_uuid") and payload.get("emit_message_read"):
-        messages = _v2_rows(
-            v2_models.WorkspaceUserMessage,
-            task["project_id"],
-            {
-                "uuid": dm_filters.EQ(_uuid(payload["placement_uuid"])),
-                "user_uuid": dm_filters.EQ(user_uuid),
-            },
-        )
-        if messages and messenger_events.is_recent_message(messages[0].created_at):
-            emitted = messenger_events.create_message_read_event(
-                messages[0], session=session
+        if payload.get("placement_uuid") and payload.get("emit_message_read"):
+            messages = _v2_rows(
+                v2_models.WorkspaceUserMessage,
+                task["project_id"],
+                {
+                    "uuid": dm_filters.EQ(_uuid(payload["placement_uuid"])),
+                    "user_uuid": dm_filters.EQ(user_uuid),
+                },
             )
-            _guard_emitted_events(
-                session,
-                emitted,
-                project_id=task["project_id"],
-                stream_uuid=payload["stream_uuid"],
-            )
-    _emit_unread_snapshots(
-        session,
-        task["project_id"],
-        _uuid(payload["stream_uuid"]),
-        topic_uuid,
-        [user_uuid],
-        task["scope_kind"],
-    )
+            if messages and messenger_events.is_recent_message(messages[0].created_at):
+                emitted = messenger_events.create_message_read_event(
+                    messages[0], session=session
+                )
+                _guard_emitted_events(
+                    session,
+                    emitted,
+                    project_id=task["project_id"],
+                    stream_uuid=payload["stream_uuid"],
+                )
 
 
 def _process_folder_projection(
@@ -2230,11 +1923,14 @@ def _process_folder_projection(
     user_uuid = _uuid(payload["user_uuid"])
     source_kind = payload["source_kind"]
     stream_uuid = payload.get("stream_uuid")
-    if source_kind in LEGACY_FOLDER_SNAPSHOT_SOURCE_KINDS:
+    if (
+        owned_projection.CURRENT.get() is None
+        and source_kind in LEGACY_FOLDER_SNAPSHOT_SOURCE_KINDS
+    ):
         # Legacy flag repair can enqueue the same authoritative folder rebuild
         # once per message.  The claimed rebuild absorbs every idle sibling for
         # this scope because none of them carries a historical snapshot.
-        session.execute(
+        coalesced = session.execute(
             """
             WITH siblings AS MATERIALIZED (
                 SELECT uuid
@@ -2256,9 +1952,15 @@ def _process_folder_projection(
                 last_error = NULL, updated_at = NOW()
             FROM siblings
             WHERE task.project_id = %s AND task.uuid = siblings.uuid
+            RETURNING task.payload
             """,
             (project_id, task["scope_key"], task["uuid"], project_id),
         )
+        if any(
+            sibling["payload"].get("emit_public_event", True)
+            for sibling in coalesced.fetchall()
+        ):
+            payload = {**payload, "emit_public_event": True}
     if source_kind == "folder.deleted":
         if not payload.get("emit_public_event", True):
             return
@@ -2277,12 +1979,13 @@ def _process_folder_projection(
             control_effect=True,
         )
         return
+    binding_lock = "FOR UPDATE" if owned_projection.CURRENT.get() is None else ""
     binding = session.execute(
-        """
+        f"""
         SELECT rule
         FROM messenger_user_folder_bindings
         WHERE project_id = %s AND user_uuid = %s AND folder_uuid = %s
-        FOR UPDATE
+        {binding_lock}
         """,
         (project_id, user_uuid, folder_uuid),
     ).fetchone()
@@ -2305,7 +2008,7 @@ def _process_folder_projection(
                     AND membership.user_uuid = item.user_uuid
                     AND membership.stream_uuid = item.stream_uuid
                     AND membership.active AND NOT stream.is_archived
-                    AND stream.deleted_at IS NULL
+
                     AND (
                         %s = 'all_chats'
                         OR (%s = 'personal' AND stream.private)
@@ -2334,7 +2037,7 @@ def _process_folder_projection(
              AND stream.uuid = membership.stream_uuid
             WHERE membership.project_id = %s AND membership.user_uuid = %s
               AND membership.active AND NOT stream.is_archived
-              AND stream.deleted_at IS NULL
+
               AND (
                   %s = 'all_chats'
                   OR (%s = 'personal' AND stream.private)
@@ -2366,9 +2069,7 @@ def _process_folder_projection(
                     jsonb_agg(
                         jsonb_build_object(
                             'uuid', item.uuid,
-                            CASE WHEN %s = 'custom'
-                                 THEN 'folder_uuid' ELSE 'folder' END,
-                            item.folder_uuid,
+                            'folder_uuid', item.folder_uuid,
                             'project_id', item.project_id,
                             'user_uuid', item.user_uuid,
                             'stream_uuid', item.stream_uuid,
@@ -2406,7 +2107,7 @@ def _process_folder_projection(
               ON visible_stream.project_id = item.project_id
              AND visible_stream.uuid = item.stream_uuid
              AND NOT visible_stream.is_archived
-             AND visible_stream.deleted_at IS NULL
+
             WHERE target.project_id = %s AND target.user_uuid = %s
               AND target.folder_uuid = %s
         )
@@ -2419,7 +2120,6 @@ def _process_folder_projection(
         WHERE project_id = %s AND user_uuid = %s AND folder_uuid = %s
         """,
         (
-            rule,
             project_id,
             user_uuid,
             folder_uuid,
@@ -2582,12 +2282,13 @@ def _process_topic_membership_policy_rebuild(
         return True
     rows = session.execute(
         """
-        SELECT placement.uuid, message.author_uuid, message.payload,
-               message.created_at
+        SELECT placement.uuid, message.author_uuid, contents.workspace_content AS payload,
+               message.created_at, message.source_name, message.provider_uuid
         FROM messenger_message_placements AS placement
         JOIN messenger_messages AS message
           ON message.project_id = placement.project_id
          AND message.uuid = placement.message_uuid
+        JOIN messenger_message_contents contents ON contents.uuid=message.content_uuid
         WHERE placement.project_id = %s AND placement.topic_uuid = %s
           AND (message.source_name <> 'zulip'
                OR placement.uuid <> messenger_uuid_v5(message.uuid, 'zulip-placement'))
@@ -2612,69 +2313,27 @@ def _process_topic_membership_policy_rebuild(
     ).fetchall()
     has_more = len(rows) > batch_size
     rows = rows[:batch_size]
-    now = datetime.datetime.now(datetime.timezone.utc)
     for row in rows:
         placement_uuid = _uuid(row["uuid"])
         row_uuid = sys_uuid.uuid5(placement_uuid, str(user_uuid))
         session.execute(
             """
             INSERT INTO messenger_user_message_bindings (
-                uuid, project_id, placement_uuid, user_uuid,
-                membership_generation, relation_role, visibility,
-                permissions, created_at, updated_at
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, 'visible',
-                '{"read":true,"react":true,"star":true,"pin":true}'::jsonb,
-                %s, %s
+                uuid,project_id,placement_uuid,user_uuid
             )
-            ON CONFLICT (project_id, placement_uuid, user_uuid) DO UPDATE
-            SET membership_generation = EXCLUDED.membership_generation,
-                relation_role = EXCLUDED.relation_role,
-                visibility = EXCLUDED.visibility,
-                permissions = EXCLUDED.permissions,
-                updated_at = NOW()
-            WHERE messenger_user_message_bindings.membership_generation
-                  <> EXCLUDED.membership_generation
+            SELECT %s,%s,%s,user_uuid FROM messenger_stream_bindings
+            WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s
+              AND active AND membership_generation=%s
+            ON CONFLICT(project_id,placement_uuid,user_uuid) DO NOTHING
             """,
             (
                 row_uuid,
                 project_id,
                 placement_uuid,
-                user_uuid,
-                generation,
-                "author" if _uuid(row["author_uuid"]) == user_uuid else "member",
-                now,
-                now,
-            ),
-        )
-        content = message_payloads.markdown_content(row["payload"]).lower()
-        session.execute(
-            """
-            INSERT INTO messenger_user_message_states (
-                uuid, project_id, placement_uuid, user_uuid,
-                membership_generation, read_at, mentioned,
-                created_at, updated_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (project_id, user_uuid, placement_uuid) DO UPDATE
-            SET membership_generation = EXCLUDED.membership_generation,
-                read_at = EXCLUDED.read_at,
-                mentioned = EXCLUDED.mentioned,
-                starred = false,
-                pinned = false,
-                updated_at = NOW()
-            WHERE messenger_user_message_states.membership_generation
-                  <> EXCLUDED.membership_generation
-            """,
-            (
-                row_uuid,
                 project_id,
-                placement_uuid,
+                stream_uuid,
                 user_uuid,
                 generation,
-                now,
-                f"](urn:user:{str(user_uuid).lower()})" in content,
-                now,
-                now,
             ),
         )
     if rows:
@@ -2712,11 +2371,19 @@ def _deliver_snapshot_batch(
 ) -> None:
     payload = task["payload"]
     source_kind = payload["source_kind"]
+    if source_kind in {"message.deleted", "topic.deleted"}:
+        stream = payload.get("stream_uuid") or payload["placement"]["stream_uuid"]
+        if (
+            session.execute(
+                "SELECT 1 FROM messenger_streams WHERE project_id=%s AND uuid=%s",
+                (task["project_id"], stream),
+            ).fetchone()
+            is None
+        ):
+            # A stream deletion supersedes its pending child notifications.
+            return
     if len(payload.get("recipients") or []) > MAX_FANOUT_BATCH_SIZE:
         raise ValueError("delivery recipient batch exceeds the hard maximum")
-    for placement_payload in payload.get("placements") or []:
-        if len(placement_payload.get("recipients") or []) > MAX_FANOUT_BATCH_SIZE:
-            raise ValueError("delivery recipient batch exceeds the hard maximum")
     expected_generations = payload.get("membership_generations") or {}
     if source_kind in {
         "stream_bindings.created",
@@ -2796,7 +2463,8 @@ def _deliver_snapshot_batch(
                         _uuid(recipient),
                         _uuid(payload["stream_uuid"]),
                         payload["source_name"],
-                        payload["source"],
+                        payload["provider_uuid"],
+                        payload["provider_identity"],
                         session=session,
                     )
                 )
@@ -2820,7 +2488,8 @@ def _deliver_snapshot_batch(
                         _uuid(payload["topic_uuid"]),
                         _uuid(payload["stream_uuid"]),
                         payload["source_name"],
-                        payload["source"],
+                        payload["provider_uuid"],
+                        payload["provider_identity"],
                         session=session,
                     )
                 )
@@ -2865,43 +2534,40 @@ def _deliver_snapshot_batch(
     if source_kind == "message.deleted":
         if not payload.get("emit_public_event", True):
             return
-        placements = payload.get("placements")
-        if placements is None:
-            placements = [
-                {
-                    **payload["placement"],
-                    "recipients": payload["recipients"],
-                    "membership_generations": expected_generations,
-                }
-            ]
-        for placement in placements:
-            emitted = messenger_events.create_message_deleted_events(
-                task["project_id"],
-                [_uuid(value) for value in placement["recipients"]],
-                _uuid(placement["uuid"]),
-                _uuid(placement["stream_uuid"]),
-                _uuid(placement["topic_uuid"]),
-                _uuid(payload["author_uuid"]),
-                payload["source_name"],
-                payload["source"],
-                session=session,
-                compact=True,
-            )
-            _guard_emitted_events(
-                session,
-                emitted,
-                project_id=task["project_id"],
-                stream_uuid=placement["stream_uuid"],
-                membership_generations=placement.get("membership_generations") or {},
-            )
+        placement = payload["placement"]
+        emitted = messenger_events.create_message_deleted_events(
+            task["project_id"],
+            [_uuid(value) for value in payload["recipients"]],
+            _uuid(placement["uuid"]),
+            _uuid(placement["stream_uuid"]),
+            _uuid(placement["topic_uuid"]),
+            _uuid(payload["author_uuid"]),
+            payload["source_name"],
+            payload["provider_uuid"],
+            payload["provider_identity"],
+            session=session,
+            compact=True,
+        )
+        _guard_emitted_events(
+            session,
+            emitted,
+            project_id=task["project_id"],
+            stream_uuid=placement["stream_uuid"],
+            membership_generations=expected_generations,
+        )
         return
     if source_kind == "message.updated":
-        if payload.get("canonical_message_uuid"):
+        poll_changed = bool(payload.get("poll_changed"))
+        if poll_changed:
             filters = {
-                "canonical_message_uuid": dm_filters.EQ(
-                    _uuid(payload["canonical_message_uuid"])
-                )
+                "uuid": dm_filters.EQ(_uuid(payload["placement_uuid"])),
+                "user_uuid": dm_filters.In(payload["recipients"]),
+                "visible": dm_filters.EQ(True),
             }
+        elif payload.get("canonical_message_uuid"):
+            filters = _canonical_message_filters(
+                session, task["project_id"], _uuid(payload["canonical_message_uuid"])
+            )
         else:
             filters = {"uuid": dm_filters.EQ(_uuid(payload["placement_uuid"]))}
         if payload.get("recipient_uuid"):
@@ -2912,7 +2578,9 @@ def _deliver_snapshot_batch(
             filters,
             order_by={"uuid": "asc", "user_uuid": "asc"},
         )
-        _emit_message_updated_rows(session, task["project_id"], rows)
+        _emit_message_updated_rows(
+            session, task["project_id"], rows, poll_changed=poll_changed
+        )
 
 
 def _revoke_broadcast_membership_events(
@@ -2966,19 +2634,32 @@ def _process_delivery_snapshot(
     """Resolve delivery audiences in bounded worker-owned keyset batches."""
     original_payload = task["payload"]
     if "recipients" in original_payload:
-        _deliver_snapshot_batch(session, task)
-        return True
+        recipients = original_payload["recipients"]
+        offset = task["processed_count"]
+        limit = min(max(batch_size, 1), MAX_FANOUT_BATCH_SIZE)
+        batch = recipients[offset : offset + limit]
+        payload = {**original_payload, "recipients": batch}
+        generations = original_payload.get("membership_generations") or {}
+        payload["membership_generations"] = {
+            str(user): generations[str(user)]
+            for user in batch
+            if str(user) in generations
+        }
+        _deliver_snapshot_batch(session, {**task, "payload": payload})
+        session.execute(
+            "UPDATE messenger_projection_tasks SET processed_count=processed_count+%s "
+            "WHERE project_id=%s AND uuid=%s",
+            (len(batch), task["project_id"], task["uuid"]),
+        )
+        return offset + len(batch) >= len(recipients)
     source_kind = original_payload["source_kind"]
     batched_kinds = {
         "stream.updated",
         "stream_binding.updated",
         "stream_bindings.created",
         "stream_binding.deleted",
-        "stream.deleted",
-        "topic.deleted",
-        "message.deleted",
     }
-    if source_kind not in batched_kinds:
+    if source_kind not in batched_kinds and not original_payload.get("poll_changed"):
         _deliver_snapshot_batch(session, task)
         return True
     cursor = task["progress_uuid"]
@@ -2992,54 +2673,33 @@ def _process_delivery_snapshot(
             membership_generation=int(binding["membership_generation"]),
         )
     limit = min(max(batch_size, 1), MAX_FANOUT_BATCH_SIZE)
-    if source_kind == "message.deleted":
-        placement = original_payload["placement"]
-        rows = session.execute(
-            """
-            SELECT user_uuid, membership_generation
-            FROM messenger_user_message_bindings
-            WHERE project_id = %s AND placement_uuid = %s
-              AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
-            ORDER BY user_uuid
-            LIMIT %s
-            """,
-            (
-                task["project_id"],
-                _uuid(placement["uuid"]),
-                cursor,
-                cursor,
-                limit + 1,
-            ),
-        ).fetchall()
-    else:
-        stream_uuid = _uuid(original_payload["stream_uuid"])
-        excluded_user = original_payload.get("exclude_user_uuid")
-        excluded_bindings = [
-            _uuid(value)
-            for value in original_payload.get("exclude_binding_uuids") or []
-        ]
-        rows = session.execute(
-            """
-            SELECT uuid, user_uuid, membership_generation
-            FROM messenger_stream_bindings
-            WHERE project_id = %s AND stream_uuid = %s AND active
-              AND (%s::uuid IS NULL OR user_uuid <> %s::uuid)
-              AND NOT (uuid = ANY(%s::uuid[]))
-              AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
-            ORDER BY user_uuid
-            LIMIT %s
-            """,
-            (
-                task["project_id"],
-                stream_uuid,
-                excluded_user,
-                excluded_user,
-                excluded_bindings,
-                cursor,
-                cursor,
-                limit + 1,
-            ),
-        ).fetchall()
+    stream_uuid = _uuid(original_payload["stream_uuid"])
+    excluded_user = original_payload.get("exclude_user_uuid")
+    excluded_bindings = [
+        _uuid(value) for value in original_payload.get("exclude_binding_uuids") or []
+    ]
+    rows = session.execute(
+        """
+        SELECT uuid, user_uuid, membership_generation
+        FROM messenger_stream_bindings
+        WHERE project_id = %s AND stream_uuid = %s AND active
+          AND (%s::uuid IS NULL OR user_uuid <> %s::uuid)
+          AND NOT (uuid = ANY(%s::uuid[]))
+          AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
+        ORDER BY user_uuid
+        LIMIT %s
+        """,
+        (
+            task["project_id"],
+            stream_uuid,
+            excluded_user,
+            excluded_user,
+            excluded_bindings,
+            cursor,
+            cursor,
+            limit + 1,
+        ),
+    ).fetchall()
     has_more = len(rows) > limit
     rows = rows[:limit]
     if not rows:
@@ -3052,41 +2712,6 @@ def _process_delivery_snapshot(
     batch_task = dict(task)
     batch_task["payload"] = payload
     _deliver_snapshot_batch(session, batch_task)
-    if source_kind == "message.deleted":
-        placement = original_payload["placement"]
-        for row in rows:
-            _enqueue_counter_outbox_events(
-                session,
-                source_event_uuid=task["outbox_event_uuid"],
-                project_id=task["project_id"],
-                source_kind=source_kind,
-                user_uuid=row["user_uuid"],
-                stream_uuid=placement["stream_uuid"],
-                topic_uuid=placement["topic_uuid"],
-                placement_uuid=placement["uuid"],
-            )
-    if source_kind == "topic.deleted":
-        for row in rows:
-            _enqueue_counter_outbox_events(
-                session,
-                source_event_uuid=task["outbox_event_uuid"],
-                project_id=task["project_id"],
-                source_kind=source_kind,
-                user_uuid=row["user_uuid"],
-                stream_uuid=original_payload["stream_uuid"],
-                topic_uuid=original_payload["topic_uuid"],
-                include_topic=False,
-            )
-    if source_kind == "stream.deleted" and original_payload.get("all_recipients"):
-        for row in rows:
-            _enqueue_folder_outbox_events(
-                session,
-                source_event_uuid=task["outbox_event_uuid"],
-                project_id=task["project_id"],
-                source_kind=source_kind,
-                user_uuid=row["user_uuid"],
-                stream_uuid=original_payload["stream_uuid"],
-            )
     session.execute(
         """
         UPDATE messenger_projection_tasks
@@ -3138,104 +2763,6 @@ def _process_task(
         raise ValueError(f"Unsupported Messenger v2 task kind {task['task_kind']}")
     handler(session, task)
     return True
-
-
-def _purge_completed_tombstone(
-    session: typing.Any,
-    task: typing.Mapping[str, typing.Any],
-) -> None:
-    """Physically remove a hidden root after all root-scoped work is durable."""
-    payload = task["payload"]
-    source_kind = payload.get("source_kind")
-    project_id = task["project_id"]
-    canonical_value = payload.get("canonical_message_uuid")
-    if canonical_value is not None:
-        canonical_uuid = _uuid(canonical_value)
-        deleted = session.execute(
-            """
-            SELECT 1 FROM messenger_messages
-            WHERE project_id = %s AND uuid = %s AND deleted_at IS NOT NULL
-            """,
-            (project_id, canonical_uuid),
-        ).fetchone()
-        if deleted is not None:
-            unfinished = session.execute(
-                """
-                SELECT 1
-                FROM messenger_domain_outbox_events AS event
-                LEFT JOIN messenger_projection_tasks AS projection
-                  ON projection.project_id = event.project_id
-                 AND projection.outbox_event_uuid = event.uuid
-                WHERE event.project_id = %s AND event.uuid <> %s
-                  AND (
-                      event.payload->>'canonical_message_uuid' = %s
-                      OR (
-                          event.scope_kind = 'message'
-                          AND event.scope_key = %s
-                      )
-                  )
-                  AND (
-                      projection.uuid IS NULL
-                      OR projection.status NOT IN ('completed', 'dead_letter')
-                  )
-                LIMIT 1
-                """,
-                (
-                    project_id,
-                    task["outbox_event_uuid"],
-                    str(canonical_uuid),
-                    f"{project_id}:{canonical_uuid}",
-                ),
-            ).fetchone()
-            if unfinished is None:
-                session.execute(
-                    """
-                    DELETE FROM messenger_messages
-                    WHERE project_id = %s AND uuid = %s
-                      AND deleted_at IS NOT NULL
-                    """,
-                    (project_id, canonical_uuid),
-                )
-    if source_kind == "topic.deleted" and payload.get("topic_uuid") is not None:
-        session.execute(
-            """
-            DELETE FROM messenger_topics
-            WHERE project_id = %s AND uuid = %s AND deleted_at IS NOT NULL
-            """,
-            (project_id, _uuid(payload["topic_uuid"])),
-        )
-        session.execute(
-            """
-            DELETE FROM messenger_messages AS message
-            WHERE message.project_id = %s
-              AND NOT EXISTS (
-                  SELECT 1 FROM messenger_message_placements AS placement
-                  WHERE placement.project_id = message.project_id
-                    AND placement.message_uuid = message.uuid
-              )
-            """,
-            (project_id,),
-        )
-    if source_kind == "stream.deleted":
-        session.execute(
-            """
-            DELETE FROM messenger_streams
-            WHERE project_id = %s AND uuid = %s AND deleted_at IS NOT NULL
-            """,
-            (project_id, _uuid(payload["stream_uuid"])),
-        )
-        session.execute(
-            """
-            DELETE FROM messenger_messages AS message
-            WHERE message.project_id = %s
-              AND NOT EXISTS (
-                  SELECT 1 FROM messenger_message_placements AS placement
-                  WHERE placement.project_id = message.project_id
-                    AND placement.message_uuid = message.uuid
-              )
-            """,
-            (project_id,),
-        )
 
 
 def process_one_projection_task(
@@ -3349,6 +2876,7 @@ def process_one_projection_task(
             metrics[outcome_key] = metrics.get(outcome_key, 0.0) + 1
     except Exception as error:
         session.execute("ROLLBACK TO SAVEPOINT messenger_v2_projection_task", ())
+        synchronization.record_error(error, session=session)
         attempts = int(task["attempts"])
         status = "dead_letter" if attempts >= max_attempts else "failed"
         outcome = status
@@ -3401,8 +2929,6 @@ def process_one_projection_task(
             metrics[outcome_key] = metrics.get(outcome_key, 0.0) + 1
     else:
         session.execute("RELEASE SAVEPOINT messenger_v2_projection_task", ())
-        if completed:
-            _purge_completed_tombstone(session, task)
         outcome = "completed" if completed else "requeued"
         duration = time.monotonic() - started_at
         execution_stats = _finish_execution_stats(

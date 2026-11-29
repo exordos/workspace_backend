@@ -96,7 +96,7 @@ Authorization: Bearer <accessToken>
 - `stream.deleted`, `folder.deleted`没有`folder_item.deleted`: `kind`, `uuid`;
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`;
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name`没有`source`.
+  `author_uuid`, `source_name`没有`provider_uuid`, `provider_identity`.
 
 反应变化发出`message_reaction.created`,
 `message_reaction.updated`,或者 `message_reaction.deleted` 作为代理用户.
@@ -218,3 +218,5 @@ V1消息内容使用了下降有效载荷的形式:
 通过REST更新了存在
 `users/{uuid}/actions/presence/invoke` 操作. 工人标记了过时的用户
 在线并发出`user.updated` 带有全公开用户快照.
+
+Poll updates carry each reader’s own selections. See [poll revisions and deadline ordering](../messenger_polls.md#realtime-ordering).

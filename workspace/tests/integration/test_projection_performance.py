@@ -4,22 +4,34 @@
 # not use this file except in compliance with the License.
 
 import concurrent.futures
+import importlib.util
 import itertools
 import json
+import os
 import threading
 import time
-import types
 import uuid as sys_uuid
 
 import psycopg
 import pytest
+from oslo_config import cfg
 from restalchemy.common import contexts
+from restalchemy.storage.sql import sessions
 
+from workspace.bridges.zulip import incoming_operations
+from workspace.common import messenger_reaction_opts
+from workspace.messenger_api import publication
+from workspace.messenger_api import events
+from workspace.services.messenger_workers import agents
 from workspace.tests.integration import legacy_store
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
+from workspace.services.messenger_workers import counters
 from workspace.services.messenger_workers import v2_projection
 from workspace.tests.integration import conftest
+from workspace.tests.integration import (
+    test_message_view_stale_statistics as history_plan,
+)
 
 
 V1 = "/v1"
@@ -43,6 +55,7 @@ def _isolate_projection_queue(_database):
         with contexts.Context().session_manager() as session:
             session.execute("DELETE FROM messenger_projection_scope_leases", ())
             session.execute("DELETE FROM messenger_domain_outbox_events", ())
+            session.execute("DELETE FROM messenger_counter_updates", ())
 
     cleanup()
     try:
@@ -53,11 +66,16 @@ def _isolate_projection_queue(_database):
 
 def _drain() -> int:
     with contexts.Context().session_manager() as session:
-        return v2_projection.drain_projection_queue(
+        projected = v2_projection.drain_projection_queue(
             session,
             f"integration-performance:{sys_uuid.uuid4()}",
             limit=10000,
         )
+    while True:
+        with contexts.Context().session_manager() as session:
+            count = counters.process_pending(session)
+        if not count:
+            return projected
 
 
 def _create_message(api, name):
@@ -67,7 +85,6 @@ def _create_message(api, name):
             "name": name,
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -125,178 +142,479 @@ def _plan_nodes(plan):
         yield from _plan_nodes(child)
 
 
-@pytest.mark.parametrize("scope_kind", ["user-stream", "user-topic"])
-def test_old_scope_preview_does_not_scan_unrelated_project_history(
-    api, db, monkeypatch, scope_kind
-):
-    stream, message = _create_message(api, "old-preview-target")
-    noise_stream, _noise_message = _create_message(api, "recent-preview-noise")
-    monkeypatch.setattr(v2_projection, "PREVIEW_CANDIDATE_LIMIT", 32)
-    db.execute(
-        "UPDATE messenger_messages SET created_at='2020-01-01' "
-        "WHERE project_id=%s AND uuid=(SELECT message_uuid FROM messenger_message_placements WHERE project_id=%s AND uuid=%s)",
-        (api.project_id, api.project_id, message["uuid"]),
-    )
-    db.execute(
-        "UPDATE messenger_message_placements SET created_at='2020-01-01' WHERE project_id=%s AND uuid=%s",
-        (api.project_id, message["uuid"]),
-    )
-    db.execute(
-        """
-        WITH messages AS (
-            INSERT INTO messenger_messages
-                (uuid,project_id,author_uuid,payload,source_name,source,created_at)
-            SELECT gen_random_uuid(),%s,%s,
-                   '{"kind":"markdown","content":"Recent unrelated message"}'::jsonb,
-                   'native','{"kind":"native"}'::jsonb,
-                   NOW()+number*interval '1 millisecond'
-            FROM generate_series(1,20000) AS input(number)
-            RETURNING uuid,project_id,created_at
-        ), placements AS (
-            INSERT INTO messenger_message_placements
-                (uuid,project_id,message_uuid,stream_uuid,topic_uuid,created_at)
-            SELECT gen_random_uuid(),project_id,uuid,%s,%s,created_at FROM messages
-            RETURNING uuid,project_id
-        ), access AS (
-            INSERT INTO messenger_user_message_bindings
-                (uuid,project_id,placement_uuid,user_uuid,membership_generation,
-                 relation_role,visibility,permissions)
-            SELECT gen_random_uuid(),project_id,uuid,%s,1,'author','visible','{}'::jsonb
-            FROM placements
-            RETURNING uuid,project_id,placement_uuid,user_uuid,membership_generation
-        )
-        INSERT INTO messenger_user_message_states
-            (uuid,project_id,placement_uuid,user_uuid,membership_generation,binding_uuid,read_at)
-        SELECT gen_random_uuid(),project_id,placement_uuid,user_uuid,membership_generation,uuid,NOW()
-        FROM access
-        """,
-        (
-            api.project_id,
-            api.user_uuid,
-            noise_stream["uuid"],
-            noise_stream["default_topic_uuid"],
-            api.user_uuid,
-        ),
-    )
+@pytest.mark.isolated_schema
+@pytest.mark.parametrize("plan_mode", ["force_custom_plan", "force_generic_plan"])
+def test_flag_snapshot_batch_stays_bounded_with_stale_statistics(api, db, plan_mode):
+    noise_user = sys_uuid.uuid4()
+    conftest.seed_workspace_user(db, noise_user, f"cassi-noise-{noise_user}")
+    noise_api = conftest.ApiClient(api.base_url, noise_user, sys_uuid.uuid4())
+    noise_stream, _ = _create_message(noise_api, "cassi-snapshot-plan-noise")
+
+    def seed_messages(client, stream, count):
+        return [
+            row[0]
+            for row in db.execute(
+                """
+                WITH content AS MATERIALIZED (
+                    SELECT messenger_resolve_message_content(
+                        '{"kind":"markdown","content":"Snapshot history"}'::jsonb,NULL) AS uuid
+                ), messages AS (
+                    INSERT INTO messenger_messages
+                        (uuid,project_id,author_uuid,content_uuid)
+                    SELECT gen_random_uuid(),%s,%s,content.uuid
+                    FROM generate_series(1,%s) CROSS JOIN content
+                    RETURNING uuid,project_id,created_at
+                ), placements AS (
+                    INSERT INTO messenger_message_placements
+                        (uuid,project_id,message_uuid,stream_uuid,topic_uuid,created_at)
+                    SELECT gen_random_uuid(),project_id,uuid,%s,%s,created_at FROM messages
+                    RETURNING uuid,project_id
+                ) INSERT INTO messenger_user_message_bindings
+                    (uuid,project_id,placement_uuid,user_uuid)
+                  SELECT gen_random_uuid(),project_id,uuid,%s FROM placements
+                  RETURNING placement_uuid
+                """,
+                (
+                    client.project_id,
+                    client.user_uuid,
+                    count,
+                    stream["uuid"],
+                    stream["default_topic_uuid"],
+                    client.user_uuid,
+                ),
+            )
+        ]
+
+    noise = seed_messages(noise_api, noise_stream, 20000)
     for table in (
         "messenger_messages",
+        "messenger_message_contents",
         "messenger_message_placements",
-        "messenger_user_message_states",
         "messenger_user_message_bindings",
+        "messenger_stream_bindings",
+        "messenger_streams",
+        "messenger_topics",
     ):
         db.execute(f"ANALYZE {table}")
 
-    snapshots = []
-    with contexts.Context().session_manager() as session:
-
-        def execute(query, parameters=None):
-            if query.lstrip().startswith("WITH unread AS"):
-                snapshots.append((query, parameters))
-            return session.execute(query, parameters)
-
-        v2_projection._refresh_recipient_counters(
-            types.SimpleNamespace(execute=execute),
-            api.project_id,
-            sys_uuid.UUID(stream["uuid"]),
-            sys_uuid.UUID(stream["default_topic_uuid"]),
-            [api.user_uuid],
-            scope_kind,
-        )
-    table, column, scope_uuid = (
-        ("messenger_stream_bindings", "stream_uuid", stream["uuid"])
-        if scope_kind == "user-stream"
-        else (
-            "messenger_user_topic_bindings",
-            "topic_uuid",
-            stream["default_topic_uuid"],
-        )
+    # A new recipient's batch is absent from the existing planner statistics.
+    stream, _ = _create_message(api, "cassi-snapshot-plan-target")
+    identifiers = seed_messages(api, stream, 1000)
+    db.execute(
+        "DELETE FROM messenger_user_message_bindings "
+        "WHERE project_id=%s AND placement_uuid=%s",
+        (api.project_id, identifiers[0]),
     )
-    assert db.execute(
-        f"SELECT last_message_uuid FROM {table} WHERE project_id=%s AND {column}=%s AND user_uuid=%s",
-        (api.project_id, scope_uuid, api.user_uuid),
-    ).fetchone() == (sys_uuid.UUID(message["uuid"]),)
-    ((query, parameters),) = snapshots
+    db.execute(
+        "DELETE FROM messenger_user_message_bindings "
+        "WHERE project_id=%s AND placement_uuid=%s",
+        (api.project_id, identifiers[1]),
+    )
+    requested = [*identifiers, identifiers[2], noise[0], sys_uuid.uuid4()]
+    db.execute(f"SET plan_cache_mode={plan_mode}")
+    db.execute("SET statement_timeout='5s'")
+    try:
+        snapshots = db.execute(
+            incoming_operations.SELECT_FLAG_SNAPSHOTS_SQL,
+            (api.project_id, api.user_uuid, requested),
+            prepare=True,
+        ).fetchall()
+        for empty in ([], None):
+            assert not db.execute(
+                incoming_operations.SELECT_FLAG_SNAPSHOTS_SQL,
+                (api.project_id, api.user_uuid, empty),
+                prepare=True,
+            ).fetchall()
+    finally:
+        db.execute("RESET statement_timeout; RESET plan_cache_mode")
+    assert len(snapshots) == 998
+    assert {row[1] for row in snapshots} == set(identifiers[2:])
+
+
+@pytest.mark.parametrize(
+    ("task_kind", "lane", "users"),
+    [
+        ("reaction_snapshot", "reaction_snapshot", {}),
+        ("fanout", "fanout", {}),
+        ("read_counters", "read_state", {"user_uuids": []}),
+    ],
+)
+def test_claim_without_users_does_not_scan_unrelated_user_predecessors(
+    api, db, monkeypatch, task_kind, lane, users
+):
+    db.execute(
+        """
+        INSERT INTO messenger_domain_outbox_events
+            (uuid,project_id,event_kind,scope_kind,scope_key,payload,created_at)
+        SELECT gen_random_uuid(),%s,'read_counters','user-topic',number::text,
+               jsonb_build_object('source_kind','messages.read','user_uuid',%s::text),
+               NOW()-interval '1 day'
+        FROM generate_series(1,10000) AS input(number)
+        """,
+        (api.project_id, api.user_uuid),
+    )
+    target = _seed_partition_claim_tasks(
+        api,
+        [
+            {
+                "task_kind": task_kind,
+                "scope_kind": "message",
+                "scope_key": str(sys_uuid.uuid4()),
+                "payload": {"source_kind": "zulip.incoming", **users},
+            }
+        ],
+    )[0]
+    db.execute("ANALYZE messenger_projection_tasks, messenger_domain_outbox_events")
+    plans = []
+    execute = sessions.PgSQLSession.execute
+
+    def explain(current, statement, values=None):
+        if "FROM messenger_projection_tasks AS partition_predecessor" in statement:
+            plans.append(
+                execute(
+                    current,
+                    "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) " + statement,
+                    values,
+                ).fetchone()["QUERY PLAN"][0]["Plan"]
+            )
+        return execute(current, statement, values)
+
+    monkeypatch.setattr(sessions.PgSQLSession, "execute", explain)
+    monkeypatch.setattr(v2_projection, "_FAIR_SCHEDULER_CYCLE", itertools.repeat(lane))
+    with contexts.Context().session_manager() as session:
+        claimed = v2_projection._claim_task(session, "integration:empty-users", 30)
+        assert claimed["outbox_event_uuid"] == target
+    assert len(plans) == 1
+    scanned = [
+        node
+        for node in _plan_nodes(plans[0])
+        if node.get("Alias") == "partition_predecessor"
+    ]
+    assert scanned
+    assert all(node["Actual Loops"] == 0 for node in scanned), json.dumps(scanned)
+
+
+@pytest.mark.parametrize("scope", ["stream", "topic"])
+def test_shared_preview_does_not_scan_message_history(api, db, scope):
+    stream, message = _create_message(api, "shared-preview-point-lookup")
+    table = f"messenger_{scope}_last_messages"
+    column = f"{scope}_uuid"
+    scope_uuid = stream["uuid"] if scope == "stream" else stream["default_topic_uuid"]
+    query = f"SELECT placement_uuid FROM {table} WHERE project_id=%s AND {column}=%s"
+    values = (api.project_id, scope_uuid)
+    assert db.execute(query, values).fetchone() == (sys_uuid.UUID(message["uuid"]),)
     plan = db.execute(
-        "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " + query, parameters
+        "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " + query, values
     ).fetchone()[0][0]
-    examined_project_messages = sum(
+    assert not any(
+        node.get("Relation Name")
+        in {
+            "messenger_messages",
+            "messenger_message_placements",
+            "messenger_user_message_bindings",
+        }
+        for node in _plan_nodes(plan["Plan"])
+    ), plan
+
+
+def test_count_unreads_does_not_scan_read_message_history(api, db):
+    stream, original = _create_message(api, "sparse-unread-count")
+    count = int(os.environ.get("WORKSPACE_PREVIEW_SCOPE_ROWS", "30000"))
+    # Cache plans while this project has only its first message. A bulk insert
+    # must keep keyed canonical lookups as the tables grow within the statement.
+    db.execute("ANALYZE messenger_messages,messenger_message_placements")
+    with db.transaction():
+        db.execute("SET LOCAL statement_timeout='30s'")
+        db.execute(
+            """WITH content AS MATERIALIZED (
+                   SELECT content_uuid FROM messenger_messages WHERE project_id=%s LIMIT 1
+               ), messages AS (
+                   INSERT INTO messenger_messages(uuid,project_id,author_uuid,content_uuid)
+                   SELECT gen_random_uuid(),%s,%s,content_uuid FROM generate_series(1,%s) CROSS JOIN content
+                   RETURNING uuid,project_id,created_at
+               ), placements AS (
+                   INSERT INTO messenger_message_placements(uuid,project_id,message_uuid,stream_uuid,topic_uuid,created_at)
+                   SELECT gen_random_uuid(),project_id,uuid,%s,%s,created_at FROM messages RETURNING *
+               ) INSERT INTO messenger_user_message_bindings(uuid,project_id,placement_uuid,user_uuid)
+                 SELECT gen_random_uuid(),project_id,uuid,%s FROM placements""",
+            (
+                api.project_id,
+                api.project_id,
+                api.user_uuid,
+                count,
+                stream["uuid"],
+                stream["default_topic_uuid"],
+                api.user_uuid,
+            ),
+        )
+    # Own/read history has no unread facts; a single unread remains a point lookup.
+    db.execute(
+        "INSERT INTO messenger_user_message_unreads VALUES(%s,%s,%s,%s,%s)",
+        (
+            api.project_id,
+            api.user_uuid,
+            original["uuid"],
+            stream["uuid"],
+            stream["default_topic_uuid"],
+        ),
+    )
+    for table in (
+        "messenger_user_message_unreads",
+        "messenger_user_message_bindings",
+        "messenger_messages",
+        "messenger_message_placements",
+    ):
+        db.execute(f"ANALYZE {table}")
+    values = (api.project_id, api.user_uuid, stream["default_topic_uuid"])
+    assert db.execute(counters.COUNT_TOPIC_SQL, values).fetchone() == (1, 1)
+    plan = db.execute(
+        "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) " + counters.COUNT_TOPIC_SQL,
+        values,
+    ).fetchone()[0][0]
+    scanned = sum(
         node["Actual Rows"] * node["Actual Loops"]
         for node in _plan_nodes(plan["Plan"])
-        if node.get("Relation Name") == "messenger_messages"
+        if node.get("Relation Name")
+        in {
+            "messenger_messages",
+            "messenger_message_placements",
+            "messenger_user_message_bindings",
+        }
     )
-    assert examined_project_messages <= v2_projection.PREVIEW_CANDIDATE_LIMIT + 4
+    assert scanned < 100, plan
 
 
-@pytest.mark.parametrize("scope_kind", ["user-stream", "user-topic"])
-def test_old_scope_preview_preserves_visibility_dates_and_uuid_ties(
-    api, db, monkeypatch, scope_kind
+@pytest.mark.parametrize("scope", ["stream", "topic"])
+def test_shared_preview_preserves_canonical_dates_and_uuid_ties(api, db, scope):
+    stream, first = _create_message(api, "shared-preview-order")
+    second = api.post(
+        MESSAGES,
+        json={
+            "stream_uuid": stream["uuid"],
+            "topic_uuid": stream["default_topic_uuid"],
+            "payload": {"kind": "markdown", "content": "same timestamp"},
+        },
+    ).json()
+    placements = [sys_uuid.UUID(first["uuid"]), sys_uuid.UUID(second["uuid"])]
+    db.execute(
+        "UPDATE messenger_messages SET created_at='2020-01-01' WHERE project_id=%s AND uuid IN ("
+        "SELECT message_uuid FROM messenger_message_placements WHERE project_id=%s AND uuid=ANY(%s::uuid[]))",
+        (api.project_id, api.project_id, placements),
+    )
+    table = f"messenger_{scope}_last_messages"
+    column = f"{scope}_uuid"
+    scope_uuid = stream["uuid"] if scope == "stream" else stream["default_topic_uuid"]
+    for expected in sorted(placements, reverse=True):
+        assert db.execute(
+            f"SELECT placement_uuid FROM {table} WHERE project_id=%s AND {column}=%s",
+            (api.project_id, scope_uuid),
+        ).fetchone() == (expected,)
+        db.execute(
+            "DELETE FROM messenger_messages WHERE project_id=%s AND uuid=("
+            "SELECT message_uuid FROM messenger_message_placements WHERE project_id=%s AND uuid=%s)",
+            (api.project_id, api.project_id, expected),
+        )
+    assert not db.execute(
+        f"SELECT placement_uuid FROM {table} WHERE project_id=%s AND {column}=%s",
+        (api.project_id, scope_uuid),
+    ).fetchall()
+
+
+@pytest.mark.parametrize("limit", [0, 2, 5])
+def test_native_reaction_snapshot_switches_complete_lists_at_configured_limit(
+    api, db, limit
 ):
-    stream, original = _create_message(api, "preview-visibility-target")
-    messages = []
-    for label in ("visible-a", "visible-b", "hidden", "old-generation", "deleted"):
+    response = api.post(
+        STREAMS,
+        json={
+            "name": "bounded-native-reactions",
+            "description": "",
+            "source_name": "native",
+        },
+    )
+    assert response.status_code == 201, response.text
+    stream = response.json()
+    users = [str(api.user_uuid)] + [str(sys_uuid.uuid4()) for _index in range(5)]
+    for user_uuid in users[1:]:
+        conftest.seed_user_stream_binding(db, api.project_id, stream["uuid"], user_uuid)
+    _drain()
+    response = api.post(
+        MESSAGES,
+        json={
+            "stream_uuid": stream["uuid"],
+            "topic_uuid": stream["default_topic_uuid"],
+            "payload": {"kind": "markdown", "content": "bounded reactions"},
+        },
+    )
+    assert response.status_code == 201, response.text
+    message = response.json()
+    _drain()
+    cfg.CONF.set_override(
+        "user_list_limit", limit, group=messenger_reaction_opts.DOMAIN
+    )
+    try:
+        reactions = []
         response = api.post(
-            MESSAGES,
-            json={
-                "stream_uuid": stream["uuid"],
-                "topic_uuid": stream["default_topic_uuid"],
-                "payload": {"kind": "markdown", "content": label},
-            },
+            MESSAGE_REACTIONS,
+            json={"message_uuid": message["uuid"], "emoji_name": "eyes"},
         )
         assert response.status_code == 201, response.text
-        messages.append(sys_uuid.UUID(response.json()["uuid"]))
         _drain()
-    _create_message(api, "preview-visibility-noise")
-    monkeypatch.setattr(v2_projection, "PREVIEW_CANDIDATE_LIMIT", 1)
-    for position, placement_uuid in enumerate(messages):
+
+        def check_snapshot(count):
+            expected_users = {"eyes": users[:1]} if limit > 0 else {}
+            if 0 < count <= limit:
+                expected_users["heart"] = users[:count]
+            expected_counts = {"eyes": 1}
+            if count:
+                expected_counts["heart"] = count
+            response = api.get(f"{MESSAGES}{message['uuid']}")
+            assert response.status_code == 200, response.text
+            assert response.json()["reactions"] == expected_counts
+            assert response.json()["reaction_users"] == expected_users
+            page = api.get(MESSAGES, params={"stream_uuid": stream["uuid"]})
+            assert page.status_code == 200, page.text
+            row = next(row for row in page.json() if row["uuid"] == message["uuid"])
+            assert row["reaction_users"] == expected_users
+            with db.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT message.reactions, message.reaction_users
+                    FROM messenger_messages AS message
+                    JOIN messenger_message_placements AS placement
+                      ON placement.project_id = message.project_id
+                     AND placement.message_uuid = message.uuid
+                    WHERE placement.project_id = %s AND placement.uuid = %s
+                    """,
+                    (api.project_id, message["uuid"]),
+                )
+                assert cursor.fetchone() == (expected_counts, expected_users)
+                cursor.execute(
+                    """
+                    SELECT payload
+                    FROM m_workspace_visible_events
+                    WHERE project_id = %s AND user_uuid = %s
+                      AND object_type = 'message' AND action = 'updated'
+                      AND payload->>'uuid' = %s
+                    ORDER BY epoch_version DESC LIMIT 1
+                    """,
+                    (api.project_id, api.user_uuid, message["uuid"]),
+                )
+                payload = cursor.fetchone()[0]
+                assert payload["reactions"] == expected_counts
+                assert payload["reaction_users"] == expected_users
+
+        for count, user_uuid in enumerate(users, 1):
+            response = api.post(
+                MESSAGE_REACTIONS,
+                user=user_uuid,
+                json={"message_uuid": message["uuid"], "emoji_name": "heart"},
+            )
+            assert response.status_code == 201, response.text
+            reactions.append(response.json()["uuid"])
+            _drain()
+            check_snapshot(count)
+        for index in range(len(users) - 1, -1, -1):
+            response = api.delete(
+                f"{MESSAGE_REACTIONS}{reactions[index]}", user=users[index]
+            )
+            assert response.status_code == 204, response.text
+            _drain()
+            check_snapshot(index)
+    finally:
+        cfg.CONF.clear_override("user_list_limit", group=messenger_reaction_opts.DOMAIN)
+
+
+def test_migration_rebuilds_existing_reactions_without_a_new_reaction(api, db):
+    _stream, message = _create_message(api, "existing-reaction-users")
+    _stream, empty_message = _create_message(api, "existing-no-reactions")
+    users = [str(api.user_uuid)] + [str(sys_uuid.uuid4()) for _index in range(5)]
+    for user_uuid in users[1:]:
+        conftest.seed_workspace_user(db, user_uuid, f"reactor-{user_uuid}")
         db.execute(
-            "UPDATE messenger_messages SET created_at='2020-01-01'::timestamptz+%s*interval '1 day' "
-            "WHERE project_id=%s AND uuid=(SELECT message_uuid FROM messenger_message_placements WHERE project_id=%s AND uuid=%s)",
-            (max(1, position), api.project_id, api.project_id, placement_uuid),
+            "SELECT messenger_v2_register_project_user(%s, %s)",
+            (api.project_id, user_uuid),
         )
-    db.execute(
-        "UPDATE messenger_user_message_bindings SET visibility='hidden' "
-        "WHERE project_id=%s AND placement_uuid=ANY(%s::uuid[])",
-        (api.project_id, [sys_uuid.UUID(original["uuid"]), messages[2]]),
-    )
-    for table in ("messenger_user_message_states", "messenger_user_message_bindings"):
-        db.execute(
-            f"UPDATE {table} SET membership_generation=2 WHERE project_id=%s AND placement_uuid=%s",
-            (api.project_id, messages[3]),
+    canonical_uuid = db.execute(
+        "SELECT message_uuid FROM messenger_message_placements "
+        "WHERE project_id=%s AND uuid=%s",
+        (api.project_id, message["uuid"]),
+    ).fetchone()[0]
+    with db.cursor() as cursor:
+        cursor.executemany(
+            """
+            INSERT INTO messenger_message_reaction_facts
+                (uuid, project_id, canonical_message_uuid, placement_uuid,
+                 user_uuid, emoji_name)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            [
+                (
+                    sys_uuid.uuid4(),
+                    api.project_id,
+                    canonical_uuid,
+                    message["uuid"],
+                    user_uuid,
+                    emoji_name,
+                )
+                for emoji_name, reactors in (("heart", users), ("eyes", users[:2]))
+                for user_uuid in reactors
+            ],
         )
-    db.execute(
-        "UPDATE messenger_messages SET deleted_at=NOW() "
-        "WHERE project_id=%s AND uuid=(SELECT message_uuid FROM messenger_message_placements WHERE project_id=%s AND uuid=%s)",
-        (api.project_id, api.project_id, messages[4]),
-    )
-    table, column, scope_uuid = (
-        ("messenger_stream_bindings", "stream_uuid", stream["uuid"])
-        if scope_kind == "user-stream"
-        else (
-            "messenger_user_topic_bindings",
-            "topic_uuid",
-            stream["default_topic_uuid"],
-        )
-    )
-    for expected in (*sorted(messages[:2], reverse=True), None):
-        with contexts.Context().session_manager() as session:
-            v2_projection._refresh_recipient_counters(
-                session,
+        cursor.execute(
+            """
+            UPDATE messenger_messages
+            SET reactions = '{"heart":6,"eyes":2,"ghost":3}',
+                reaction_users = %s::jsonb,
+                created_at = NOW() - INTERVAL '30 days'
+            WHERE project_id = %s AND uuid = %s
+            """,
+            (
+                json.dumps({"heart": users, "ghost": users[:3]}),
                 api.project_id,
-                sys_uuid.UUID(stream["uuid"]),
-                sys_uuid.UUID(stream["default_topic_uuid"]),
-                [api.user_uuid],
-                scope_kind,
-            )
-        assert db.execute(
-            f"SELECT last_message_uuid FROM {table} WHERE project_id=%s AND {column}=%s AND user_uuid=%s",
-            (api.project_id, scope_uuid, api.user_uuid),
-        ).fetchone() == (expected,)
-        if expected is not None:
-            db.execute(
-                "UPDATE messenger_user_message_bindings SET visibility='hidden' "
-                "WHERE project_id=%s AND placement_uuid=%s",
-                (api.project_id, expected),
-            )
+                canonical_uuid,
+            ),
+        )
+    path = next(
+        conftest.MIGRATIONS_DIR.glob(
+            "*-Rebuild-bounded-reaction-users-for-existing-messages-*.py"
+        )
+    )
+    spec = importlib.util.spec_from_file_location("rebuild_reaction_users", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with contexts.Context().session_manager() as session:
+        migration.migration_step.upgrade(session)
+        migration.migration_step.upgrade(session)
+    tasks = db.execute(
+        """
+        SELECT payload->>'placement_uuid'
+        FROM messenger_domain_outbox_events
+        WHERE project_id = %s AND payload->>'source_kind' = 'reaction_users.rebuild'
+        """,
+        (api.project_id,),
+    ).fetchall()
+    assert tasks == [(message["uuid"],)]
+    _drain()
+    response = api.get(f"{MESSAGES}{message['uuid']}")
+    assert response.status_code == 200, response.text
+    assert response.json()["reactions"] == {"heart": 6, "eyes": 2}
+    assert sorted(response.json()["reaction_users"]["eyes"]) == sorted(users[:2])
+    assert set(response.json()["reaction_users"]) == {"eyes"}
+    page = api.get(MESSAGES, params={"stream_uuid": message["stream_uuid"]})
+    assert page.status_code == 200, page.text
+    assert (
+        next(row for row in page.json() if row["uuid"] == message["uuid"])[
+            "reaction_users"
+        ]
+        == response.json()["reaction_users"]
+    )
+    assert db.execute(
+        "SELECT count(*) FROM messenger_message_reaction_facts "
+        "WHERE project_id=%s AND canonical_message_uuid=%s",
+        (api.project_id, canonical_uuid),
+    ).fetchone() == (8,)
+    assert api.get(f"{MESSAGES}{empty_message['uuid']}").json()["reaction_users"] == {}
 
 
 def test_reaction_snapshot_uses_message_scoped_covering_index(api, db):
@@ -388,7 +706,10 @@ def test_reaction_snapshot_uses_message_scoped_covering_index(api, db):
     assert scoped_plan["Plan"]["Total Cost"] * 20 < project_plan["Plan"]["Total Cost"]
 
 
-def test_reaction_burst_coalesces_and_preserves_realtime_events(api, db, monkeypatch):
+@pytest.mark.parametrize("delete_reaction", [False, True])
+def test_reaction_burst_coalesces_and_preserves_realtime_events(
+    api, db, monkeypatch, delete_reaction
+):
     _stream, message = _create_message(api, "reaction-coalescing")
     monkeypatch.setattr(
         v2_projection,
@@ -411,9 +732,17 @@ def test_reaction_burst_coalesces_and_preserves_realtime_events(api, db, monkeyp
         f"{MESSAGE_REACTIONS}{reaction_uuid}",
         json={"emoji_name": "heart"},
     )
-    assert updated.status_code == 200, updated.text
-    deleted = api.delete(f"{MESSAGE_REACTIONS}{reaction_uuid}")
-    assert deleted.status_code in (200, 204), deleted.text
+    assert updated.status_code == 405, updated.text
+    removed = api.delete(f"{MESSAGE_REACTIONS}{reaction_uuid}")
+    assert removed.status_code == 204, removed.text
+    added = api.post(
+        MESSAGE_REACTIONS, json={"message_uuid": message["uuid"], "emoji_name": "heart"}
+    )
+    assert added.status_code == 201, added.text
+    heart_reaction_uuid = added.json()["uuid"]
+    if delete_reaction:
+        deleted = api.delete(f"{MESSAGE_REACTIONS}{heart_reaction_uuid}")
+        assert deleted.status_code in (200, 204), deleted.text
 
     with contexts.Context().session_manager() as session:
         processed = v2_projection.process_one_projection_task(
@@ -429,10 +758,10 @@ def test_reaction_burst_coalesces_and_preserves_realtime_events(api, db, monkeyp
                    jsonb_agg(execution_stats ORDER BY created_at, uuid)
             FROM messenger_projection_tasks
             WHERE project_id = %s AND task_kind = 'reaction_snapshot'
-              AND payload->>'reaction_uuid' = %s
+              AND payload->>'reaction_uuid' IN (%s,%s)
               AND status = 'completed'
             """,
-            (api.project_id, reaction_uuid),
+            (api.project_id, reaction_uuid, heart_reaction_uuid),
         )
         completed, actually_claimed, execution_stats = cursor.fetchone()
         cursor.execute(
@@ -447,18 +776,19 @@ def test_reaction_burst_coalesces_and_preserves_realtime_events(api, db, monkeyp
         )
         events = cursor.fetchall()
 
-    assert completed == 3
+    expected_events = 4 if delete_reaction else 3
+    assert completed == expected_events
     assert actually_claimed == 1
     claimed_stats = [stats for stats in execution_stats if stats.get("claim_count")]
     coalesced_stats = [
         stats for stats in execution_stats if stats.get("last_outcome") == "coalesced"
     ]
     assert len(claimed_stats) == 1
-    assert len(coalesced_stats) == 2
+    assert len(coalesced_stats) == expected_events - 1
     assert claimed_stats[0]["last_outcome"] == "completed"
-    assert claimed_stats[0]["coalesced_task_count"] == 2
-    assert claimed_stats[0]["reaction_fact_count"] == 0
-    assert claimed_stats[0]["reaction_event_count"] == 3
+    assert claimed_stats[0]["coalesced_task_count"] == expected_events - 1
+    assert claimed_stats[0]["reaction_fact_count"] == int(not delete_reaction)
+    assert claimed_stats[0]["reaction_event_count"] == expected_events
     assert claimed_stats[0]["queue_wait_ms"] >= 0
     assert claimed_stats[0]["outbox_wait_ms"] >= claimed_stats[0]["queue_wait_ms"]
     assert claimed_stats[0]["derivation_delay_ms"] >= 0
@@ -468,11 +798,20 @@ def test_reaction_burst_coalesces_and_preserves_realtime_events(api, db, monkeyp
     reaction_actions = [
         action for kind, action, _payload in events if kind == "message_reaction"
     ]
-    assert reaction_actions == ["created", "updated", "deleted"]
+    assert reaction_actions == ["created", "deleted", "created"] + (
+        ["deleted"] if delete_reaction else []
+    )
     message_events = [payload for kind, _action, payload in events if kind == "message"]
-    assert len(message_events) == 1
-    assert message_events[0]["reactions"] == {}
-    assert api.get(f"{MESSAGES}{message['uuid']}").json()["reactions"] == {}
+    # A net-empty burst leaves the initial empty snapshot unchanged. All
+    # individual reaction events still have to reach the realtime audience.
+    assert len(message_events) == int(not delete_reaction)
+    expected_reactions = {} if delete_reaction else {"heart": 1}
+    if message_events:
+        assert message_events[0]["reactions"] == expected_reactions
+    assert (
+        api.get(f"{MESSAGES}{message['uuid']}").json()["reactions"]
+        == expected_reactions
+    )
 
 
 def test_reaction_coalescing_locks_a_bounded_sibling_batch(api, db, monkeypatch):
@@ -708,7 +1047,6 @@ def test_coalesced_reaction_events_resolve_each_placement(api, db, monkeypatch):
             "name": "reaction-secondary-placement",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -815,7 +1153,9 @@ def test_coalesced_reaction_events_resolve_each_placement(api, db, monkeypatch):
     assert set(guarded_streams) == {stream_uuid for _, stream_uuid in placements}
 
 
-def test_reaction_move_rebuilds_both_message_snapshots(api, db, monkeypatch):
+def test_replacing_a_reaction_on_another_message_rebuilds_both_snapshots(
+    api, db, monkeypatch
+):
     stream, source = _create_message(api, "reaction-move-source")
     target_response = api.post(
         MESSAGES,
@@ -845,7 +1185,13 @@ def test_reaction_move_rebuilds_both_message_snapshots(api, db, monkeypatch):
         f"{MESSAGE_REACTIONS}{reaction_uuid}",
         json={"message_uuid": target["uuid"], "emoji_name": "heart"},
     )
-    assert moved.status_code == 200, moved.text
+    assert moved.status_code == 405, moved.text
+    removed = api.delete(f"{MESSAGE_REACTIONS}{reaction_uuid}")
+    assert removed.status_code == 204, removed.text
+    added = api.post(
+        MESSAGE_REACTIONS, json={"message_uuid": target["uuid"], "emoji_name": "heart"}
+    )
+    assert added.status_code == 201, added.text
     with contexts.Context().session_manager() as session:
         assert v2_projection.process_one_projection_task(
             session, "integration:reaction-move:new"
@@ -862,15 +1208,15 @@ def test_reaction_move_rebuilds_both_message_snapshots(api, db, monkeypatch):
             SELECT payload->>'source_kind', status
             FROM messenger_projection_tasks
             WHERE project_id = %s AND task_kind = 'reaction_snapshot'
-              AND payload->>'reaction_uuid' = %s
-              AND payload->>'source_kind' LIKE 'message_reaction.updated%%'
+              AND payload->>'reaction_uuid' IN (%s,%s)
+              AND payload->>'source_kind' IN ('message_reaction.created','message_reaction.deleted')
             ORDER BY created_at, uuid
             """,
-            (api.project_id, reaction_uuid),
+            (api.project_id, reaction_uuid, added.json()["uuid"]),
         )
         assert set(cursor.fetchall()) == {
-            ("message_reaction.updated", "completed"),
-            ("message_reaction.updated_old", "completed"),
+            ("message_reaction.created", "completed"),
+            ("message_reaction.deleted", "completed"),
         }
 
 
@@ -1700,7 +2046,7 @@ def test_user_projection_requeues_without_attempt_on_event_lock_contention(
     assert metrics["outbox_to_finish_seconds_read_counters"] >= 0
 
 
-def test_history_import_snapshot_requeues_on_event_lock_contention(
+def test_legacy_counter_translation_does_not_wait_for_event_publication(
     api,
     db,
     monkeypatch,
@@ -1736,7 +2082,7 @@ def test_history_import_snapshot_requeues_on_event_lock_contention(
     started_at = time.monotonic()
     try:
         with contexts.Context().session_manager() as session:
-            assert not v2_projection.process_one_projection_task(
+            assert v2_projection.process_one_projection_task(
                 session,
                 "integration:history-event-contention",
             )
@@ -1758,7 +2104,11 @@ def test_history_import_snapshot_requeues_on_event_lock_contention(
             """,
             (api.project_id, event_uuid),
         )
-        assert cursor.fetchone() == ("pending", 0, "event_lock_contention")
+        assert cursor.fetchone() == ("completed", 1, "completed")
+    assert db.execute(
+        "SELECT count(*) FROM messenger_counter_updates WHERE project_id=%s AND user_uuid=%s",
+        (api.project_id, user_uuid),
+    ).fetchone() == (1,)
     assert elapsed < 1
 
 
@@ -1963,6 +2313,10 @@ def test_fair_scheduler_bounds_fanout_under_large_read_backlog(api, monkeypatch)
                     json.dumps(payload),
                 ),
             )
+        # Plan bulk fixture alignment against its current size, not earlier tests.
+        session.execute(
+            "ANALYZE messenger_projection_tasks, messenger_domain_outbox_events", ()
+        )
         session.execute(
             """
             UPDATE messenger_projection_tasks AS task
@@ -2557,3 +2911,631 @@ def test_fair_scheduler_filters_blocked_rows_before_candidate_limit(
 
         assert claimed is not None
         assert claimed["scope_key"] == available_scope_key
+
+
+def test_zulip_delivery_cutover_normalizes_pending_entity_order_only(api, db):
+    entity = sys_uuid.uuid4()
+    old_keys = [str(sys_uuid.uuid4()) for _ in range(3)]
+    ids = _seed_partition_claim_tasks(
+        api,
+        [
+            {
+                "task_kind": "delivery_snapshot_event",
+                "scope_kind": "resource",
+                "scope_key": key,
+                "payload": {
+                    "source_kind": "zulip.incoming",
+                    "kind": "message.read",
+                    "entity_uuid": str(entity),
+                },
+            }
+            for key in old_keys
+        ],
+    )
+    db.execute(
+        "UPDATE messenger_projection_tasks SET status='completed' "
+        "WHERE outbox_event_uuid=%s",
+        (ids[-1],),
+    )
+    path = next(conftest.MIGRATIONS_DIR.glob("0268-*.py"))
+    spec = importlib.util.spec_from_file_location("zulip_delivery_order", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with contexts.Context().session_manager() as session:
+        migration.migration_step.upgrade(session)
+        migration.migration_step.upgrade(session)
+    rows = db.execute(
+        "SELECT task.scope_key,task.ordering_key,task.payload->>'resource_uuid',"
+        "event.scope_key,event.payload->>'resource_uuid' "
+        "FROM messenger_projection_tasks task JOIN messenger_domain_outbox_events event "
+        "ON event.project_id=task.project_id AND event.uuid=task.outbox_event_uuid "
+        "WHERE task.outbox_event_uuid=ANY(%s) ORDER BY event.created_at",
+        (ids,),
+    ).fetchall()
+    key = f"{api.project_id}:incoming:{entity}"
+    assert rows[:2] == [(key, str(entity), str(entity), key, str(entity))] * 2
+    assert rows[-1][0] == rows[-1][3] == old_keys[-1]
+    assert rows[-1][2] is rows[-1][4] is None
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_personal_counters_leave_journal_unlocked_and_fence_every_recipient(
+    api, batched
+):
+    users = [sys_uuid.uuid4(), sys_uuid.uuid4()]
+    payload = (
+        {"user_uuids": [str(users[1]), str(users[0]), str(users[1])]}
+        if batched
+        else {"user_uuid": str(users[0])}
+    )
+    task = {
+        "uuid": sys_uuid.uuid4(),
+        "project_id": api.project_id,
+        "task_kind": "read_counters",
+        "payload": payload,
+    }
+    with contexts.Context().session_manager() as session:
+        assert v2_projection._try_lock_projection_partition(session, task) == (
+            True,
+            False,
+        )
+        with psycopg.connect(conftest.TEST_DB_URL, autocommit=True) as observer:
+            assert observer.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s::text, 0))",
+                (api.project_id,),
+            ).fetchone() == (True,)
+            for user in users if batched else users[:1]:
+                key = f"{v2_projection.PROJECTION_USER_PARTITION_PREFIX}:{api.project_id}:{user}"
+                assert observer.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (key,)
+                ).fetchone() == (False,)
+            key = f"{v2_projection.PROJECTION_USER_PARTITION_PREFIX}:{api.project_id}:{sys_uuid.uuid4()}"
+            assert observer.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (key,)
+            ).fetchone() == (True,)
+
+
+@pytest.mark.parametrize("older_batched", [False, True])
+@pytest.mark.parametrize("overlap", [False, True])
+def test_batch_and_single_user_tasks_preserve_overlapping_fifo(
+    api, db, older_batched, overlap
+):
+    users = [str(sys_uuid.uuid4()) for _ in range(3)]
+    specs = []
+    for index, batched in enumerate((older_batched, not older_batched)):
+        user = users[0] if index == 0 or overlap else users[1]
+        specs.append(
+            {
+                "task_kind": "read_counters",
+                "scope_kind": "user-topic",
+                "scope_key": f"{api.project_id}:fifo:{index}",
+                "payload": {
+                    "source_kind": "message.created",
+                    **(
+                        {"user_uuids": [user, users[2]]}
+                        if batched
+                        else {"user_uuid": user}
+                    ),
+                },
+            }
+        )
+    ids = _seed_partition_claim_tasks(api, specs)
+    db.execute(
+        "UPDATE messenger_projection_tasks SET next_retry_at = NOW() + interval '1 hour' "
+        "WHERE outbox_event_uuid = %s",
+        (ids[0],),
+    )
+    db.commit()
+    with contexts.Context().session_manager() as session:
+        task = v2_projection._claim_task(
+            session, f"integration:batch-fifo:{sys_uuid.uuid4()}", 30
+        )
+        if overlap:
+            assert task is None
+        else:
+            assert task is not None and task["outbox_event_uuid"] == ids[1]
+        session.rollback()
+
+
+def test_counter_coalescing_does_not_expand_beyond_fenced_users(api, db, monkeypatch):
+    users = [str(sys_uuid.uuid4()) for _ in range(2)]
+    stream, topic = str(sys_uuid.uuid4()), str(sys_uuid.uuid4())
+    specs = [
+        {
+            "task_kind": "read_counters",
+            "scope_kind": "user-topic",
+            "scope_key": f"{api.project_id}:same-topic",
+            "payload": {
+                "source_kind": "message.created",
+                "stream_uuid": stream,
+                "topic_uuid": topic,
+                "user_uuids": [user],
+                "emit_public_event": False,
+            },
+        }
+        for user in users
+    ]
+    ids = _seed_partition_claim_tasks(api, specs)
+    queued = []
+    monkeypatch.setattr(
+        v2_projection,
+        "_enqueue_counter_outbox_events",
+        lambda *args, **kwargs: queued.append(kwargs["user_uuid"]),
+    )
+    with contexts.Context().session_manager() as session:
+        task = v2_projection._claim_task(session, "integration:batch-coalesce", 30)
+        assert task is not None
+        v2_projection._process_read_counters(session, task)
+    assert queued == [sys_uuid.UUID(users[0])]
+    assert db.execute(
+        "SELECT status FROM messenger_projection_tasks WHERE outbox_event_uuid=%s",
+        (ids[1],),
+    ).fetchone() == ("pending",)
+
+
+@pytest.mark.parametrize("hold_global", [False, True])
+def test_batched_user_work_and_global_work_still_fence_each_other(api, hold_global):
+    personal = {
+        "uuid": sys_uuid.uuid4(),
+        "project_id": api.project_id,
+        "task_kind": "read_counters",
+        "payload": {"user_uuids": [api.user_uuid]},
+    }
+    global_task = {
+        "uuid": sys_uuid.uuid4(),
+        "project_id": api.project_id,
+        "task_kind": "fanout",
+        "payload": {},
+    }
+    held, attempted = (
+        (global_task, personal) if hold_global else (personal, global_task)
+    )
+    with contexts.Context().session_manager() as session:
+        assert v2_projection._try_lock_projection_partition(session, held) == (
+            True,
+            False,
+        )
+        with psycopg.connect(
+            conftest.TEST_DB_URL, row_factory=psycopg.rows.dict_row
+        ) as other:
+            assert v2_projection._try_lock_projection_partition(other, attempted) == (
+                False,
+                not hold_global,
+            )
+            other.rollback()
+
+
+def test_waiting_global_admission_also_blocks_younger_batch(api, db):
+    ids = _seed_partition_claim_tasks(
+        api,
+        [
+            {
+                "task_kind": "fanout",
+                "scope_kind": "stream",
+                "scope_key": "global-before-batch",
+                "payload": {},
+            },
+            {
+                "task_kind": "read_counters",
+                "scope_kind": "user-topic",
+                "scope_key": "batch-after-global",
+                "payload": {
+                    "user_uuids": [api.user_uuid],
+                    "source_kind": "message.created",
+                },
+            },
+        ],
+    )
+    with contexts.Context().session_manager() as session:
+        task = session.execute(
+            "SELECT * FROM messenger_projection_tasks WHERE outbox_event_uuid=%s",
+            (ids[0],),
+        ).fetchone()
+        v2_projection._mark_projection_project_admission(session, task, 30)
+        session.execute(
+            "UPDATE messenger_projection_tasks SET next_retry_at=NOW()+interval '1 hour' WHERE uuid=%s",
+            (task["uuid"],),
+        )
+    with contexts.Context().session_manager() as session:
+        assert (
+            v2_projection._claim_task(session, "integration:batch-admission", 30)
+            is None
+        )
+        session.rollback()
+    db.execute(
+        "UPDATE messenger_projection_tasks SET status='completed' WHERE outbox_event_uuid=%s",
+        (ids[0],),
+    )
+    db.commit()
+    with contexts.Context().session_manager() as session:
+        assert (
+            v2_projection._claim_task(session, "integration:batch-admission", 30)[
+                "outbox_event_uuid"
+            ]
+            == ids[1]
+        )
+        session.rollback()
+
+
+def test_independent_publisher_commits_while_batched_counter_is_blocked(
+    api, db, monkeypatch
+):
+    stream, message = _create_message(api, "publication-during-counter")
+    db.execute(
+        "SELECT messenger_queue_counters(%s,%s,%s,%s)",
+        (api.project_id, api.user_uuid, stream["uuid"], stream["default_topic_uuid"]),
+    )
+    ready, release = threading.Event(), threading.Event()
+    execute = sessions.PgSQLSession.execute
+
+    def blocked_count(session, query, values=None):
+        if query == counters.COUNT_TOPIC_SQL:
+            ready.set()
+            assert release.wait(10)
+        return execute(session, query, values)
+
+    monkeypatch.setattr(sessions.PgSQLSession, "execute", blocked_count)
+
+    def count_pending():
+        with contexts.Context().session_manager() as session:
+            return counters.process_pending(session)
+
+    publisher = agents.MessengerPublicationAgent(iter_min_period=0, iter_pause=0)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        counter = pool.submit(count_pending)
+        try:
+            assert ready.wait(5)
+            with contexts.Context().session_manager() as session:
+                queued = publication.enqueue(
+                    session,
+                    api.project_id,
+                    message["uuid"],
+                    [api.user_uuid],
+                    "message.created",
+                    {"marker": "during-counter"},
+                )
+            publishing = pool.submit(publisher._iteration)
+            publishing.result(2)
+            assert not counter.done()
+            row = db.execute(
+                "SELECT epoch_version FROM m_workspace_visible_events WHERE uuid=%s",
+                (queued[0].uuid,),
+            ).fetchone()
+            assert row is not None
+            assert db.execute(
+                "SELECT count(*) FROM messenger_publication_outbox WHERE uuid=%s",
+                (queued[0].uuid,),
+            ).fetchone() == (0,)
+            publisher._iteration()
+            assert db.execute(
+                "SELECT count(*) FROM m_workspace_visible_events WHERE uuid=%s",
+                (queued[0].uuid,),
+            ).fetchone() == (1,)
+        finally:
+            release.set()
+            counter.result(10)
+            publisher.stop()
+
+
+def test_failed_batch_claim_releases_all_partially_acquired_user_locks(api):
+    users = sorted([str(sys_uuid.uuid4()), str(sys_uuid.uuid4())])
+    _seed_partition_claim_tasks(
+        api,
+        [
+            {
+                "task_kind": "read_counters",
+                "scope_kind": "user-topic",
+                "scope_key": "partly-busy-batch",
+                "payload": {"source_kind": "message.created", "user_uuids": users},
+            }
+        ],
+    )
+    with psycopg.connect(conftest.TEST_DB_URL, autocommit=True) as blocker:
+        blocked_key = f"{v2_projection.PROJECTION_USER_PARTITION_PREFIX}:{api.project_id}:{users[1]}"
+        blocker.execute(
+            "SELECT pg_advisory_lock(hashtextextended(%s, 0))", (blocked_key,)
+        )
+        with contexts.Context().session_manager() as session:
+            assert (
+                v2_projection._claim_task(session, "integration:partial-batch", 30)
+                is None
+            )
+            first_key = f"{v2_projection.PROJECTION_USER_PARTITION_PREFIX}:{api.project_id}:{users[0]}"
+            assert blocker.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))",
+                (first_key,),
+            ).fetchone() == (True,)
+
+
+def test_independent_publisher_preserves_committed_epoch_order(api, db):
+    publisher = agents.MessengerPublicationAgent(iter_min_period=0.1, iter_pause=0)
+    with contexts.Context().session_manager() as writer:
+        before = publication.enqueue(
+            writer,
+            api.project_id,
+            sys_uuid.uuid4(),
+            [api.user_uuid],
+            "message.created",
+            {"marker": "before"},
+        )
+        assert publication.publish(writer, api.project_id) == 1
+        # A later committed snapshot cannot advance the cursor past an earlier
+        # event whose epoch has been allocated in an uncommitted transaction.
+        with psycopg.connect(
+            conftest.TEST_DB_URL, row_factory=psycopg.rows.dict_row
+        ) as producer:
+            after = publication.enqueue(
+                producer,
+                api.project_id,
+                sys_uuid.uuid4(),
+                [api.user_uuid],
+                "message.created",
+                {"marker": "after"},
+            )
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            pool.submit(publisher._iteration).result(5)
+        assert db.execute(
+            "SELECT count(*) FROM m_workspace_visible_events WHERE uuid=ANY(%s::uuid[])",
+            ([before[0].uuid, after[0].uuid],),
+        ).fetchone() == (0,)
+    publisher._iteration()
+    rows = db.execute(
+        "SELECT uuid, epoch_version FROM m_workspace_visible_events WHERE uuid=ANY(%s::uuid[]) ORDER BY epoch_version",
+        ([before[0].uuid, after[0].uuid],),
+    ).fetchall()
+    assert [row[0] for row in rows] == [before[0].uuid, after[0].uuid]
+    assert rows[0][1] < rows[1][1]
+
+
+def test_existing_empty_reaction_users_do_not_break_message_pages_or_replay(api, db):
+    stream, message = _create_message(api, "existing-count-only-reaction-users")
+    for index in range(49):
+        response = api.post(
+            MESSAGES,
+            json={
+                "stream_uuid": stream["uuid"],
+                "topic_uuid": stream["default_topic_uuid"],
+                "payload": {"kind": "markdown", "content": f"Page row {index}"},
+            },
+        )
+        assert response.status_code == 201, response.text
+    _drain()
+    counts = {"grin": 12, "eyes": 1}
+    old_users = {"grin": [], "eyes": [str(api.user_uuid)]}
+    expected_users = {"eyes": [str(api.user_uuid)]}
+    canonical_uuid = db.execute(
+        "SELECT message_uuid FROM messenger_message_placements "
+        "WHERE project_id=%s AND uuid=%s",
+        (api.project_id, message["uuid"]),
+    ).fetchone()[0]
+    db.execute(
+        "UPDATE messenger_messages SET reactions=%s::jsonb,reaction_users=%s::jsonb "
+        "WHERE project_id=%s AND uuid=%s",
+        (json.dumps(counts), json.dumps(old_users), api.project_id, canonical_uuid),
+    )
+    for path, params in (
+        (MESSAGES, {"stream_uuid": stream["uuid"], "page_limit": 50}),
+        (f"{MESSAGES}{message['uuid']}", {}),
+    ):
+        response = api.get(path, params=params)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        if isinstance(payload, list):
+            assert len(payload) == 50
+            assert all(
+                users for row in payload for users in row["reaction_users"].values()
+            )
+            payload = next(row for row in payload if row["uuid"] == message["uuid"])
+        assert payload["reactions"] == counts
+        assert payload["reaction_users"] == expected_users
+    replay = events.event_row_to_messenger_event(
+        {
+            "uuid": sys_uuid.uuid4(),
+            "project_id": api.project_id,
+            "user_uuid": api.user_uuid,
+            "epoch_version": 1,
+            "payload": {
+                **message,
+                "kind": "message.updated",
+                "reactions": counts,
+                "reaction_users": old_users,
+            },
+        }
+    )
+    assert replay["payload"]["reactions"] == counts
+    assert replay["payload"]["reaction_users"] == expected_users
+    assert (
+        db.execute(
+            "SELECT reaction_users FROM messenger_messages WHERE uuid=%s",
+            (canonical_uuid,),
+        ).fetchone()[0]
+        == old_users
+    )
+
+
+@pytest.mark.isolated_schema
+@pytest.mark.parametrize("operation", ["reaction", "edit"])
+def test_canonical_message_publication_does_not_scan_project_history(
+    api, db, monkeypatch, operation
+):
+    stream, message = _create_message(api, "cassi-canonical-publication")
+    recipient = sys_uuid.uuid4()
+    conftest.seed_workspace_user(db, recipient, f"cassi-recipient-{recipient}")
+    conftest.seed_user_stream_binding(db, api.project_id, stream["uuid"], recipient)
+    db.execute(
+        "INSERT INTO messenger_user_topic_bindings(uuid,project_id,user_uuid,topic_uuid) "
+        "VALUES (%s,%s,%s,%s)",
+        (sys_uuid.uuid4(), api.project_id, recipient, stream["default_topic_uuid"]),
+    )
+    db.execute(
+        "INSERT INTO messenger_user_message_bindings "
+        "(uuid,project_id,user_uuid,placement_uuid) VALUES (%s,%s,%s,%s) "
+        "ON CONFLICT (project_id,placement_uuid,user_uuid) DO NOTHING",
+        (sys_uuid.uuid4(), api.project_id, recipient, message["uuid"]),
+    )
+    _drain()
+    secondary = api.post(
+        STREAMS,
+        json={
+            "name": "cassi-other-placement",
+            "description": "",
+            "source_name": "native",
+        },
+    ).json()
+    other_placement = sys_uuid.uuid4()
+    canonical = db.execute(
+        "SELECT message_uuid FROM messenger_message_placements WHERE uuid=%s",
+        (message["uuid"],),
+    ).fetchone()[0]
+    db.execute(
+        "INSERT INTO messenger_message_placements "
+        "(uuid,project_id,message_uuid,stream_uuid,topic_uuid) VALUES (%s,%s,%s,%s,%s)",
+        (
+            other_placement,
+            api.project_id,
+            canonical,
+            secondary["uuid"],
+            secondary["default_topic_uuid"],
+        ),
+    )
+    db.execute(
+        "INSERT INTO messenger_user_message_bindings "
+        "(uuid,project_id,user_uuid,placement_uuid) VALUES (%s,%s,%s,%s)",
+        (sys_uuid.uuid4(), api.project_id, api.user_uuid, other_placement),
+    )
+    _drain()
+    fresh = api.post(
+        MESSAGES,
+        json={
+            "stream_uuid": stream["uuid"],
+            "topic_uuid": stream["default_topic_uuid"],
+            "payload": {"kind": "markdown", "content": "New unread during publication"},
+        },
+    )
+    assert fresh.status_code == 201, fresh.text
+    if operation == "reaction":
+        response = api.post(
+            MESSAGE_REACTIONS,
+            json={"message_uuid": message["uuid"], "emoji_name": "eyes"},
+        )
+        assert response.status_code == 201, response.text
+    else:
+        response = api.put(
+            MESSAGES + message["uuid"],
+            json={"payload": {"kind": "markdown", "content": "Edited"}},
+        )
+        assert response.status_code == 200, response.text
+    for table in history_plan.TABLES:
+        db.execute(f"ALTER TABLE {table} SET (autovacuum_enabled=false)")
+    history_plan._seed(db, sys_uuid.uuid4(), sys_uuid.uuid4(), 4096)
+    for table in history_plan.TABLES:
+        db.execute(f"ANALYZE {table}")
+    history_plan._seed(db, api.project_id, api.user_uuid, 1001)
+    plans = []
+    execute = psycopg.Cursor.execute
+
+    def measured(cursor, query, params=None, **kwargs):
+        if (
+            isinstance(query, str)
+            and query.lstrip().upper().startswith("SELECT")
+            and "messenger_api_user_messages_v1" in query
+            and "CANONICAL_MESSAGE_UUID" in query.upper().split("WHERE", 1)[-1]
+        ):
+            with cursor.connection.cursor(row_factory=psycopg.rows.tuple_row) as probe:
+                execute(
+                    probe,
+                    "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) " + query,
+                    params,
+                )
+                plans.append(probe.fetchone()[0][0])
+        return execute(cursor, query, params, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", measured)
+    _drain()
+    if operation == "edit":
+        # Provider/shared edits publish once for every canonical placement;
+        # the native HTTP edit also has a recipient-specific delivery path.
+        with contexts.Context().session_manager() as session:
+            assert v2_projection._process_delivery_snapshot(
+                session,
+                {
+                    "project_id": api.project_id,
+                    "payload": {
+                        "source_kind": "message.updated",
+                        "canonical_message_uuid": str(canonical),
+                    },
+                },
+                100,
+            )
+    with contexts.Context().session_manager() as session:
+        publication.publish_pending(session)
+    assert plans, "The real publication path must read canonical message recipients"
+    for plan in plans:
+        assert (
+            plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
+            < 10000
+        ), json.dumps(plan)
+        scans = [
+            node
+            for node in history_plan._nodes(plan["Plan"])
+            if node.get("Relation Name")
+            in {
+                "messenger_user_message_bindings",
+                "messenger_message_placements",
+                "messenger_messages",
+            }
+        ]
+        assert scans
+        assert all(
+            (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+            * node["Actual Loops"]
+            <= 30
+            for node in scans
+        ), json.dumps(plan)
+    for placement, user in (
+        (message["uuid"], api.user_uuid),
+        (message["uuid"], recipient),
+        (str(other_placement), api.user_uuid),
+    ):
+        response = api.get(MESSAGES + placement, user=user)
+        assert response.status_code == 200, response.text
+        row = response.json()
+        if operation == "reaction":
+            assert row["reactions"] == {"eyes": 1}
+        else:
+            assert row["payload"]["content"] == "Edited"
+        event = db.execute(
+            "SELECT payload FROM m_workspace_visible_events "
+            "WHERE project_id=%s AND user_uuid=%s AND object_type='message' "
+            "AND action='updated' AND payload->>'uuid'=%s "
+            "ORDER BY epoch_version DESC LIMIT 1",
+            (api.project_id, user, placement),
+        ).fetchone()
+        assert event is not None
+        assert event[0]["uuid"] == placement
+    assert db.execute(
+        "SELECT unread_count FROM messenger_user_topic_bindings "
+        "WHERE project_id=%s AND user_uuid=%s AND topic_uuid=%s",
+        (api.project_id, recipient, stream["default_topic_uuid"]),
+    ).fetchone() == (1,)
+    counter_event = db.execute(
+        "SELECT payload FROM m_workspace_visible_events "
+        "WHERE project_id=%s AND user_uuid=%s AND object_type='topic' "
+        "AND action='updated' AND payload->>'uuid'=%s "
+        "ORDER BY epoch_version DESC LIMIT 1",
+        (api.project_id, recipient, stream["default_topic_uuid"]),
+    ).fetchone()
+    assert counter_event is not None
+    assert counter_event[0]["unread_count"] == 1
+    print(
+        json.dumps(
+            {
+                "operation": operation,
+                "message_reads": len(plans),
+                "max_shared_blocks": max(
+                    p["Plan"]["Shared Hit Blocks"] + p["Plan"]["Shared Read Blocks"]
+                    for p in plans
+                ),
+            }
+        )
+    )

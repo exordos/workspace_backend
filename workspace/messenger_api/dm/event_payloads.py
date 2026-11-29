@@ -23,7 +23,7 @@ from restalchemy.dm import types
 from restalchemy.dm import types_dynamic
 
 from workspace.common import models as common_models
-from workspace.messenger_api.dm import base
+from workspace.messenger_api.dm import base, message_responses
 from workspace.messenger_api.dm import models as messenger_models
 
 
@@ -43,10 +43,21 @@ class MessageEventTimestampType(types.UTCDateTimeZ):
 MESSAGE_EVENT_TIMESTAMP_TYPE = MessageEventTimestampType()
 
 
+class WorkspaceEntityEventSnapshot(models.Model):
+    def __init__(self, **kwargs: typing.Any) -> None:
+        # Historical event snapshots predate the operational status field.
+        kwargs.setdefault("status", "active")
+        super().__init__(**kwargs)
+
+
 class MessageEventPayloadBase(
+    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.WorkspaceUserMessageBase,
 ):
+    poll_state = properties.property(
+        message_responses.POLL_STATE, default=None, read_only=True
+    )
     created_at = properties.property(
         MESSAGE_EVENT_TIMESTAMP_TYPE,
         read_only=True,
@@ -105,12 +116,9 @@ class MessageDeletedEventPayload(
         types.Enum([source.value for source in base.SourceName]),
         required=True,
     )
-    source = properties.property(
-        types_dynamic.KindModelSelectorType(
-            types_dynamic.KindModelType(base.NativeSource),
-            types_dynamic.KindModelType(base.ZulipSource),
-        ),
-        required=True,
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
 
 
@@ -135,11 +143,9 @@ class MessageReactionEventPayloadBase(
         types.Enum([source.value for source in base.SourceName]),
         required=True,
     )
-    source = properties.property(
-        types_dynamic.KindModelSelectorType(
-            types_dynamic.KindModelType(base.NativeSource),
-        ),
-        required=True,
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
     old_message_uuid = properties.property(
         types.AllowNone(types.UUID()),
@@ -155,13 +161,9 @@ class MessageReactionEventPayloadBase(
         ),
         default=None,
     )
-    old_source = properties.property(
-        types.AllowNone(
-            types_dynamic.KindModelSelectorType(
-                types_dynamic.KindModelType(base.NativeSource),
-            ),
-        ),
-        default=None,
+    old_provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    old_provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
 
 
@@ -202,6 +204,7 @@ class FolderUpdatedEventPayload(FolderEventPayloadBase):
 
 
 class StreamEventPayloadBase(
+    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.WorkspaceUserStreamBase,
 ):
@@ -230,6 +233,7 @@ class StreamReadEventPayload(StreamEventPayloadBase):
 
 
 class TopicEventPayloadBase(
+    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.UserScopedModelWithUUID,
     models.ModelWithProject,
@@ -313,14 +317,9 @@ class TopicDeletedEventPayload(
         types.AllowNone(types.Enum([source.value for source in base.TopicSourceName])),
         default=None,
     )
-    source = properties.property(
-        types.AllowNone(
-            types_dynamic.KindModelSelectorType(
-                types_dynamic.KindModelType(base.NativeSource),
-                types_dynamic.KindModelType(base.ZulipSource),
-            )
-        ),
-        default=None,
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
 
 
@@ -334,14 +333,9 @@ class StreamDeletedEventPayload(
         types.AllowNone(types.Enum([source.value for source in base.StreamSourceName])),
         default=None,
     )
-    source = properties.property(
-        types.AllowNone(
-            types_dynamic.KindModelSelectorType(
-                types_dynamic.KindModelType(base.NativeSource),
-                types_dynamic.KindModelType(base.ZulipSource),
-            )
-        ),
-        default=None,
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
 
 
@@ -520,6 +514,66 @@ class ExternalAccountDeletedEventPayload(ExternalEventPayloadBase):
     KIND = "external_account.deleted"
 
 
+class MailFolderCreatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.folder.created"
+
+
+class MailFolderUpdatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.folder.updated"
+
+
+class MailFolderDeletedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.folder.deleted"
+
+
+class MailMessageCreatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.message.created"
+
+
+class MailMessageUpdatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.message.updated"
+
+
+class MailMessageDeletedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.message.deleted"
+
+
+class MailDraftCreatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.draft.created"
+
+
+class MailDraftUpdatedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.draft.updated"
+
+
+class MailDraftDeletedEventPayload(ExternalEventPayloadBase):
+    KIND = "mail.draft.deleted"
+
+
+class CalendarCreatedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.calendar.created"
+
+
+class CalendarUpdatedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.calendar.updated"
+
+
+class CalendarDeletedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.calendar.deleted"
+
+
+class CalendarEventCreatedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.event.created"
+
+
+class CalendarEventUpdatedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.event.updated"
+
+
+class CalendarEventDeletedEventPayload(ExternalEventPayloadBase):
+    KIND = "calendar.event.deleted"
+
+
 WORKSPACE_EVENT_PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
     types_dynamic.KindModelType(MessageCreatedEventPayload),
     types_dynamic.KindModelType(MessageUpdatedEventPayload),
@@ -551,4 +605,19 @@ WORKSPACE_EVENT_PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
     types_dynamic.KindModelType(ExternalAccountCreatedEventPayload),
     types_dynamic.KindModelType(ExternalAccountUpdatedEventPayload),
     types_dynamic.KindModelType(ExternalAccountDeletedEventPayload),
+    types_dynamic.KindModelType(MailFolderCreatedEventPayload),
+    types_dynamic.KindModelType(MailFolderUpdatedEventPayload),
+    types_dynamic.KindModelType(MailFolderDeletedEventPayload),
+    types_dynamic.KindModelType(MailMessageCreatedEventPayload),
+    types_dynamic.KindModelType(MailMessageUpdatedEventPayload),
+    types_dynamic.KindModelType(MailMessageDeletedEventPayload),
+    types_dynamic.KindModelType(MailDraftCreatedEventPayload),
+    types_dynamic.KindModelType(MailDraftUpdatedEventPayload),
+    types_dynamic.KindModelType(MailDraftDeletedEventPayload),
+    types_dynamic.KindModelType(CalendarCreatedEventPayload),
+    types_dynamic.KindModelType(CalendarUpdatedEventPayload),
+    types_dynamic.KindModelType(CalendarDeletedEventPayload),
+    types_dynamic.KindModelType(CalendarEventCreatedEventPayload),
+    types_dynamic.KindModelType(CalendarEventUpdatedEventPayload),
+    types_dynamic.KindModelType(CalendarEventDeletedEventPayload),
 )

@@ -24,12 +24,18 @@ import webob
 from restalchemy.api import contexts as ra_contexts
 from restalchemy.api import packers as ra_packers
 from restalchemy.api import resources as ra_resources
-from restalchemy.common import exceptions as ra_exc
 from restalchemy.common import contexts
+from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
+
+from workspace.common import mutation_journal_opts
+from workspace.messenger_api import publication
+from workspace.messenger_api.api import poll_reads
 from workspace.messenger_api.api import store as api_store
+from workspace.messenger_api.dm import base
 from workspace.messenger_api.dm import event_payloads
 from workspace.messenger_api.dm import message_payloads
+from workspace.messenger_api.dm import message_responses
 from workspace.messenger_api.dm import models
 
 
@@ -44,6 +50,11 @@ FOLDER_OBJECT_TYPE = "folder"
 FOLDER_ITEM_OBJECT_TYPE = "folder_item"
 FILE_OBJECT_TYPE = "file"
 EXTERNAL_ACCOUNT_OBJECT_TYPE = "external_account"
+MAIL_FOLDER_OBJECT_TYPE = "mail_folder"
+MAIL_MESSAGE_OBJECT_TYPE = "mail_message"
+MAIL_DRAFT_OBJECT_TYPE = "mail_draft"
+CALENDAR_OBJECT_TYPE = "calendar"
+CALENDAR_EVENT_OBJECT_TYPE = "calendar_event"
 
 
 class ProjectEventLockUnavailableError(RuntimeError):
@@ -84,6 +95,21 @@ FILE_DELETED_EVENT = event_payloads.FileDeletedEventPayload.KIND
 EXTERNAL_ACCOUNT_CREATED_EVENT = event_payloads.ExternalAccountCreatedEventPayload.KIND
 EXTERNAL_ACCOUNT_UPDATED_EVENT = event_payloads.ExternalAccountUpdatedEventPayload.KIND
 EXTERNAL_ACCOUNT_DELETED_EVENT = event_payloads.ExternalAccountDeletedEventPayload.KIND
+MAIL_FOLDER_CREATED_EVENT = event_payloads.MailFolderCreatedEventPayload.KIND
+MAIL_FOLDER_UPDATED_EVENT = event_payloads.MailFolderUpdatedEventPayload.KIND
+MAIL_FOLDER_DELETED_EVENT = event_payloads.MailFolderDeletedEventPayload.KIND
+MAIL_MESSAGE_CREATED_EVENT = event_payloads.MailMessageCreatedEventPayload.KIND
+MAIL_MESSAGE_UPDATED_EVENT = event_payloads.MailMessageUpdatedEventPayload.KIND
+MAIL_MESSAGE_DELETED_EVENT = event_payloads.MailMessageDeletedEventPayload.KIND
+MAIL_DRAFT_CREATED_EVENT = event_payloads.MailDraftCreatedEventPayload.KIND
+MAIL_DRAFT_UPDATED_EVENT = event_payloads.MailDraftUpdatedEventPayload.KIND
+MAIL_DRAFT_DELETED_EVENT = event_payloads.MailDraftDeletedEventPayload.KIND
+CALENDAR_CREATED_EVENT = event_payloads.CalendarCreatedEventPayload.KIND
+CALENDAR_UPDATED_EVENT = event_payloads.CalendarUpdatedEventPayload.KIND
+CALENDAR_DELETED_EVENT = event_payloads.CalendarDeletedEventPayload.KIND
+CALENDAR_EVENT_CREATED_EVENT = event_payloads.CalendarEventCreatedEventPayload.KIND
+CALENDAR_EVENT_UPDATED_EVENT = event_payloads.CalendarEventUpdatedEventPayload.KIND
+CALENDAR_EVENT_DELETED_EVENT = event_payloads.CalendarEventDeletedEventPayload.KIND
 EVENT_METADATA = {
     MESSAGE_CREATED_EVENT: (MESSAGE_OBJECT_TYPE, CREATED_ACTION),
     MESSAGE_UPDATED_EVENT: (MESSAGE_OBJECT_TYPE, UPDATED_ACTION),
@@ -133,6 +159,21 @@ EVENT_METADATA = {
     EXTERNAL_ACCOUNT_CREATED_EVENT: (EXTERNAL_ACCOUNT_OBJECT_TYPE, CREATED_ACTION),
     EXTERNAL_ACCOUNT_UPDATED_EVENT: (EXTERNAL_ACCOUNT_OBJECT_TYPE, UPDATED_ACTION),
     EXTERNAL_ACCOUNT_DELETED_EVENT: (EXTERNAL_ACCOUNT_OBJECT_TYPE, DELETED_ACTION),
+    MAIL_FOLDER_CREATED_EVENT: (MAIL_FOLDER_OBJECT_TYPE, CREATED_ACTION),
+    MAIL_FOLDER_UPDATED_EVENT: (MAIL_FOLDER_OBJECT_TYPE, UPDATED_ACTION),
+    MAIL_FOLDER_DELETED_EVENT: (MAIL_FOLDER_OBJECT_TYPE, DELETED_ACTION),
+    MAIL_MESSAGE_CREATED_EVENT: (MAIL_MESSAGE_OBJECT_TYPE, CREATED_ACTION),
+    MAIL_MESSAGE_UPDATED_EVENT: (MAIL_MESSAGE_OBJECT_TYPE, UPDATED_ACTION),
+    MAIL_MESSAGE_DELETED_EVENT: (MAIL_MESSAGE_OBJECT_TYPE, DELETED_ACTION),
+    MAIL_DRAFT_CREATED_EVENT: (MAIL_DRAFT_OBJECT_TYPE, CREATED_ACTION),
+    MAIL_DRAFT_UPDATED_EVENT: (MAIL_DRAFT_OBJECT_TYPE, UPDATED_ACTION),
+    MAIL_DRAFT_DELETED_EVENT: (MAIL_DRAFT_OBJECT_TYPE, DELETED_ACTION),
+    CALENDAR_CREATED_EVENT: (CALENDAR_OBJECT_TYPE, CREATED_ACTION),
+    CALENDAR_UPDATED_EVENT: (CALENDAR_OBJECT_TYPE, UPDATED_ACTION),
+    CALENDAR_DELETED_EVENT: (CALENDAR_OBJECT_TYPE, DELETED_ACTION),
+    CALENDAR_EVENT_CREATED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, CREATED_ACTION),
+    CALENDAR_EVENT_UPDATED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, UPDATED_ACTION),
+    CALENDAR_EVENT_DELETED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, DELETED_ACTION),
 }
 WORKSPACE_EVENT_RESOURCE = ra_resources.ResourceByRAModel(
     model_class=models.WorkspaceVisibleEvent,
@@ -141,7 +182,9 @@ WORKSPACE_EVENT_RESOURCE = ra_resources.ResourceByRAModel(
 )
 DEFAULT_EVENTS_LIMIT = 100
 MESSAGE_EVENT_MAX_AGE = datetime.timedelta(weeks=2)
-WORKSPACE_USER_MESSAGE_FIELDS = tuple(models.WorkspaceUserMessage.properties.properties)
+WORKSPACE_USER_MESSAGE_FIELDS = tuple(
+    message_responses.WorkspaceUserMessage.properties.properties
+)
 WORKSPACE_USER_STREAM_FIELDS = tuple(
     name
     for name in models.WorkspaceUserStream.properties.properties
@@ -182,7 +225,7 @@ def _model_to_event_payload_value(value: typing.Any) -> typing.Any:
 def _event_payload_value(name: str, value: object) -> object:
     if value is None:
         return None
-    if name in ("created_at", "updated_at", "last_ping_at"):
+    if name in ("created_at", "updated_at", "last_ping_at", "starts_at", "ends_at"):
         value = event_payloads.MESSAGE_EVENT_TIMESTAMP_TYPE.from_simple_type(value)
         return event_payloads.MESSAGE_EVENT_TIMESTAMP_TYPE.dump_value(value)
     if isinstance(value, sys_uuid.UUID):
@@ -391,16 +434,102 @@ def _get_packer_request() -> typing.Any:
     return _PACKER_REQUEST
 
 
-def pack_workspace_event(event: typing.Any, request: typing.Any = None) -> typing.Any:
+def pack_workspace_event(
+    event: typing.Any,
+    request: typing.Any = None,
+    *,
+    poll_previews: typing.Any = None,
+    poll_my_votes: typing.Any = None,
+) -> typing.Any:
     request = request or _get_packer_request()
-    return ra_packers.BaseResourcePacker(
+    result = ra_packers.BaseResourcePacker(
         WORKSPACE_EVENT_RESOURCE,
         request,
     ).pack(event)
+    if (
+        result["object_type"] == FOLDER_OBJECT_TYPE
+        and "folder_items" in result["payload"]
+    ):
+        payload = result["payload"]
+        result["payload"] = {
+            **payload,
+            "folder_items": base.normalize_folder_items(payload["folder_items"]),
+        }
+    if (
+        result["object_type"] == MESSAGE_OBJECT_TYPE
+        and "reaction_users" in result["payload"]
+    ):
+        result["payload"]["reaction_users"] = {
+            name: users
+            for name, users in result["payload"]["reaction_users"].items()
+            if users
+        }
+    if poll_previews is not None or poll_my_votes is not None:
+        payload = result["payload"]
+        state = {**payload["poll_state"], "my_votes": poll_my_votes or []}
+        if poll_previews and not payload["payload"]["is_anonymous"]:
+            voted_questions = {vote["question_uuid"] for vote in state["my_votes"]}
+            questions = []
+            for question in state["questions"]:
+                q = question["question_uuid"]
+                if q in voted_questions and q in poll_previews:
+                    question = {**question, "option_voter_previews": poll_previews[q]}
+                questions.append(question)
+            state["questions"] = questions
+        result["payload"] = {**payload, "poll_state": state}
+    return result
 
 
 def event_row_to_messenger_event(row: typing.Any) -> typing.Any:
-    return pack_workspace_event(_workspace_event_from_row(row))
+    return pack_workspace_event(
+        _workspace_event_from_row(row),
+        poll_previews=_event_row_get(row, "poll_previews"),
+        poll_my_votes=_event_row_get(row, "poll_my_votes"),
+    )
+
+
+def _split_poll_event_state(
+    common: dict, overrides: dict[str, dict], payloads: dict[str, dict]
+) -> None:
+    state = next(iter(payloads.values()))["poll_state"]
+    common["poll_state"] = {**state, "my_votes": []}
+    restricted = (
+        not state["is_closed"]
+        and common["payload"]["results_visibility"] == "after_vote"
+    )
+    missing_previews = {
+        question["question_uuid"]
+        for question in state["questions"]
+        if restricted
+        and not common["payload"]["is_anonymous"]
+        and question["voter_count"]
+    }
+    previews = {}
+    for user_uuid, payload in payloads.items():
+        personal = payload["poll_state"]
+        if personal["my_votes"]:
+            # Both old broadcast readers overwrite user_uuid with the actual
+            # recipient. Keep storage metadata in this slot off the public wire.
+            overrides[user_uuid]["user_uuid"] = {
+                "poll_my_votes_v1": personal["my_votes"]
+            }
+            if missing_previews:
+                for question in personal["questions"]:
+                    q = question["question_uuid"]
+                    if q in missing_previews and "option_voter_previews" in question:
+                        previews[q] = question["option_voter_previews"]
+                        missing_previews.remove(q)
+    if restricted:
+        common["poll_state"]["questions"] = [
+            {
+                key: value
+                for key, value in question.items()
+                if key != "option_voter_previews"
+            }
+            for question in state["questions"]
+        ]
+        if previews:
+            common["user_uuid"] = {"poll_previews_v1": previews}
 
 
 def _create_workspace_event(
@@ -410,6 +539,28 @@ def _create_workspace_event(
     payload: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
+    if mutation_journal_opts.enabled() or publication.DEFERRED.get():
+        overrides = None
+        if payload.get("poll_state"):
+            payload, overrides = _compress_recipient_payloads(
+                {
+                    str(user_uuid): {
+                        key: value
+                        for key, value in payload.items()
+                        if key != "user_uuid"
+                    }
+                }
+            )
+        pending = publication.enqueue(
+            session or contexts.Context().get_session(),
+            project_id,
+            payload.get("uuid", user_uuid),
+            [user_uuid],
+            kind,
+            payload,
+            overrides,
+        )
+        return pending[0]
     object_type, action = _event_metadata_for_kind(kind)
     event = models.WorkspaceEvent(
         schema_version=models.WORKSPACE_EVENT_SCHEMA_VERSION,
@@ -420,7 +571,24 @@ def _create_workspace_event(
         action=action,
         payload=_payload_with_kind(kind, payload),
     )
-    return event.insert(session=session)
+    result = event.insert(session=session)
+    return result
+
+
+def _create_personal_message_events(
+    messages: typing.Iterable[typing.Any], kind: str, session: typing.Any
+) -> list[typing.Any]:
+    snapshots = [_message_from_event_payload(row) for row in messages]
+    return [
+        _create_workspace_event(
+            project_id=sys_uuid.UUID(row["project_id"]),
+            user_uuid=sys_uuid.UUID(row["user_uuid"]),
+            kind=kind,
+            payload=row,
+            session=session,
+        )
+        for row in poll_reads.hydrate(session, snapshots)
+    ]
 
 
 def create_message_events(
@@ -443,14 +611,9 @@ def create_message_events(
             session=session,
         )
         return sorted(
-            _create_workspace_event(
-                project_id=user_message.project_id,
-                user_uuid=user_message.user_uuid,
-                kind=MESSAGE_CREATED_EVENT,
-                payload=_message_from_event_payload(user_message, session=session),
-                session=session,
+            _create_personal_message_events(
+                user_messages, MESSAGE_CREATED_EVENT, session
             )
-            for user_message in user_messages
         )
     recipients = sorted({sys_uuid.UUID(str(value)) for value in recipients}, key=str)
     author_uuid = sys_uuid.UUID(str(message.user_uuid))
@@ -469,7 +632,9 @@ def create_message_events(
         "starred": False,
         "reactions": {},
         "source_name": message.source_name,
-        "source": message.source,
+        "status": message.status,
+        "provider_uuid": message.provider_uuid,
+        "provider_identity": message.provider_identity,
         "reaction_users": getattr(message, "reaction_users", {}) or {},
     }
     user_messages = [
@@ -510,24 +675,6 @@ def create_compact_message_events(
     )
 
 
-def _split_common_recipient_payloads(
-    resources: typing.Any, payload_factory: typing.Any, session: typing.Any = None
-) -> typing.Any:
-    """Deduplicate identical resource fields without changing event payloads."""
-    payloads = {
-        str(_event_payload_get(resource, "user_uuid")): payload_factory(
-            resource,
-            session=session,
-        )
-        for resource in resources
-    }
-    for payload in payloads.values():
-        # The visibility view injects the scoped recipient and must not retain
-        # one copy of the same UUID in every override.
-        payload.pop("user_uuid", None)
-    return _compress_recipient_payloads(payloads)
-
-
 def _compress_recipient_payloads(
     payloads: dict[str, dict[str, typing.Any]],
 ) -> tuple[dict[str, typing.Any], dict[str, dict[str, typing.Any]]]:
@@ -536,7 +683,10 @@ def _compress_recipient_payloads(
         return {}, {}
     values = list(payloads.values())
     common = {}
+    shared_poll = all(value.get("poll_state") for value in values)
     for key in set.intersection(*(set(value) for value in values)):
+        if key == "poll_state" and shared_poll:
+            continue
         variants: dict[str, list[typing.Any]] = {}
         for payload in values:
             value = payload[key]
@@ -549,10 +699,13 @@ def _compress_recipient_payloads(
         user_uuid: {
             key: value
             for key, value in payload.items()
-            if key not in common or common[key] != value
+            if (key != "poll_state" or not shared_poll)
+            and (key not in common or common[key] != value)
         }
         for user_uuid, payload in payloads.items()
     }
+    if shared_poll:
+        _split_poll_event_state(common, overrides, payloads)
     return common, {key: value for key, value in overrides.items() if value}
 
 
@@ -600,22 +753,28 @@ def prepare_resource_broadcast_event(
     if previous_cache is missing_cache:
         session._workspace_event_metadata_cache = {}
     try:
-        common, recipient_payloads = _split_common_recipient_payloads(
-            resources,
-            payload_factory,
-            session=session,
-        )
+        payloads = [payload_factory(item, session=session) for item in resources]
+        if kind in (MESSAGE_CREATED_EVENT, MESSAGE_UPDATED_EVENT) and any(
+            (payload.get("payload") or {}).get("kind") == "poll" for payload in payloads
+        ):
+            payloads = poll_reads.hydrate(session, payloads)
+            if not payloads:
+                return None
+            for payload in payloads:
+                if payload["poll_state"] is None:
+                    del payload["poll_state"]
     finally:
         if previous_cache is missing_cache:
             delattr(session, "_workspace_event_metadata_cache")
         else:
             session._workspace_event_metadata_cache = previous_cache
+    # The visibility view injects the scoped recipient.
+    payloads_by_recipient = {payload.pop("user_uuid"): payload for payload in payloads}
+    common, recipient_payloads = _compress_recipient_payloads(payloads_by_recipient)
     return {
         "project_id": project_id,
         "entity_uuid": entity_uuid,
-        "recipients": [
-            _event_payload_get(resource, "user_uuid") for resource in resources
-        ],
+        "recipients": list(payloads_by_recipient),
         "kind": kind,
         "payload": common,
         "recipient_payloads": recipient_payloads,
@@ -672,15 +831,30 @@ def create_broadcast_event(
     event_uuid: object = None,
     created_at: typing.Any = None,
     wait_for_project_lock: bool = True,
+    owned_publication: bool = False,
 ) -> typing.Any:
     if not recipients:
         return []
     session = session or contexts.Context().get_session()
     recipients = sorted({sys_uuid.UUID(str(value)) for value in recipients}, key=str)
+    if (
+        mutation_journal_opts.enabled() or publication.DEFERRED.get()
+    ) and not owned_publication:
+        return publication.enqueue(
+            session,
+            project_id,
+            entity_uuid,
+            recipients,
+            kind,
+            payload,
+            recipient_payloads,
+        )
     # WebSocket cursors assume that lower epoch versions become visible before
     # higher versions. Serialize broadcast and direct event writers with the
     # same per-project transaction lock so commit order preserves that invariant.
-    if wait_for_project_lock:
+    if owned_publication:
+        pass
+    elif wait_for_project_lock:
         session.execute(
             """
             SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))
@@ -786,10 +960,9 @@ def create_message_updated_events(
     compact: typing.Any = False,
 ) -> typing.Any:
     if not compact:
-        return [
-            create_message_updated_event(message, session=session)
-            for message in user_messages
-        ]
+        return _create_personal_message_events(
+            user_messages, MESSAGE_UPDATED_EVENT, session
+        )
     user_messages = list(user_messages)
     if not user_messages:
         return []
@@ -921,7 +1094,8 @@ def create_message_deleted_events(
     topic_uuid: object,
     author_uuid: object,
     source_name: typing.Any,
-    source: typing.Any,
+    provider_uuid: typing.Any,
+    provider_identity: typing.Any,
     session: typing.Any = None,
     compact: typing.Any = False,
 ) -> typing.Any:
@@ -931,7 +1105,10 @@ def create_message_deleted_events(
         "topic_uuid": _event_payload_value("topic_uuid", topic_uuid),
         "author_uuid": _event_payload_value("author_uuid", author_uuid),
         "source_name": _event_payload_value("source_name", source_name),
-        "source": _event_payload_value("source", source),
+        "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
+        "provider_identity": _event_payload_value(
+            "provider_identity", provider_identity
+        ),
     }
     if compact:
         return create_broadcast_event(
@@ -951,7 +1128,8 @@ def create_message_deleted_events(
             topic_uuid,
             author_uuid,
             source_name,
-            source,
+            provider_uuid,
+            provider_identity,
             session=session,
         )
         for recipient in recipients
@@ -961,25 +1139,15 @@ def create_message_deleted_events(
 def create_message_updated_event(
     message: typing.Any, session: typing.Any = None
 ) -> typing.Any:
-    return _create_workspace_event(
-        project_id=message.project_id,
-        user_uuid=message.user_uuid,
-        kind=MESSAGE_UPDATED_EVENT,
-        payload=_message_from_event_payload(message, session=session),
-        session=session,
-    )
+    events = _create_personal_message_events([message], MESSAGE_UPDATED_EVENT, session)
+    return events[0] if events else None
 
 
 def create_message_read_event(
     message: typing.Any, session: typing.Any = None
 ) -> typing.Any:
-    return _create_workspace_event(
-        project_id=message.project_id,
-        user_uuid=message.user_uuid,
-        kind=MESSAGE_READ_EVENT,
-        payload=_message_from_event_payload(message, session=session),
-        session=session,
-    )
+    events = _create_personal_message_events([message], MESSAGE_READ_EVENT, session)
+    return events[0] if events else None
 
 
 def create_message_deleted_event(
@@ -990,7 +1158,8 @@ def create_message_deleted_event(
     topic_uuid: object,
     author_uuid: object,
     source_name: typing.Any,
-    source: typing.Any,
+    provider_uuid: typing.Any,
+    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1003,7 +1172,10 @@ def create_message_deleted_event(
             "topic_uuid": _event_payload_value("topic_uuid", topic_uuid),
             "author_uuid": _event_payload_value("author_uuid", author_uuid),
             "source_name": _event_payload_value("source_name", source_name),
-            "source": _event_payload_value("source", source),
+            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
+            "provider_identity": _event_payload_value(
+                "provider_identity", provider_identity
+            ),
         },
         session=session,
     )
@@ -1032,7 +1204,10 @@ def _message_reaction_event_payload(
             "source_name",
             message.source_name,
         ),
-        "source": _event_payload_value("source", message.source),
+        "provider_uuid": _event_payload_value("provider_uuid", message.provider_uuid),
+        "provider_identity": _event_payload_value(
+            "provider_identity", message.provider_identity
+        ),
     }
     payload.update(values)
     return payload
@@ -1081,7 +1256,12 @@ def create_message_reaction_updated_event(
                 "source_name",
                 old_message.source_name,
             ),
-            old_source=_event_payload_value("source", old_message.source),
+            old_provider_uuid=_event_payload_value(
+                "provider_uuid", old_message.provider_uuid
+            ),
+            old_provider_identity=_event_payload_value(
+                "provider_identity", old_message.provider_identity
+            ),
         ),
         session=session,
     )
@@ -1187,7 +1367,8 @@ def create_topic_deleted_event(
     topic_uuid: object,
     stream_uuid: object,
     source_name: typing.Any,
-    source: typing.Any,
+    provider_uuid: typing.Any,
+    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1198,7 +1379,10 @@ def create_topic_deleted_event(
             "uuid": _event_payload_value("uuid", topic_uuid),
             "stream_uuid": _event_payload_value("stream_uuid", stream_uuid),
             "source_name": _event_payload_value("source_name", source_name),
-            "source": _event_payload_value("source", source),
+            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
+            "provider_identity": _event_payload_value(
+                "provider_identity", provider_identity
+            ),
         },
         session=session,
     )
@@ -1209,7 +1393,8 @@ def create_stream_deleted_event(
     user_uuid: object,
     stream_uuid: object,
     source_name: typing.Any,
-    source: typing.Any,
+    provider_uuid: typing.Any,
+    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1219,7 +1404,10 @@ def create_stream_deleted_event(
         payload={
             "uuid": _event_payload_value("uuid", stream_uuid),
             "source_name": _event_payload_value("source_name", source_name),
-            "source": _event_payload_value("source", source),
+            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
+            "provider_identity": _event_payload_value(
+                "provider_identity", provider_identity
+            ),
         },
         session=session,
     )
@@ -1421,6 +1609,12 @@ def create_external_resource_event(
     hidden_fields: typing.Any = (),
     session: typing.Any = None,
 ) -> typing.Any:
+    if kind in {
+        EXTERNAL_ACCOUNT_CREATED_EVENT,
+        EXTERNAL_ACCOUNT_UPDATED_EVENT,
+        EXTERNAL_ACCOUNT_DELETED_EVENT,
+    }:
+        hidden_fields = (*hidden_fields, "settings")
     return _create_workspace_event(
         project_id=project_id,
         user_uuid=user_uuid,

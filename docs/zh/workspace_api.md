@@ -3,10 +3,9 @@
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
-push-device registrations, and REST events all use `workspace-api`.
-独立邮件,日历和外部用户终端点不是此项的组成部分
-提供者中立的外部帐户,聊天,运营,政策,健康,
-桥接实例资源是 Messenger API 的一部分.
+push-device registrations, Mail, Calendar, and REST events all use
+`workspace-api`. Mail and Calendar share Workspace external accounts and
+the existing realtime cursor.
 
 美国人Messenger资源,会员,用户状态,事件,提供商映射
 客户端设置在 PostgreSQL 中是正规的.
@@ -18,10 +17,12 @@ push-device registrations, and REST events all use `workspace-api`.
 
 ```text
 Messenger REST API:  http://127.0.0.1:21084/v1/messenger
+Mail REST API:       http://127.0.0.1:21084/v1/mail
 Events WebSocket:    ws://127.0.0.1:21082/v1/events/ws
 Workspace REST API:  http://127.0.0.1:21084/v1
 Worker:              workspace-messenger-worker
-History importer:    workspace-history-import
+Zulip incoming:      workspace-zulip-incoming
+Zulip history:       workspace-zulip-history
 Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```
 
@@ -32,13 +33,14 @@ Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```text
 Workspace REST root: /api/workspace/v1/...
 Messenger REST:      /api/workspace/v1/messenger/...
+Mail REST:           /api/workspace/v1/mail/...
 Events REST:         /api/workspace/v1/events/...
 Events WebSocket:    /api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>
 OpenAPI spec:        /api/workspace/specifications/3.0.3
 ```
 
 All REST requests under `/api/workspace/`, including
-`/api/workspace/v1/messenger/`, are proxied to `workspace-api` on
+`/api/workspace/v1/messenger/` and `/api/workspace/v1/mail/`, are proxied to `workspace-api` on
 `127.0.0.1:21084` without changing the public URL structure. The exact nginx
 location `/api/workspace/v1/events/ws` is proxied to the websocket service
 endpoint `/v1/events/ws` on `127.0.0.1:21082`.
@@ -265,6 +267,10 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | 方法 | 路径 | 描述 |
 | --- | --- | --- |
 | `GET` | `/api/workspace/v1/` | 下面列出 `/api/workspace/v1/` 的航线. |
+| `GET` | `/api/workspace/v1/mail/` | See [Mail resources and actions](mail_api.md). |
+| `GET` | `/api/workspace/v1/calendar/` | See [Calendar resources and actions](calendar_api.md). |
+| `GET`, `POST` | `/api/workspace/v1/external_accounts/` | List or create external accounts. |
+| `GET`, `PUT`, `DELETE` | `/api/workspace/v1/external_accounts/{account_uuid}` | Read, update or delete an account. |
 | `GET` | `/api/workspace/v1/messenger/` | 在 `/api/workspace/v1/messenger/` 下列列出 Messenger 航线. |
 | `GET` | `/api/workspace/v1/messenger/server_settings` | 返回类似 Zulip 的服务器设置. |
 | `GET` | `/api/workspace/v1/messenger/server_settings/` | 同上述相同;支持后面斜. |
@@ -746,33 +752,25 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
 ```json
 {
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  }
+  "provider_uuid": null,
+  "provider_identity": null
 }
 ```
 
 ```json
 {
   "source_name": "zulip",
-  "source": {
-    "kind": "zulip",
-    "stream_id": 123,
-    "server_url": "https://zulip.example.com",
-    "topic_name": null,
-    "message_id": null
-  }
+  "provider_uuid": "11111111-1111-5111-8111-111111111111",
+  "provider_identity": "123"
 }
 ```
 
-`zulip`有效载荷形状是提供商的来源. 一个注册的 Zulip运行时间
-通过私人提供商填写它 HTTP API;浏览器合同隐藏
-提供商协议的原始标识符,凭证和同步状态.
+Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
 
 | 场地 | 类型 | 创建时需要 | 仅供读取 | 描述 |
 | --- | --- | --- | --- | --- |
 | `uuid` | UUID | 不需要 | 是的 | 流量识别器 |
-| `name` | 连接器,最大 255 | 是的 | 不需要 | 流的名称. |
+| `name` | 连接器,最大 2048 | 是的 | 不需要 | 流的名称. |
 | `description` | 连接器,最大 255 | 不需要 | 不需要 | 流描述;默认为空字符串. |
 | `project_id` | UUID | 不需要 | 是的 | IAM 项目范围 |
 | `owner` | UUID | 不需要 | 是的 | 从用户流视图中看到所有者. |
@@ -780,12 +778,14 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
 | `role` | `guest`, `member`, `moderator`, `administrator`, `owner` | 不需要 | 是的 | 目前用户的角色. |
 | `encryption` | 布尔值 | 否 | 仅创建时 | 共享标志，默认 `false`，仅在创建时设置，之后不可更改。 |
 | `current_encryption_key_uuid` | UUID 或 `null` | 条件必填 | 通过公告管理 | 以 `encryption: true` 创建时必填；否则省略或为 `null`。之后只通过 `key_announced` 更改。 |
+| `allow_key_sharing_by_holders` | boolean | 否 | 仅所有者可修改 | 客户端共用的密钥分享策略，默认为 `false`。创建后通过频道 `PUT` 设置。 |
 | `notification_mode` | `mentions_only`, `muted`, `all_messages` | 不需要 | 用户范围的操作管理 | 目前用户的流通告模式;默认为`all_messages`. |
 | `unread_count` | 整数 | 不需要 | 是的 | 目前用户的未读数量. |
 | `active_unread_count` | 整数 | 不需要 | 是的 | 根据有效流/topic通知模式,当前用户的未读数值是符合条件的. |
 | `passive_unread_count` | 整数 | 不需要 | 是的 | 现在的用户未读的数量从默化的通知流量. |
 | `source_name` | `native`, `zulip` | 不需要 | 不需要 | 源名;默认为 `native`. |
-| `source` | 目标 | 不需要 | 不需要 | 源载荷;默认为 `{"kind": "native"}`. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | 布尔式 | 不需要 | 不需要 | 只有邀请者可以播放. |
 | `announce` | 布尔式 | 不需要 | 不需要 | 广告流旗. |
 | `direct_user_uuid` | UUID | 有条件 | 仅创建时 | 私有流必填。对方的 UUID；仅在自聊时等于当前用户 UUID。 |
@@ -806,9 +806,8 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
   "name": "Engineering",
   "description": "Engineering workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -821,9 +820,8 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
   "name": "Direct",
   "description": "Private workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -835,9 +833,8 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
   "name": "Personal notes",
   "description": "",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -849,14 +846,7 @@ UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
 Native Workspace 不支持私有群聊：每个私有流都必须有非空的 `direct_user_uuid`。
 使用 `private: true` 但未指定对方的创建请求返回 HTTP `400`。
 
-直接会员是不可变的.
-身份对:一个约束自行聊天和两个普通直接
-添加或删除参与者,更新约束作用返回 HTTP
-`400`.删除自行聊天流也返回HTTP `400`所以消息历史记录
-通过删除和重建确定性身份来取代.
-创建流时，`source_name` 必须与 `source.kind` 一致。两个来源字段、
-`direct_user_uuid`、`private` 和内部 `private_index` 对所有流均不可更改；
-修改这些字段的请求返回 HTTP `400`。普通流不能通过更新转换为私有流。
+`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
 
 流通通知模式请求:
 
@@ -928,6 +918,21 @@ Content-Type: application/json
 `source_name` 是整个频道共享的 `native` 或 `zulip` 值，所有参与者看到的值相同。Zulip 频道禁止 `encryption: true` 和 `e2ee` 消息。公共 API 只创建原生频道；Zulip 频道由提供方管理，保持 `encryption: false`。
 
 创建后 `encryption` 不可更改。`PUT` 拒绝 `encryption` 和 `current_encryption_key_uuid`，即使提交的值没有变化。只有 `owner` 可以发送 `key_announced`；消息和当前密钥 UUID 在同一事务中原子保存。即使 `encryption: false` 也允许公告，但它只更新 UUID，不改变标志。新建未加密频道返回 `current_encryption_key_uuid: null`。
+
+`allow_key_sharing_by_holders` 是适用于整个频道的布尔标志，默认为 `false`。客户端使用它判断谁可以响应密钥请求。为 `false` 时，只有频道所有者可以分享请求的密钥。为 `true` 时，持有该密钥的任何频道成员都可以分享它。
+
+只有频道的规范所有者（`owner` 中的 UUID）可以修改此字段。成员绑定中的 `owner` 或 `administrator` 角色不提供此权限。其他成员提交此字段时会返回 `403`，即使值未改变。仅接受 JSON 布尔值；`null`、字符串和数字会返回 `400`。元数据 `PUT` 省略此字段时保留当前值，因此现有客户端无需提交它。
+
+创建、列表、读取和更新频道的响应，以及新生成的 `stream.created` 和 `stream.updated` 快照均包含此字段，REST 事件读取和 WebSocket 投递一致。事件封装、`schema_version: 1`、WebSocket 子协议和 epoch 游标保持不变。在引入该字段前保存的事件可能不包含它；客户端必须将缺失值视为 `false` 并忽略未知字段。此策略由客户端在响应密钥请求时执行；旧客户端更新后才会执行该策略。
+
+```http
+PUT /api/workspace/v1/messenger/streams/6f4dd690-6b6c-4d32-9abb-3771650b89b7
+Content-Type: application/json
+
+{
+  "allow_key_sharing_by_holders": true
+}
+```
 
 ## 流体结合
 
@@ -1009,7 +1014,8 @@ Content-Type: application/json
 | `summary_system_prompt` | 字符串,最大16384,或 `null` | 不需要 | 行动管理 | 特定主题的 LLM 系统提示符; `null` 选择应用程序默认. |
 | `summary_reasoning_effort` | `off`, `minimal`, `low`, `medium`, `high`没有`null` | 不需要 | 行动管理 | 每个总结推理选择; `off` 显式禁用推理,而 `null` 省略提供者选项.仅在选择的终点声明推理支持时使用. |
 | `source_name` | `native`, `zulip` | 不需要 | 不需要 | 主题源名;如果省略,默认为`native`. |
-| `source` | 目标 | 不需要 | 不需要 | 目标来源有效载荷. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | 对于一个物体或 `null` | 不需要 | 是的 | 提供者支持的主题提供商章;原生主题 `null`. |
 | `delivery` | 对于一个物体或 `null` | 不需要 | 是的 | 现在的提供者命令交付预测. |
 | `created_at` | 时间 | 不需要 | 是的 | 创造时间. |
@@ -1283,7 +1289,9 @@ Authorization: Bearer <access_token>
 
 ### 消息格式 {#message-payloads}
 
-无论频道加密标志如何，均允许全部六种 `kind`，但 Zulip 频道禁止 `e2ee`。示例中的所有 payload 字段都必填，未知字段会被拒绝。`key_uuid` 和 `request_message_uuid` 必须为 UUID。设备标识和名称是不透明字符串，长度最多 255 个字符。
+See [Native Messenger polls](../messenger_polls.md) for the `poll` payload, `poll_state`, voting actions, visibility and pagination.
+
+Polls require a native stream without encryption. The other six `kind` values are independent of the stream encryption flag, except that Zulip streams reject `e2ee`. Unknown payload fields are rejected. `key_uuid` 和 `request_message_uuid` 必须为 UUID。设备标识和名称是不透明字符串，长度最多 255 个字符。
 
 Markdown 的 `content` 为非空字符串，最多 40,000 个字符。`e2ee.content` 最多允许 213,336 个字符，可容纳 40,000 个 UTF-8 字符（每个最多四字节）经过不改变字节长度的加密再转为 Base64 后的内容。`key_grant.content` 非空且最多 40,000 个字符。`key_request.public_key` 是请求设备的公钥，而非频道对称密钥；它非空且最多 2048 个字符。内容和公钥原样传递；后端不裁剪空格、不检查 Base64、不加密或解密，也不保存明文秘密密钥。
 
@@ -1387,7 +1395,8 @@ Workspace 标记内容内的实体引用使用常规标记链接
 | `reactions` | 目标 | 不需要 | 是的 | 总反应数以 `emoji_name` 键. |
 | `reaction_users` | 目标 | 不需要 | 是的 | 对于被 `emoji_name` 键入的边界反应组,完成持久用户 UUID 列表.一个空的对象或缺失的密钥意味着仅计数;列表从来不是部分的. |
 | `source_name` | `native`, `zulip` | 不需要 | 不需要 | 消息源名称;如果省略,公众 API 默认将其设置为 `native`. |
-| `source` | 目标 | 不需要 | 不需要 | 消息源有效载荷;默认为`{"kind": "native"}`. Zulip `message_id`可以是`null`,直到输出同步成功. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | 对于一个物体或 `null` | 不需要 | 是的 | 提供商标志继承从选择的提供商支持流. |
 | `delivery` | 对于一个物体或 `null` | 不需要 | 是的 | 现在创建/update/delete交付投影. |
 | `created_at` | 时间 | 不需要 | 是的 | 创造时间. |
@@ -1420,9 +1429,8 @@ Workspace 标记内容内的实体引用使用常规标记链接
     "content": "Hello, workspace"
   },
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "user_uuid": "11111111-1111-1111-1111-111111111111",
   "read": true,
   "pinned": false,
@@ -1509,7 +1517,7 @@ Authorization: Bearer <access_token>
 | 阅读消息或阅读到消息 | `message.read` | `message` | 完全的用户消息快照由该操作返回. |
 | 阅读未读的消息 | `topic.updated`, `stream.updated`, `folder.updated` | `topic`, `stream`, `folder` | 更新了当前用户未读数的快照. |
 | 星或不星的消息 | `message.updated` | `message` | 当旗更改时,当前用户的全用户消息快照. |
-| 删除消息 | `message.deleted` | `message` | 删除消息 `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`,和 `source`,发送给每个流用户. |
+| 删除消息 | `message.deleted` | `message` | 删除消息 `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`,和 `provider_uuid`, `provider_identity`,发送给每个流用户. |
 | 删除未读的消息 | `topic.updated`, `stream.updated` | `topic`, `stream` | 更新未读数的快照,用于未读删除消息的用户; UI 从流快照中导出文件总和. |
 
 ## 项目 {#drafts}
@@ -1685,12 +1693,21 @@ If-Match: "1"
 它们不能将其与以前的值合并.
 
 反应实时有效载荷包括`uuid`,`project_id`,`message_uuid`,
-`user_uuid`, `emoji_name`, `source_name`, `source`, `provider`没有`delivery`.
+`user_uuid`, `emoji_name`, `source_name`, `provider_uuid`, `provider_identity`, `provider`没有`delivery`.
 他们从来没有暴露原始的`provider_metadata`或`delivery_metadata`.
 `message_reaction.updated`, `old_message_uuid`, `old_emoji_name`,
-`old_source_name`,和 `old_source`描述之前的反应目标.
+`old_source_name`,和 `old_provider_uuid` and `old_provider_identity`描述之前的反应目标.
 
 ## 文件 {#files}
+
+Imported file `provider_identity` values may contain complete provider upload
+paths and can exceed 255 characters, up to 2048 bytes in UTF-8. The byte limit
+also applies to stored file links and keeps the full path below the database index
+entry limit. Oversized paths render a `file path too long` notice without preventing
+message synchronization. File UUIDs remain stable. Other entity identity limits
+are unchanged. Temporary Zulip download links are resolved to authenticated
+upload paths; a currently inaccessible or deleted attachment renders an explicit
+notice without preventing message synchronization.
 
 文件字节和一个独立的 JSON 侧车通过配置的存储
 S3 是部署后端;本地后端
@@ -1742,7 +1759,7 @@ Workspace IAM中间件,以及没有有效的 Workspace 持有人的任何请求
 | `uuid` | UUID | 不需要 | 是的 | 文件标识符 |
 | `project_id` | UUID | 不需要 | 是的 | IAM项目范围;隐藏在 API 响应中. |
 | `user_uuid` | UUID | 不需要 | 是的 | 业主/uploader. |
-| `stream_uuid` | UUID没有`null` | 是的 | 不需要 | 拥有聊天文件的流. 需要创建JSON和 `stream_members`多部分上传; 省略了使用`acl.mode=public`多部分上传. |
+| `stream_uuid` | UUID没有`null` | 是的 | 不需要 | 聊天文件所属 stream。JSON 创建和 `stream_members` multipart 必填；使用 `acl.mode=owner` 或 `acl.mode=public` 时省略。 |
 | `name` | 连接器,最大 255 | 是的 | 不需要 | 文件显示名称. |
 | `description` | 连接器,最大 255 | 不需要 | 不需要 | 文件描述;默认为空字符串. |
 | `content_type` | 字符串 | 是的 | 不需要 | MIME 内容类型 |
@@ -1792,10 +1809,11 @@ name=public-example.txt
 description=Authenticated Workspace-wide file
 ```
 
-对于多部分上传,需要 `file`,并且必须有一个范围
-提供:要么是 `stream_uuid`,要么是 JSON 表格字段
-`acl={"mode":"public"}`.公共上传拒绝`stream_uuid`;流上传
-保留`stream_members` ACL. `name`默认的上传文件名和
+Multipart 上传需要 `file` 和且仅一个 scope：
+`stream_uuid`、`acl={"mode":"owner"}` 或
+`acl={"mode":"public"}`。Owner 和 public 上传拒绝 `stream_uuid`；
+stream 上传保留 `stream_members` ACL。Owner mode 用于私有邮件附件。
+`name` 默认使用上传文件名，
 `description`默认为空字符串.后端存储字节,设置
 `content_type`计算出了下载部分的`size_bytes`写了一个
 SHA-256 `hash`. 两种模式保持相同的二进制加 JSON 侧车布局和
@@ -1881,7 +1899,8 @@ REST `/events/` 和websocket交付使用相同的平面模式,并且两者都读
     "author_uuid": "author-user-uuid",
     "payload": {"kind": "markdown", "content": "Hello"},
     "source_name": "native",
-    "source": {"kind": "native"},
+    "provider_uuid": null,
+    "provider_identity": null,
     "read": true,
     "pinned": false,
     "starred": false,
@@ -1914,7 +1933,7 @@ Messenger 实体删除事件最小:
 - `stream.deleted`, `folder.deleted`, `folder_item.deleted`: `kind`, `uuid`
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name`, `source`
+  `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`
 
 `stream_bindings.created`是一个批次操作有效载荷:
 
@@ -2157,11 +2176,17 @@ IAM-认证的HTTP表面,没有提供商,邮件或日历
 单独在
 `workspace_provider_api_v1.yaml`.
 
-The Workspace backend element installs `workspace-api`,
-`workspace-messenger-events`, `workspace-messenger-worker`, and
-`workspace-history-import`. The history importer is a scaffold with an empty
-`step()` method, called every three seconds by default; configure its minimum
-period with `[history_import] step_interval`. The REST API
+The Workspace backend installs `workspace-api`, `workspace-messenger-events`,
+`workspace-messenger-worker`, `workspace-zulip-incoming` and
+`workspace-zulip-outgoing` and `workspace-zulip-history`. The incoming service receives live events using
+long polling and publishes object changes through Workspace client events.
+History import and queue-reset recovery run in a separate bounded process.
+History writes and deferred counter projections do not publish WebSocket events;
+clients fetch imported data through the unchanged REST API. Realtime events continue
+to publish normally.
+It compares pages before recording differences and preserves its progress across
+reconnections. Configure its limits in `[zulip_history]`, and the incoming HTTP
+pool and fallback checks in `[zulip_incoming]`. The REST API
 uses sixteen HTTP workers by default. DBaaS provides PostgreSQL storage, and
 S3aaS stores file bytes and JSON sidecars. The separately versioned
 `workspace_ui` element serves the web UI and proxies API requests to the

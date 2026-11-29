@@ -96,7 +96,7 @@ Socket дополнительно отправляет сообщения о в�
 - `stream.deleted`, `folder.deleted` и `folder_item.deleted`: `kind`, `uuid`;
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`;
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name` и `source`.
+  `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`.
 
 Изменения реакции излучают `message_reaction.created`,
 `message_reaction.updated`, или `message_reaction.deleted` для действующего пользователя.
@@ -218,3 +218,5 @@ GET /api/workspace/v1/events/?epoch_version%3E=<last_epoch_version>&epoch_genera
 Присутствие обновляется через REST
 `users/{uuid}/actions/presence/invoke` действие. Работник отмечает устаревших пользователей
 Онлайн и передает `user.updated` с полным публичным снимком пользователя.
+
+Poll updates carry each reader’s own selections. See [poll revisions and deadline ordering](../messenger_polls.md#realtime-ordering).

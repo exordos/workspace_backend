@@ -12,7 +12,6 @@ import typing
 import urllib.parse
 import uuid as sys_uuid
 
-import webob
 from restalchemy.api import actions as ra_actions
 from restalchemy.api import constants as ra_constants
 from restalchemy.api import controllers as ra_controllers
@@ -24,19 +23,25 @@ from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 from restalchemy.openapi import constants as oa_c
 from restalchemy.openapi import utils as oa_utils
+import webob
 from webob import multidict
 
+from workspace.common import account_capabilities
 from workspace.common import models as common_models
-from workspace.messenger_api import file_storage
 from workspace.messenger_api import application_services
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
+from workspace.messenger_api import file_storage
 from workspace.messenger_api import topic_summarization
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.dm import models
 from workspace.messenger_api.dm import external_models
 from workspace.messenger_api.dm import helpers
+from workspace.messenger_api.dm import message_responses
+from workspace.messenger_api.dm import models
+from workspace.messenger_api.dm import polls
 from workspace.messenger_api.dm import push_devices
+from workspace.messenger_api.dm import v2_models
+from workspace.services import groupware_accounts
 
 
 LOG = logging.getLogger(__name__)
@@ -103,6 +108,35 @@ class ContractJSONPacker(ra_packers.JSONPacker):
         return result
 
 
+class ObjectJSONPacker(ContractJSONPacker):
+    """Require an object without reserved controller argument names."""
+
+    def unpack(self, value: typing.Any) -> typing.Any:
+        body = ra_packers.JSONPacker(None, self._req).unpack(value)
+        if (
+            not isinstance(body, dict)
+            or {"resource", "self", "controller"} & body.keys()
+        ):
+            raise ra_exc.ValidationErrorException()
+        return ra_packers.BaseResourcePacker.unpack(self, body)
+
+
+class WorkspaceStreamJSONPacker(ContractJSONPacker):
+    """Accept the legacy native source object still sent by Workspace clients."""
+
+    def unpack(self, value: typing.Any) -> typing.Any:
+        body = ra_packers.JSONPacker(None, self._req).unpack(value)
+        if not isinstance(body, dict):
+            raise ra_exc.ValidationErrorException()
+        source = body.pop("source", None)
+        if source is not None and (
+            source != {"kind": "native"}
+            or body.get("source_name", "native") != "native"
+        ):
+            raise ra_exc.ValidationErrorException()
+        return ra_packers.BaseResourcePacker.unpack(self, body)
+
+
 class ContractMultipartPacker(ra_packers.MultipartPacker):
     pack_resource = ContractJSONPacker.pack_resource
 
@@ -146,7 +180,7 @@ class StoreResourceController(ra_controllers.BaseResourceControllerPaginated):
         packer = (
             ContractMultipartPacker
             if "multipart/form-data" in content_type
-            else ContractJSONPacker
+            else self.__packer__ or ContractJSONPacker
         )
         return packer(resource_type or self.get_resource(), request=self.request)
 
@@ -156,7 +190,6 @@ class StoreResourceController(ra_controllers.BaseResourceControllerPaginated):
         result["user_uuid"] = self._get_user_uuid()
         result.setdefault("uuid", sys_uuid.uuid4())
         result.setdefault("source_name", "native")
-        result.setdefault("source", {"kind": "native"})
         return result
 
     @classmethod
@@ -372,7 +405,13 @@ class PushDeviceController(ra_controllers.BaseResourceController):
         device = self.model.objects.get_one_or_none(
             filters={"uuid": dm_filters.EQ(uuid)},
             session=session,
+            locked=True,
         )
+        if device is not None and (
+            device.project_id != project_id or device.user_uuid != user_uuid
+        ):
+            raise ra_exc.ResourceNotFoundError(resource="PushDevice", path=str(uuid))
+        candidate.validate_registration()
         if device is None:
             candidate.insert(session=session)
             device = self.model.objects.get_one(
@@ -380,11 +419,6 @@ class PushDeviceController(ra_controllers.BaseResourceController):
                 session=session,
             )
             return self._response(device), 201, {}
-        if device.project_id != project_id or device.user_uuid != user_uuid:
-            raise ra_exc.ResourceNotFoundError(
-                resource="PushDevice",
-                path=str(uuid),
-            )
         device.update_dm(
             values={
                 "transport": candidate.transport,
@@ -393,7 +427,10 @@ class PushDeviceController(ra_controllers.BaseResourceController):
                 "encryption": candidate.encryption,
             },
         )
-        device.update(session=session)
+        # APNs can reissue the same token. Record even an identical registration.
+        device.update(
+            session=session, force=candidate.transport in push_devices.APNS_ENVIRONMENTS
+        )
         return self._response(device), 200, {}
 
     @oa_utils.extend_schema(
@@ -508,9 +545,9 @@ class WorkspaceFileController(StoreResourceController):
             acl = acl_value if isinstance(acl_value, dict) else json.loads(acl_value)
         except (TypeError, ValueError) as exc:
             raise ra_exc.ValidationErrorException() from exc
-        if acl != {"mode": "public"}:
+        if acl not in ({"mode": "owner"}, {"mode": "public"}):
             raise ra_exc.ValidationErrorException()
-        return None, "public"
+        return None, acl["mode"]
 
     def process_result(
         self, result: typing.Any, *args: typing.Any, **kwargs: typing.Any
@@ -562,7 +599,7 @@ class WorkspaceFileController(StoreResourceController):
             {
                 "uuid": file_uuid,
                 "stream_uuid": stream_uuid,
-                "acl_mode": "public" if acl_mode == "public" else "stream",
+                "acl_mode": (acl_mode if acl_mode in {"owner", "public"} else "stream"),
                 "name": name,
                 "description": description,
                 "content_type": file_part.type,
@@ -608,13 +645,23 @@ class WorkspaceFileController(StoreResourceController):
             resource_uuid = typing.cast(sys_uuid.UUID, uuid)
             file = db.get_resource(self.resource_name, resource_uuid)
             result = db.delete_resource(self.resource_name, resource_uuid)
-        references = models.WorkspaceFile.objects.get_all(
-            filters={
-                "storage_type": dm_filters.EQ(file["storage_type"]),
-                "storage_id": dm_filters.EQ(file["storage_id"]),
-                "storage_object_id": dm_filters.EQ(file["storage_object_id"]),
-            },
-            session=contexts.Context().get_session(),
+        references = (
+            contexts.Context()
+            .get_session()
+            .execute(
+                """SELECT 1 FROM m_workspace_files WHERE storage_type=%s AND storage_id=%s AND storage_object_id=%s
+            UNION ALL SELECT 1 FROM zulip_outgoing_intents WHERE entity_type='file' AND operation='insert' AND status<>'done'
+              AND data->>'storage_type'=%s AND data->>'storage_id'=%s AND data->>'storage_object_id'=%s LIMIT 1""",
+                (
+                    file["storage_type"],
+                    file["storage_id"],
+                    file["storage_object_id"],
+                    file["storage_type"],
+                    file["storage_id"],
+                    file["storage_object_id"],
+                ),
+            )
+            .fetchone()
         )
         if not references:
             file_storage.delete_workspace_file(
@@ -693,11 +740,12 @@ setattr(
                             "stream_uuid": {"format": "uuid", "type": "string"},
                             "acl": {
                                 "description": (
-                                    "JSON ACL object. The only public form is "
-                                    '{"mode":"public"}.'
+                                    "JSON ACL object. Use owner for a private "
+                                    "mail attachment or public for a realm-wide file."
                                 ),
                                 "pattern": (
-                                    '^\\s*\\{\\s*"mode"\\s*:\\s*"public"\\s*\\}\\s*$'
+                                    '^\\s*\\{\\s*"mode"\\s*:\\s*'
+                                    '"(?:owner|public)"\\s*\\}\\s*$'
                                 ),
                                 "type": "string",
                             },
@@ -732,6 +780,7 @@ WorkspaceFileController.download.openapi_schema = oa_utils.Schema(
 
 class WorkspaceStreamController(StoreResourceController):
     resource_name = "streams"
+    __packer__ = WorkspaceStreamJSONPacker
     __resource__ = ra_resources.ResourceByRAModel(
         model_class=models.WorkspaceUserStream,
         hidden_fields=["private_index"],
@@ -797,15 +846,102 @@ class WorkspaceStreamBindingController(StoreResourceController):
         return self._action(resource, "add_users", kwargs)
 
 
+class PollVoterController(StoreResourceController):
+    __resource__ = ra_resources.ResourceByRAModel(
+        model_class=polls.PollVoter,
+        convert_underscore=False,
+    )
+
+    def _prepare_pagination_meta(self) -> None:
+        super()._prepare_pagination_meta()
+        if "page_limit" not in self.request.params:
+            self._pagination_limit = 50
+        if not 1 <= self._pagination_limit <= 100:
+            raise ra_exc.ValidationErrorException()
+
+    def _prepare_filters(self, params: multidict.MultiDict) -> dict:
+        if sorted(params.keys()) != ["option_uuid", "question_uuid"]:
+            raise ra_exc.ValidationErrorException()
+        try:
+            return {name: sys_uuid.UUID(value) for name, value in params.items()}
+        except ValueError as exc:
+            raise ra_exc.ValidationErrorException() from exc
+
+    def filter(
+        self,
+        filters: typing.Any,
+        order_by: typing.Any = None,
+        parent_resource: typing.Any = None,
+    ) -> list[dict]:
+        if order_by:
+            raise ra_exc.ValidationErrorException()
+        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
+            rows = db.poll_voters(
+                parent_resource["uuid"],
+                filters["question_uuid"],
+                filters["option_uuid"],
+                self._pagination_marker,
+                self._pagination_limit + 1,
+            )
+        return self._paginate_result(rows)
+
+
 class WorkspaceMessageController(StoreResourceController):
+    __packer__ = ObjectJSONPacker
     resource_name = "messages"
     __default_sort__ = {"created_at": "asc"}
     __sortable_fields__ = ("created_at",)
     __resource__ = ra_resources.ResourceByRAModel(
-        model_class=models.WorkspaceUserMessage,
+        model_class=message_responses.WorkspaceUserMessage,
         convert_underscore=False,
+        fields_permissions=ra_field_permissions.FieldsPermissions(
+            fields={
+                "poll_state": {ra_constants.ALL: ra_field_permissions.Permissions.RO}
+            }
+        ),
         process_filters=True,
     )
+
+    def get_resource_by_uuid(
+        self, uuid: str, parent_resource: typing.Any = None
+    ) -> typing.Any:
+        # Actions and child collections need only the accessible placement ID.
+        # A resource lookup for a relationship still returns the full message.
+        if self.request.path_info_peek() not in {"actions", "poll_voters"}:
+            return super().get_resource_by_uuid(uuid, parent_resource)
+        identifier = self._parse_resource_uuid(
+            "uuid", uuid, self.get_resource().get_id_type()
+        )
+        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
+            return {"uuid": db.resolve_message_uuid(identifier)}
+
+    def _is_queryable_field(self, model_field_name: str) -> bool:
+        # poll_state is personalized after the SQL page has been selected.
+        return model_field_name != "poll_state" and super()._is_queryable_field(
+            model_field_name
+        )
+
+    @ra_actions.post
+    def vote(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        return self._action(resource, "vote", polls.action_body("vote", kwargs))
+
+    @ra_actions.post
+    def close_poll(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        return self._action(
+            resource, "close_poll", polls.action_body("close_poll", kwargs)
+        )
+
+    @ra_actions.post
+    def update_settings(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        return self._action(
+            resource, "update_settings", polls.action_body("update_settings", kwargs)
+        )
+
+    @ra_actions.post
+    def add_poll_option(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        return self._action(
+            resource, "add_poll_option", polls.action_body("add_poll_option", kwargs)
+        )
 
     def filter(self, filters: typing.Any, order_by: typing.Any = None) -> typing.Any:
         order_by = order_by or self.__default_sort__
@@ -1006,6 +1142,23 @@ class WorkspaceDraftController(StoreResourceController):
             )
 
 
+class WorkspaceMutationStatusController(StoreResourceController):
+    __resource__ = ra_resources.ResourceByRAModel(
+        model_class=v2_models.WorkspaceMutationRequest, convert_underscore=False
+    )
+
+    def get(
+        self, uuid: object, **kwargs: typing.Any
+    ) -> v2_models.WorkspaceMutationRequest:
+        return v2_models.WorkspaceMutationRequest.objects.get_one(
+            filters={
+                "uuid": dm_filters.EQ(uuid),
+                "project_id": dm_filters.EQ(self._get_project_id()),
+                "user_uuid": dm_filters.EQ(self._get_user_uuid()),
+            }
+        )
+
+
 class WorkspaceMessageReactionController(StoreResourceController):
     resource_name = "message_reactions"
     __resource__ = ra_resources.ResourceByRAModel(
@@ -1016,9 +1169,6 @@ class WorkspaceMessageReactionController(StoreResourceController):
 
     def create(self, **kwargs: typing.Any) -> typing.Any:
         return super().create(**kwargs)
-
-    def update(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
-        return super().update(uuid, **kwargs)
 
 
 class WorkspaceEventController(StoreResourceController):
@@ -1075,6 +1225,8 @@ class WorkspaceEpochController(StoreResourceController):
 
 class ExternalResourceController(ra_controllers.BaseResourceControllerPaginated):
     __generate_location_for__ = ()
+    _pagination_limit: int = 0
+    _has_more = False
 
     def _get_user_uuid(self) -> typing.Any:
         return self.get_context().user_uuid
@@ -1093,6 +1245,10 @@ class ExternalResourceController(ra_controllers.BaseResourceControllerPaginated)
     def _create_response(
         self, body: typing.Any, status: typing.Any, headers: typing.Any
     ) -> typing.Any:
+        if self._pagination_limit and isinstance(body, list):
+            headers[self._header_page_limit] = str(self._pagination_limit)
+            if self._has_more:
+                headers[self._header_page_marker] = str(body[-1].uuid)
         return ra_controllers.Controller._create_response(self, body, status, headers)
 
     def _owner_filters(self, filters: typing.Any) -> typing.Any:
@@ -1120,13 +1276,37 @@ class ExternalResourceController(ra_controllers.BaseResourceControllerPaginated)
         )
 
     def filter(self, filters: typing.Any, order_by: typing.Any = None) -> typing.Any:
-        return super().filter(self._owner_filters(filters), order_by=order_by)
+        scoped = self._owner_filters(filters)
+        limit = self._pagination_limit
+        if not limit:
+            return super().filter(scoped, order_by=order_by)
+        self._pagination_limit = limit + 1
+        try:
+            results = super().filter(scoped, order_by=order_by)
+        finally:
+            self._pagination_limit = limit
+        self._has_more = len(results) > limit
+        return results[:limit]
 
     def get(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
         del kwargs
         return self.model.objects.get_one(
             filters=self._owner_filters({"uuid": dm_filters.EQ(uuid)}),
         )
+
+
+class ExternalAccountJSONPacker(ObjectJSONPacker):
+    def pack_resource(self, obj: typing.Any) -> typing.Any:
+        result = super().pack_resource(obj)
+        if "settings" in result:
+            provider = result.get("provider")
+            if groupware_accounts.is_groupware(provider):
+                result["settings"] = groupware_accounts.public_settings(provider, result["settings"])
+            else:
+                result["settings"] = external_models.public_settings(result["settings"])
+        if "provider" in result:
+            result["capabilities"] = account_capabilities.for_provider(result["provider"])
+        return result
 
 
 class ExternalAccountController(ExternalResourceController):
@@ -1149,6 +1329,16 @@ class ExternalAccountController(ExternalResourceController):
         result["project_id"] = dm_filters.EQ(self._get_project_id())
         return result
 
+    def _is_queryable_field(self, name: str) -> bool:
+        return name != "settings" and super()._is_queryable_field(name)
+
+    def get_packer(
+        self, content_type: typing.Any, resource_type: typing.Any = None,
+    ) -> typing.Any:
+        return ExternalAccountJSONPacker(
+            resource_type or self.get_resource(), request=self.request,
+        )
+
     def _require_permission(self, action: str) -> None:
         permissions = (
             self.get_context().iam_context.get_introspection_info().permissions
@@ -1166,6 +1356,8 @@ class ExternalAccountController(ExternalResourceController):
 
     def create(self, **kwargs: typing.Any) -> typing.Any:
         self._require_permission("workspace.external_account.create")
+        if "capabilities" in kwargs:
+            raise ra_exc.ValidationErrorException()
         return application_services.ExternalAccountApplicationService.create(
             contexts.Context().get_session(),
             application_services.ExternalAccountActor(
@@ -1177,10 +1369,13 @@ class ExternalAccountController(ExternalResourceController):
 
     def update(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
         self._require_permission("workspace.external_account.update")
+        if "capabilities" in kwargs:
+            raise ra_exc.ValidationErrorException()
         session = contexts.Context().get_session()
         account = self.model.objects.get_one(
             filters=self._owner_filters({"uuid": dm_filters.EQ(uuid)}),
             session=session,
+            locked=True,
         )
         return application_services.ExternalAccountApplicationService.update(
             session,
@@ -1194,9 +1389,25 @@ class ExternalAccountController(ExternalResourceController):
 
     def delete(self, uuid: object) -> None:
         self._require_permission("workspace.external_account.delete")
-        account = super().get(uuid)
+        session = contexts.Context().get_session()
+        account = self.model.objects.get_one(
+            filters=self._owner_filters({"uuid": dm_filters.EQ(uuid)}),
+            session=session,
+            locked=True,
+        )
+        active_intent = session.execute(
+            """
+            SELECT 1 FROM mail_outgoing_intents
+            WHERE project_id = %s AND external_account_uuid = %s
+              AND status IN ('new', 'checking')
+            LIMIT 1
+            """,
+            (account.project_id, account.uuid),
+        ).fetchone()
+        if active_intent is not None:
+            raise ra_exc.ValidationErrorException()
         application_services.ExternalAccountApplicationService.delete(
-            contexts.Context().get_session(),
+            session,
             application_services.ExternalAccountActor(
                 user_uuid=self._get_user_uuid(),
                 project_id=self._get_project_id(),

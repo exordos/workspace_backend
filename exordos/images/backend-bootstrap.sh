@@ -48,10 +48,13 @@ rm -f "$READY_FILE"
 SERVICE_NAMES=(
     workspace-api
     workspace-messenger-api
+    # Retired writers must stop before their tables are removed.
     workspace-history-import-worker
     workspace-history-import
     workspace-zulip-realtime
-    workspace-zulip-task-worker
+    workspace-zulip-incoming
+    workspace-zulip-history
+    workspace-zulip-outgoing
     workspace-external-bridge-control
     workspace-external-bridge-api
     workspace-messenger-worker
@@ -99,12 +102,17 @@ import urllib.parse
 config = configparser.ConfigParser(interpolation=None)
 config.read(sys.argv[1])
 url = urllib.parse.urlsplit(config["db"]["connection_url"])
+# libpq URL query parameters override authority/path values, including
+# Unix-socket hosts and non-default ports used by isolated installations.
+parameters = dict(urllib.parse.parse_qsl(
+    url.query.replace("+", "%2B"), keep_blank_values=True
+))
 values = {
-    "WORKSPACE_PG_ENDPOINT": url.hostname or "localhost",
-    "WORKSPACE_PG_PORT": str(url.port or 5432),
-    "WORKSPACE_PG_USER": urllib.parse.unquote(url.username or "workspace"),
-    "WORKSPACE_PG_PASS": urllib.parse.unquote(url.password or ""),
-    "WORKSPACE_PG_DB": urllib.parse.unquote(url.path.lstrip("/") or "workspace"),
+    "WORKSPACE_PG_ENDPOINT": parameters.get("host", url.hostname or "localhost"),
+    "WORKSPACE_PG_PORT": parameters.get("port", str(url.port or 5432)),
+    "WORKSPACE_PG_USER": parameters.get("user", urllib.parse.unquote(url.username or "workspace")),
+    "WORKSPACE_PG_PASS": parameters.get("password", urllib.parse.unquote(url.password or "")),
+    "WORKSPACE_PG_DB": parameters.get("dbname", urllib.parse.unquote(url.path.lstrip("/") or "workspace")),
 }
 for key, value in values.items():
     print(f"{key}={shlex.quote(value)}")
@@ -112,14 +120,25 @@ PY
 )"
 
 attempt=1
-until PGPASSWORD="$WORKSPACE_PG_PASS" psql \
-    -h "$WORKSPACE_PG_ENDPOINT" \
-    -p "$WORKSPACE_PG_PORT" \
-    -U "$WORKSPACE_PG_USER" \
-    -d "$WORKSPACE_PG_DB" \
-    -c "SELECT 1;" >/dev/null 2>&1; do
-    echo "Projection database attempt $attempt is not ready; waiting 5 seconds"
-    sleep 5
+database_deadline=$((SECONDS + ${WORKSPACE_DB_READY_TIMEOUT:-30}))
+while true; do
+    remaining=$((database_deadline - SECONDS))
+    if [ "$remaining" -le 0 ]; then
+        echo "Projection database is not ready; deferring bootstrap until a later configuration." >&2
+        exit 1
+    fi
+    # The config hook runs synchronously in the agent. It must return so the
+    # agent can apply a later config when the database address changes.
+    if PGPASSWORD="$WORKSPACE_PG_PASS" PGCONNECT_TIMEOUT=5 timeout "$remaining" psql \
+        -h "$WORKSPACE_PG_ENDPOINT" \
+        -p "$WORKSPACE_PG_PORT" \
+        -U "$WORKSPACE_PG_USER" \
+        -d "$WORKSPACE_PG_DB" \
+        -c "SELECT 1;" >/dev/null 2>&1; then
+        break
+    fi
+    echo "Projection database attempt $attempt is not ready; waiting 1 second"
+    sleep 1
     attempt=$((attempt + 1))
 done
 

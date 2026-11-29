@@ -21,16 +21,21 @@ import uuid as sys_uuid
 from restalchemy.api import routes as ra_routes
 import webob
 
-from workspace.workspace_api.api import app
-from workspace.workspace_api.api import routes as workspace_routes
+from workspace.messenger_api import events
 from workspace.messenger_api.api import controllers
 from workspace.messenger_api.api import middlewares
 from workspace.messenger_api.api import routes
 from workspace.messenger_api.dm import models
-from workspace.messenger_api import events
+from workspace.workspace_api.api import app
+from workspace.workspace_api.api import routes as workspace_routes
 
 
 ROUTE_MANIFEST = {
+    "message_mutations": (
+        routes.WorkspaceMutationStatusRoute,
+        controllers.WorkspaceMutationStatusController,
+        {ra_routes.GET},
+    ),
     "folders": (
         routes.FolderRoute,
         controllers.FolderController,
@@ -130,7 +135,6 @@ ROUTE_MANIFEST = {
             ra_routes.CREATE,
             ra_routes.FILTER,
             ra_routes.GET,
-            ra_routes.UPDATE,
             ra_routes.DELETE,
         },
     ),
@@ -279,6 +283,8 @@ def test_server_settings_origin_path_and_fields_are_preserved():
         "msg",
         "authentication_methods",
         "push_notifications_enabled",
+        "apns_push_notifications_enabled",
+        "organization_uuid",
         "email_auth_enabled",
         "require_email_format_usernames",
         "realm_url",
@@ -304,6 +310,23 @@ def test_server_settings_origin_path_and_fields_are_preserved():
         "saml",
         "openid connect",
     }
+
+
+def test_apns_discovery_is_independent_of_firebase(monkeypatch):
+    request = webob.Request.blank(
+        middlewares.SERVER_SETTINGS_PATH, base_url="http://workspace.example"
+    )
+    monkeypatch.setattr(middlewares.mobile_push_opts, "enabled", lambda: True)
+    monkeypatch.setattr(middlewares.mobile_push_opts, "apns_enabled", lambda: False)
+    settings = middlewares.build_server_settings(request)
+    assert settings["push_notifications_enabled"] is True
+    assert settings["apns_push_notifications_enabled"] is False
+
+    monkeypatch.setattr(middlewares.mobile_push_opts, "apns_enabled", lambda: True)
+    assert (
+        middlewares.build_server_settings(request)["apns_push_notifications_enabled"]
+        is True
+    )
 
 
 def test_file_upload_openapi_keeps_required_multipart_contract():
@@ -344,9 +367,10 @@ def test_file_upload_openapi_keeps_required_multipart_contract():
         "stream_uuid": {"format": "uuid", "type": "string"},
         "acl": {
             "description": (
-                'JSON ACL object. The only public form is {"mode":"public"}.'
+                "JSON ACL object. Use owner for a private mail attachment or "
+                "public for a realm-wide file."
             ),
-            "pattern": '^\\s*\\{\\s*"mode"\\s*:\\s*"public"\\s*\\}\\s*$',
+            "pattern": ('^\\s*\\{\\s*"mode"\\s*:\\s*"(?:owner|public)"\\s*\\}\\s*$'),
             "type": "string",
         },
         "name": {"type": "string"},
@@ -369,7 +393,8 @@ def test_messenger_response_model_keeps_original_fields():
             "notification_mode",
             "unread_count",
             "source_name",
-            "source",
+            "provider_uuid",
+            "provider_identity",
             "invite_only",
             "announce",
             "private",
@@ -386,7 +411,8 @@ def test_messenger_response_model_keeps_original_fields():
             "created_at",
             "updated_at",
             "source_name",
-            "source",
+            "provider_uuid",
+            "provider_identity",
             "name",
             "stream_uuid",
             "color",
@@ -408,7 +434,8 @@ def test_messenger_response_model_keeps_original_fields():
             "created_at",
             "updated_at",
             "source_name",
-            "source",
+            "provider_uuid",
+            "provider_identity",
             "stream_uuid",
             "topic_uuid",
             "payload",
@@ -458,7 +485,8 @@ def test_messenger_event_keeps_original_flat_envelope_and_payload():
         "is_own": False,
         "reactions": {},
         "source_name": "native",
-        "source": {"kind": "native"},
+        "provider_uuid": None,
+        "provider_identity": None,
         "created_at": "2026-06-24T10:00:00.000000Z",
         "updated_at": "2026-06-24T10:00:00.000000Z",
     }

@@ -17,25 +17,36 @@
 import datetime
 import contextlib
 import logging
+import os
 import time
 import typing
 import uuid as sys_uuid
 
 from restalchemy.common import contexts
+from oslo_config import cfg
 from gcl_looper.services import basic
 
 from workspace.common import topic_summary_opts
+from workspace.common import mutation_journal_opts
 from workspace.messenger_api.dm import helpers as messenger_dm_helpers
 from workspace.messenger_api.dm import schema
 from workspace.messenger_api.api import sql_canonical_store
 from workspace.messenger_api import topic_summarization
+from workspace.messenger_api import publication
+from workspace.services.messenger_workers import counters
 from workspace.services.messenger_workers import projection_wakeup
 from workspace.services.messenger_workers import v2_projection
+from workspace.services.messenger_workers import retention
+
+if typing.TYPE_CHECKING:
+    from workspace.services.messenger_workers import mutation_runtime
+
 
 LOG = logging.getLogger(__name__)
 EVENT_PRUNE_INTERVAL_SECONDS = 5 * 60
 V2_METRICS_LOG_INTERVAL_SECONDS = 30
 V2_IDLE_SLEEP_SECONDS = 0.5
+SUMMARY_IDLE_POLL_SECONDS = 5
 
 
 @contextlib.contextmanager
@@ -47,12 +58,33 @@ def database_session_context() -> typing.Iterator[typing.Any]:
         yield session
 
 
+class MessengerPublicationAgent(basic.BasicService):
+    """Drain committed snapshots independently of slow projection work."""
+
+    def _iteration(self) -> None:
+        with database_session_context() as session:
+            publication.publish_pending(session)
+
+
+class MessengerCounterAgent(basic.BasicService):
+    """One independent process owns unread counts; delivery never waits on it."""
+
+    def _iteration(self) -> None:
+        with database_session_context() as session:
+            processed = counters.process_pending(session)
+        if not processed:
+            time.sleep(0.1)
+
+
 class MessengerWorkerAgent(basic.BasicService):
     def __init__(
         self,
         event_retention: datetime.timedelta = (sql_canonical_store.EVENT_RETENTION),
         event_prune_interval_seconds: int = EVENT_PRUNE_INTERVAL_SECONDS,
         event_prune_batch_size: int = (sql_canonical_store.EVENT_PRUNE_BATCH_SIZE),
+        history_retention_seconds: int = retention.DEFAULT_RETENTION_SECONDS,
+        history_prune_interval_seconds: int = 60,
+        history_prune_batch_size: int = retention.DEFAULT_BATCH_SIZE,
         v2_projection_enabled: bool = False,
         v2_projection_max_tasks_per_iteration: int = 100,
         v2_fanout_batch_size: int = v2_projection.DEFAULT_FANOUT_BATCH_SIZE,
@@ -79,6 +111,10 @@ class MessengerWorkerAgent(basic.BasicService):
         self._event_retention = event_retention
         self._event_prune_interval_seconds = event_prune_interval_seconds
         self._event_prune_batch_size = event_prune_batch_size
+        self._history_retention_seconds = history_retention_seconds
+        self._history_prune_interval_seconds = history_prune_interval_seconds
+        self._history_prune_batch_size = history_prune_batch_size
+        self._last_history_prune: float | None = None
         self._v2_projection_enabled = v2_projection_enabled
         self._v2_projection_max_tasks_per_iteration = (
             v2_projection_max_tasks_per_iteration
@@ -90,12 +126,15 @@ class MessengerWorkerAgent(basic.BasicService):
         self._v2_metrics_started_at = time.monotonic()
         self._v2_idle_sleep_seconds = v2_idle_sleep_seconds
         self._v2_projection_wakeup = (
-            projection_wakeup.ProjectionQueueWakeup(v2_projection_db_url)
+            projection_wakeup.ProjectionQueueWakeup(
+                v2_projection_db_url, mutations=mutation_journal_opts.enabled()
+            )
             if v2_projection_db_url is not None
             else None
         )
         self._projection_only = projection_only
         self._summary_secret_key = summary_secret_key
+        self._next_summary_poll_at = 0.0
         self._summary_connect_timeout_seconds = summary_connect_timeout_seconds
         self._summary_request_timeout_seconds = summary_request_timeout_seconds
         self._summary_topic_claim_seconds = max(
@@ -109,6 +148,7 @@ class MessengerWorkerAgent(basic.BasicService):
             summary_endpoint_claim_seconds,
             summary_request_timeout_seconds + topic_summary_opts.CLAIM_GRACE_SECONDS,
         )
+        self._mutation_runtime: mutation_runtime.MutationRuntime | None = None
         self._last_event_prune: float | None = None
 
     def _prune_expired_events(
@@ -133,6 +173,35 @@ class MessengerWorkerAgent(basic.BasicService):
             return
         now = datetime.datetime.now(datetime.timezone.utc)
         monotonic_now = time.monotonic()
+        if (
+            self._last_history_prune is None
+            or monotonic_now - self._last_history_prune
+            >= self._history_prune_interval_seconds
+        ):
+            backlog = False
+            for category in retention.QUERIES:
+                try:
+                    with database_session_context() as session:
+                        removed = retention.prune(
+                            session,
+                            category,
+                            now,
+                            retention_seconds=self._history_retention_seconds,
+                            batch_size=self._history_prune_batch_size,
+                        )
+                    backlog |= removed == self._history_prune_batch_size
+                    if removed:
+                        LOG.info(
+                            "Pruned %d expired service history rows (%s)",
+                            removed,
+                            category,
+                        )
+                except Exception:
+                    LOG.exception(
+                        "Failed to prune expired service history (%s)", category
+                    )
+            if not backlog:
+                self._last_history_prune = monotonic_now
         prune_due = (
             self._last_event_prune is None
             or monotonic_now - self._last_event_prune
@@ -167,8 +236,25 @@ class MessengerWorkerAgent(basic.BasicService):
         self._v2_projection_wakeup.wait(self._v2_idle_sleep_seconds)
 
     def _run_v2_projection_tasks(self) -> bool:
+        if mutation_journal_opts.enabled():
+            if self._mutation_runtime is None:
+                from workspace.services.messenger_workers import mutation_runtime
+
+                self._mutation_runtime = mutation_runtime.MutationRuntime(
+                    threads=cfg.CONF[mutation_journal_opts.DOMAIN].threads,
+                    batch_size=cfg.CONF[mutation_journal_opts.DOMAIN].batch_size,
+                    receipt_retention_seconds=(
+                        cfg.CONF[mutation_journal_opts.DOMAIN].receipt_retention_seconds
+                    ),
+                    singleton_directory=os.environ.get(
+                        "WORKSPACE_RUN_DIR", "/run/workspace"
+                    ),
+                )
+            return self._mutation_runtime.tick()
         metrics: dict[str, float] = {}
         processed_any = False
+        with database_session_context() as session:
+            processed_any = bool(publication.publish_pending(session))
         deferred = False
         scan_continued = False
         for task_index in range(self._v2_projection_max_tasks_per_iteration):
@@ -204,6 +290,8 @@ class MessengerWorkerAgent(basic.BasicService):
 
     def stop(self) -> None:
         super().stop()
+        if self._mutation_runtime is not None:
+            self._mutation_runtime.close()
         if self._v2_projection_wakeup is not None:
             self._v2_projection_wakeup.close()
 
@@ -298,6 +386,12 @@ class MessengerWorkerAgent(basic.BasicService):
     def _summarize_one_topic(self) -> bool:
         if self._summary_secret_key is None:
             return False
+        monotonic_now = time.monotonic()
+        if monotonic_now < self._next_summary_poll_at:
+            return False
+        # An empty claim can scan every enabled topic. Keep it off the hot
+        # projection loop while still draining available summary work promptly.
+        self._next_summary_poll_at = monotonic_now + SUMMARY_IDLE_POLL_SECONDS
         now = datetime.datetime.now(datetime.timezone.utc)
         try:
             with database_session_context() as session:
@@ -313,6 +407,7 @@ class MessengerWorkerAgent(basic.BasicService):
             return False
         if work is None:
             return False
+        self._next_summary_poll_at = 0.0
 
         while True:
             try:

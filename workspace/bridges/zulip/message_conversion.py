@@ -7,7 +7,8 @@
 
 Context contains server_url and original_url, plus optional mention_uuids
 (id:<Zulip ID> or name:<name>), stream_uuids (name), topic_uuids (channel>topic),
-message_uuids (Zulip ID), stream_ids (name -> Zulip ID), files (URL -> Workspace
+message_uuids (Zulip ID), stream_ids (name -> Zulip ID), dm_stream_uuids
+(provider identity -> visible Workspace stream UUID), files (URL -> Workspace
 file URN), deleted_files and inaccessible_files (source URLs), linkifier_urls,
 user_group_ids, and custom_emoji_names.
 The optional messages mapping contains
@@ -22,14 +23,15 @@ import re
 import urllib.parse
 import uuid
 
-from workspace.messenger_api.dm import message_payloads
+from workspace.bridges.zulip import poll_conversion
 from workspace.common import emoji
-
+from workspace.messenger_api.dm import message_payloads
 
 _INLINE = (
     r"(?P<escape>\\[^\n])"
     r"|(?P<user>@_?\*\*[^*\n]+\*\*)"
-    r"|(?P<group>@\*[^*\n]+\*)"
+    r"|(?P<group>@_?\*[^*\n]+\*)"
+    r"|(?P<code>`+)"
     r"|(?P<channel>\#\*\*[^*\n]+\*\*)"
     r"|(?P<link>!?\[)"
     r"|(?P<url><?(?:https?://|/user_uploads/)[^\s<>`]+>?)"
@@ -39,7 +41,8 @@ _INLINE = (
 )
 _QUOTE_HEADER = re.compile(
     r"@_?\*\*(?P<name>[^|\n]+)\|\d+\*\* "
-    r"\[[^\]\n]+\]\((?P<url>[^\n]+)\):\r?\n"
+    r"\[[^\]\n]+\]\((?P<url>\S+?)\)"
+    r"(?: to @_?\*\*[^\n]+\*\*| in \[[^\n]+\]\([^\n]+\))?:\r?\n"
 )
 _FENCE = re.compile(r" {0,3}(?P<marker>`{3,}|~{3,})(?P<info>[^\n]*)\n")
 _REFERENCE_URN = re.compile(
@@ -47,10 +50,80 @@ _REFERENCE_URN = re.compile(
     r"([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})(?:\?(.*))?",
     re.IGNORECASE,
 )
+_SILENT_USER_LINK = re.compile(r'\]\(urn:user:[\da-f-]{36} "silent"\)', re.IGNORECASE)
+_MAX_QUOTE_DEPTH = 32
+PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v3"
+
+
+class _ConversionLimitExceeded(Exception):
+    pass
+
+
+class _ConversionParts(list[str]):
+    """Stop accumulating converted text before it exceeds the payload budget."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.length = 0
+
+    def append(self, value: str) -> None:
+        self.length += len(value)
+        if self.length > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+            raise _ConversionLimitExceeded
+        super().append(value)
 
 
 def _escape_label(value: str) -> str:
     return re.sub(r"([\\`*_{()\[\]#+.!|>~-])", r"\\\1", value)
+
+
+def _poll_snapshot(
+    questions: list[tuple[str, list[tuple[str, int | None]]]], *, closed: bool = False
+) -> str:
+    """Keep user text literal: a snapshot must never notify mentioned users."""
+    lines: list[str] = []
+    for question, options in questions:
+        lines.extend((question,))
+        for text, count in options:
+            lines.append(
+                f"- {text}" + (f" — {count} votes" if count is not None else "")
+            )
+        if not options or any(count is None for _, count in options):
+            lines.append("Results unavailable")
+        lines.append("")
+    body = "\n".join(lines).rstrip()
+    fence = "`" * max(
+        3, 1 + max((len(m[0]) for m in re.finditer(r"`+", body)), default=0)
+    )
+    state = "closed; read-only" if closed else "read-only"
+    result = f"Poll snapshot ({state})\n\n{fence}text\n{body}\n{fence}"
+    if len(result) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+        raise ValueError("Poll snapshot exceeds the message limit")
+    return result
+
+
+def _zulip_poll_snapshot(message: dict, file_notices: dict[str, str | None]) -> str:
+    """Export the point-in-time widget totals without voter identities."""
+    observed = poll_conversion.read(message)
+    if observed is None:
+        source = message["content"].removeprefix("/poll").strip().splitlines()
+        question = source[0] if source else "Poll"
+        options: list[tuple[str, int | None]] = [(text, None) for text in source[1:]]
+    else:
+        question = observed.question or "Poll"
+        options = [
+            (text, len(observed.votes[key])) for key, text in observed.options.items()
+        ]
+
+    def literal(text: str) -> str:
+        for url, notice in file_notices.items():
+            if notice is not None:
+                text = text.replace(url, notice)
+        return text
+
+    return _poll_snapshot(
+        [(literal(question), [(literal(text), count) for text, count in options])]
+    )
 
 
 def _unescape(value: str) -> str:
@@ -103,12 +176,48 @@ def _markdown_link(
     return f"{'!' if image else ''}[{label}]({target}{title})"
 
 
+def file_urn(identifier: object, content_type: str) -> str:
+    """Classify provider attachments using their downloaded MIME type."""
+    kind = content_type.lower().split("/", 1)[0]
+    if kind not in ("image", "video"):
+        kind = "file"
+    return f"urn:{kind}:{identifier}"
+
+
 def parse_url(target: str, base_url: str = "") -> urllib.parse.SplitResult | None:
     """Parse a message link, leaving malformed destinations as ordinary text."""
     try:
         return urllib.parse.urlsplit(urllib.parse.urljoin(base_url, target))
     except ValueError:
         return None
+
+
+def zulip_upload_path(path: str) -> str | None:
+    """Recover an upload identity; the authenticated download checks access."""
+    if not path.startswith("/user_uploads/temporary/"):
+        return path
+    try:
+        _, _, _, token, filename = path.split("/", 4)
+        original, timestamp, signature = (
+            base64.b16decode(token, casefold=True).decode().rsplit(":", 2)
+        )
+    except (ValueError, UnicodeError):
+        return None
+    decoded = urllib.parse.unquote(original)
+    parts = decoded.split("/")
+    if (
+        not re.fullmatch(r"[0-9A-Za-z]+", timestamp)
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", signature)
+        or len(parts) < 3
+        or not parts[0].isdigit()
+        or any(part in ("", ".", "..") for part in parts)
+        or re.search(r"[\x00-\x1f\x7f\\]", decoded)
+        or urllib.parse.unquote(filename) != original.rsplit("/", 1)[-1]
+    ):
+        return None
+    # The old signature grants no access here. Use only its path, under the
+    # selected account's current authenticated attachment permissions.
+    return "/user_uploads/" + urllib.parse.quote(original, safe="/")
 
 
 def _workspace_reference(target: str) -> tuple[str, str, str] | None:
@@ -267,6 +376,7 @@ class _ZulipToWorkspace:
         self.message = message
         self.context = context
         self.unsupported = False
+        self.uses_current_message = False
         linkifiers = context.get("linkifier_urls", {})
         pattern = _INLINE
         if linkifiers:
@@ -281,11 +391,22 @@ class _ZulipToWorkspace:
         text = f"Not supported in Workspace: {description}"
         return text if block else f"({text})"
 
+    def original_link(self) -> str:
+        url = self.context["original_url"]
+        if (
+            len(url) + len("[Original message](urn:url:)")
+            > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH
+        ):
+            raise _ConversionLimitExceeded
+        return _markdown_link("Original message", f"urn:url:{url}")
+
     def unavailable_file(self, target: str, label: str | None = None) -> str | None:
         if target in self.context.get("inaccessible_files", ()):
             reason = "access denied"
         elif target in self.context.get("deleted_files", ()):
             reason = "file deleted"
+        elif target in self.context.get("oversized_file_paths", ()):
+            reason = "file path too long"
         else:
             return None
         if not label:
@@ -297,8 +418,15 @@ class _ZulipToWorkspace:
         return f"{label} ({reason})"
 
     def block_notice(self, description: str, source: str) -> str:
-        parts = [self.notice(description, block=True)]
+        parts = _ConversionParts()
+        parts.append(self.notice(description, block=True))
+        parts.append(self.block_files(source))
+        return "".join(parts)
+
+    def block_files(self, source: str) -> str:
+        parts = _ConversionParts()
         for url in get_zulip_files({"content": source}, self.context):
+            parts.append("\n\n")
             unavailable = self.unavailable_file(url)
             if unavailable is not None:
                 parts.append(unavailable)
@@ -315,9 +443,11 @@ class _ZulipToWorkspace:
                     _escape_label(name), target, image=target.startswith("urn:image:")
                 )
             )
-        return "\n\n".join(parts)
+        return "".join(parts)
 
     def message_uuid(self, message_id: str) -> str:
+        if message_id == str(self.message["id"]):
+            self.uses_current_message = True
         mapped = self.context.get("message_uuids", {}).get(message_id)
         if mapped is not None:
             return mapped
@@ -332,15 +462,43 @@ class _ZulipToWorkspace:
     def snapshot(
         self, content: str, author: str = "unknown", message_id: str | None = None
     ) -> str:
-        encoded = base64.urlsafe_b64encode(content.encode()).decode().rstrip("=")
+        if message_id is None:
+            self.uses_current_message = True
         identifier = (
             self.message_uuid(message_id)
             if message_id is not None
             else self.context.get("current_message_uuid")
             or self.message_uuid(str(self.message["id"]))
         )
+        label = _escape_label(author)
+        prefix = _markdown_link(label, f"urn:forward:{identifier}?snapshot=")
+        data = content.encode()
+        encoded_length = (len(data) * 4 + 2) // 3
+        if len(prefix) + encoded_length > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+            raise _ConversionLimitExceeded
+        encoded = base64.urlsafe_b64encode(data).decode().rstrip("=")
         target = f"urn:forward:{identifier}?snapshot={encoded}"
-        return _markdown_link(_escape_label(author), target)
+        return _markdown_link(label, target)
+
+    def oversized_message(self) -> str:
+        notice = self.notice("formatted message is too large", block=True)
+        try:
+            original = self.original_link()
+        except _ConversionLimitExceeded:
+            return notice
+        suffix = f"\n\n{original}"
+        limit = message_payloads.MARKDOWN_CONTENT_MAX_LENGTH
+        if len(notice) + len(suffix) > limit:
+            return notice
+        source = self.message["content"]
+        if len(notice) + len(source) + len(suffix) + 10 > limit:
+            return notice + suffix
+        longest = max((len(run[0]) for run in re.finditer(r"`+", source)), default=2)
+        fence_length = max(3, longest + 1)
+        if len(notice) + len(source) + len(suffix) + 2 * fence_length + 4 > limit:
+            return notice + suffix
+        fence = "`" * fence_length
+        return f"{notice}\n\n{fence}\n{source}\n{fence}{suffix}"
 
     def target(self, target: str) -> str | None:
         files = self.context.get("files", {})
@@ -354,6 +512,8 @@ class _ZulipToWorkspace:
         if (url.scheme, url.netloc) == (server.scheme, server.netloc):
             message_id = _near_id(absolute)
             if message_id is not None:
+                if self.context.get("provider_message_reference_policy"):
+                    return f"urn:url:{absolute}"
                 mapped = self.context.get("message_uuids", {}).get(message_id)
                 if mapped is not None:
                     return f"urn:message:{mapped}"
@@ -372,8 +532,9 @@ class _ZulipToWorkspace:
                         "dm:" + ",".join(map(str, users)),
                     )
                 )
-                if identifier in self.context["dm_stream_uuids"]:
-                    return f"urn:stream:{identifier}"
+                mapped = self.context["dm_stream_uuids"].get(f"dm:{identifier}")
+                if mapped is not None:
+                    return f"urn:stream:{mapped}"
             match = re.search(
                 r"(?:^|/)channel/(\d+)(?:-([^/]+))?(?:/topic/([^/]+))?", url.fragment
             )
@@ -403,15 +564,25 @@ class _ZulipToWorkspace:
                     return f"urn:stream:{self.context['stream_uuids'][channel]}"
         return f"urn:url:{absolute}"
 
-    def inline(self, text: str) -> str:
-        output = []
+    def inline(self, text: str, *, quoted: bool = False, literal: bool = False) -> str:
+        output = _ConversionParts()
         position = 0
         while match := self.tokens.search(text, position):
             output.append(text[position : match.start()])
             position = match.end()
             token = match[0]
             kind = match.lastgroup
-            if kind == "link":
+            if kind == "code" and not literal:
+                closing = re.search(rf"(?<!`){re.escape(token)}(?!`)", text[position:])
+                if closing is None:
+                    output.append(token)
+                else:
+                    end = position + closing.end()
+                    output.append(self.inline(text[match.start() : end], literal=True))
+                    position = end
+            elif kind in ("user", "group") and literal:
+                output.append(token)
+            elif kind == "link":
                 link = _link(text, match.start())
                 if link is None:
                     output.append(token)
@@ -454,12 +625,12 @@ class _ZulipToWorkspace:
                     _markdown_link(label, urn, image=urn.startswith("urn:image:"))
                 )
             elif kind == "user":
-                silent = token.startswith("@_")
-                value = token[4 if silent else 3 : -2]
+                silent = quoted or token.startswith("@_")
+                value = token[4 if token.startswith("@_") else 3 : -2]
                 name, separator, user_id = value.rpartition("|")
                 if not separator:
                     name = value
-                if name in ("all", "everyone", "topic"):
+                if not separator and name in ("all", "everyone", "channel", "topic"):
                     scope = "topic" if name == "topic" else "channel"
                     output.append(self.notice(f"{scope}-wide mention"))
                     continue
@@ -467,14 +638,22 @@ class _ZulipToWorkspace:
                 mapped = self.context.get("mention_uuids", {}).get(key)
                 if mapped is None:
                     output.append(self.notice(f"unresolved user {name}"))
-                elif silent:
-                    output.append(self.notice(f"silent mention of {name}"))
                 else:
+                    if not name:
+                        identity = self.context.get("user_ids", {}).get(mapped)
+                        if identity is None:
+                            output.append(self.notice(f"unresolved user {value}"))
+                            continue
+                        name = identity[1]
                     output.append(
-                        _markdown_link(_escape_label(name), f"urn:user:{mapped}")
+                        _markdown_link(
+                            _escape_label(name),
+                            f"urn:user:{mapped}",
+                            ' "silent"' if silent else "",
+                        )
                     )
             elif kind == "group":
-                name = token[2:-1]
+                name = token[3 if token.startswith("@_") else 2 : -1]
                 description = (
                     "mention of user group"
                     if name in self.context.get("user_group_ids", {})
@@ -488,8 +667,17 @@ class _ZulipToWorkspace:
                     topic = value
                 label = "#" + topic.replace(">", " > ")
                 if separator:
-                    mapped = self.context.get("message_uuids", {}).get(message_id)
-                    target = f"urn:message:{mapped}" if mapped else None
+                    if (
+                        self.context.get("provider_message_reference_policy")
+                        and message_id.isdigit()
+                    ):
+                        target = (
+                            f"urn:url:{self.context['server_url'].rstrip('/')}"
+                            f"/#narrow/near/{message_id}"
+                        )
+                    else:
+                        mapped = self.context.get("message_uuids", {}).get(message_id)
+                        target = f"urn:message:{mapped}" if mapped else None
                 elif ">" in topic:
                     mapped = self.context.get("topic_uuids", {}).get(topic)
                     target = f"urn:topic:{mapped}" if mapped else None
@@ -527,9 +715,24 @@ class _ZulipToWorkspace:
         output.append(text[position:])
         return "".join(output)
 
-    def body(self, text: str) -> str:
+    def body(self, text: str, *, quoted: bool = False, depth: int = 0) -> str:
+        if depth >= _MAX_QUOTE_DEPTH:
+            raise _ConversionLimitExceeded
         command = re.match(r"^/(me|poll|todo)(?:\s|$)", text)
         if command:
+            if command[1] == "poll" and not quoted:
+                self.uses_current_message = True
+                try:
+                    snapshot = _zulip_poll_snapshot(
+                        self.message,
+                        {
+                            url: self.unavailable_file(url)
+                            for url in get_zulip_files(self.message, self.context)
+                        },
+                    )
+                except ValueError:
+                    raise _ConversionLimitExceeded from None
+                return snapshot + self.block_files(text) + "\n\n" + self.original_link()
             return self.block_notice(
                 {
                     "me": "/me action",
@@ -544,7 +747,7 @@ class _ZulipToWorkspace:
             and re.search(r"(?<!\\)\$\$.+?\$\$", text)
         ):
             return self.block_notice("inline LaTeX", text)
-        output: list[str] = []
+        output = _ConversionParts()
         position = 0
         while position < len(text):
             header = _QUOTE_HEADER.match(text, position)
@@ -558,6 +761,7 @@ class _ZulipToWorkspace:
                     message_id = _near_id(header["url"]) if header else None
                     if (
                         header is not None
+                        and not self.context.get("provider_message_reference_policy")
                         and message_id is not None
                         and urllib.parse.urlsplit(header["url"]).netloc
                         == urllib.parse.urlsplit(self.context["server_url"]).netloc
@@ -575,28 +779,63 @@ class _ZulipToWorkspace:
                             # Fragment URNs hold plain text; nested blocks need a snapshot.
                             output.append(
                                 self.snapshot(
-                                    self.body(content), header["name"], message_id
+                                    self.body(content, quoted=True, depth=depth + 1),
+                                    header["name"],
+                                    message_id,
                                 )
                             )
                         else:
+                            selected = content
                             if partial:
-                                selected = (
-                                    self.inline(content)
-                                    if self.context.get("strict_identities")
-                                    else content
+                                selected = self.inline(content, quoted=True)
+                            if partial and _SILENT_USER_LINK.search(selected):
+                                # Text fragments are plain text in clients; a
+                                # snapshot keeps the clickable user reference.
+                                output.append(
+                                    self.snapshot(selected, header["name"], message_id)
                                 )
-                                target += "?text=" + urllib.parse.quote(
-                                    selected, safe=""
+                            else:
+                                if partial:
+                                    target += "?text=" + urllib.parse.quote(
+                                        selected, safe=""
+                                    )
+                                output.append(
+                                    _markdown_link(
+                                        _escape_label(header["name"]), target
+                                    )
                                 )
-                            output.append(
-                                _markdown_link(_escape_label(header["name"]), target)
-                            )
                     else:
-                        output.append(self.snapshot(self.inline(content)))
+                        converted = (
+                            self.body(content, quoted=True, depth=depth + 1)
+                            if self.context.get("provider_message_reference_policy")
+                            and header is not None
+                            and message_id is not None
+                            else self.inline(content, quoted=True)
+                        )
+                        if quoted and self.context.get(
+                            "provider_message_reference_policy"
+                        ):
+                            # Nested snapshots share this message's identity;
+                            # clients treat those references as a quote cycle.
+                            output.append(
+                                "\n".join(
+                                    "> " + line if line else ">"
+                                    for line in converted.split("\n")
+                                )
+                            )
+                        else:
+                            output.append(self.snapshot(converted))
                         if header is not None and self.context.get("strict_identities"):
                             source = self.target(header["url"])
                             output.append(
-                                "\n"
+                                (
+                                    "\n\n"
+                                    if self.context.get(
+                                        "provider_message_reference_policy"
+                                    )
+                                    and message_id is not None
+                                    else "\n"
+                                )
                                 + (
                                     _markdown_link(
                                         _escape_label(header["name"]), source
@@ -608,7 +847,7 @@ class _ZulipToWorkspace:
                 elif info == "math":
                     output.append(self.block_notice("LaTeX block", text[position:end]))
                 else:
-                    output.append(self.inline(text[position:end]))
+                    output.append(self.inline(text[position:end], literal=True))
                     position = end
                     continue
                 if text[end - 1] == "\n":
@@ -625,27 +864,51 @@ class _ZulipToWorkspace:
                     position = line_end
                     line_end = text.find("\n", position) + 1 or len(text)
                 content = "".join(lines)
-                output.append(self.snapshot(self.inline(content.removesuffix("\n"))))
+                converted = self.inline(content.removesuffix("\n"), quoted=True)
+                if quoted and self.context.get("provider_message_reference_policy"):
+                    output.append(
+                        "\n".join(
+                            "> " + line if line else ">"
+                            for line in converted.split("\n")
+                        )
+                    )
+                else:
+                    output.append(self.snapshot(converted))
                 if content.endswith("\n"):
                     output.append("\n")
             else:
-                output.append(self.inline(text[position:line_end]))
+                output.append(self.inline(text[position:line_end], quoted=quoted))
                 position = line_end
         return "".join(output)
 
 
 def zulip_to_workspace(message: dict, context: dict) -> dict[str, str]:
     """Convert a Zulip API Markdown message to a Workspace Markdown payload."""
+    return zulip_to_workspace_cached(message, context)[0]
+
+
+def zulip_to_workspace_cached(
+    message: dict, context: dict
+) -> tuple[dict[str, str], bool]:
+    """Return the payload and whether it is independent of this message's identity."""
     converter = _ZulipToWorkspace(message, context)
-    content = converter.body(message["content"])
-    if converter.unsupported:
-        content = (
-            content.rstrip()
-            + "\n\n"
-            + _markdown_link("Original message", f"urn:url:{context['original_url']}")
-        )
+    try:
+        if len(message["content"]) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+            raise _ConversionLimitExceeded
+        content = converter.body(message["content"])
+        if converter.unsupported:
+            content = content.rstrip() + "\n\n" + converter.original_link()
+        if len(content) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+            raise _ConversionLimitExceeded
+    except _ConversionLimitExceeded:
+        content = converter.oversized_message()
     payload = message_payloads.MarkdownPayload(content=content)
-    return {"kind": payload.kind, "content": payload.content}
+    reusable = not (
+        converter.unsupported
+        or converter.uses_current_message
+        or str(message["id"]) in message["content"]
+    )
+    return {"kind": payload.kind, "content": payload.content}, reusable
 
 
 def _reverse_lookup(context: dict, mapping: str, value: str) -> str:
@@ -677,6 +940,41 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
     require the referenced original messages; notices are not reversible.
     """
     model = message_payloads.WORKSPACE_MESSAGE_PAYLOAD_TYPE.from_simple_type(payload)
+    if model.kind == "poll":
+        canonical = message_payloads.WORKSPACE_MESSAGE_PAYLOAD_TYPE.to_simple_type(
+            model
+        )
+        if poll_conversion.compatible(canonical):
+            return poll_conversion.command(canonical)
+        state = context.get("poll_state")
+        counts = (
+            {q["question_uuid"]: q["option_counts"] for q in state["questions"]}
+            if state
+            else {}
+        )
+        snapshot = _poll_snapshot(
+            [
+                (
+                    q["text"],
+                    [
+                        (
+                            o["text"],
+                            counts[str(q["uuid"])][str(o["uuid"])] if state else None,
+                        )
+                        for o in q["options"]
+                    ],
+                )
+                for q in model.questions
+            ],
+            closed=state["is_closed"] if state else model.closed_at is not None,
+        )
+        return (
+            "This poll is not fully supported in Zulip. "
+            "[View and vote in Workspace]("
+            + context["workspace_message_url"]
+            + ")\n\n"
+            + snapshot
+        )
     if model.kind != "markdown":
         raise ValueError("Only Markdown messages can be converted to Zulip")
 
@@ -693,16 +991,23 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             return None
         kind, identifier, query = reference
         if kind == "user":
+            prefix = (
+                "@_" if title.strip() in ('"silent"', "'silent'", "(silent)") else "@"
+            )
             if context.get("strict_identities"):
                 if identifier not in context["user_ids"]:
                     raise ValueError(
                         f"No unambiguous Zulip user mapping for {identifier}"
                     )
                 user_id, name = context["user_ids"][identifier]
-                return f"@**{name}|{user_id}**"
+                return f"{prefix}**{name}|{user_id}**"
             key = _reverse_lookup(context, "mention_uuids", identifier)
             name = _unescape(label)
-            return f"@**{name}|{key[3:]}**" if key.startswith("id:") else f"@**{name}**"
+            return (
+                f"{prefix}**{name}|{key[3:]}**"
+                if key.startswith("id:")
+                else f"{prefix}**{name}**"
+            )
         if kind in ("stream", "topic"):
             urls = context.get("stream_urls" if kind == "stream" else "topic_urls", {})
             if identifier in urls:
@@ -752,9 +1057,12 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             if (
                 source is not None
                 and label != "unknown"
-                and any(
-                    kind in ("quote", "forward")
-                    for kind, _identifier, _query in workspace_references(snapshot)
+                and (
+                    _SILENT_USER_LINK.search(snapshot)
+                    or any(
+                        kind in ("quote", "forward")
+                        for kind, _identifier, _query in workspace_references(snapshot)
+                    )
                 )
             ):
                 return _message_quote(

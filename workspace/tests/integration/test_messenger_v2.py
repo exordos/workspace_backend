@@ -25,9 +25,9 @@ from workspace.common import database
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
 from workspace.messenger_api.dm import models as messenger_models
-from workspace.services.messenger_workers import v2_projection
+from workspace.messenger_api import publication
+from workspace.services.messenger_workers import counters, v2_projection
 from workspace.tests.integration import conftest
-
 
 V1 = "/v1"
 STREAMS = f"{V1}/messenger/streams/"
@@ -122,7 +122,15 @@ def _drain() -> int:
             (),
         ).fetchall()
         assert failures == []
-        return processed
+    for _ in range(1000):
+        with contexts.Context().session_manager() as session:
+            counted = counters.process_pending(session, limit=100)
+        processed += counted
+        if not counted:
+            with contexts.Context().session_manager() as session:
+                publication.publish_pending(session)
+            return processed
+    raise AssertionError("Counter worker did not converge")
 
 
 def _register_project_user(db, project_uuid, user_uuid):
@@ -144,7 +152,6 @@ def test_first_request_materializes_iam_user_before_native_write(http_server, db
             "name": "First request",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
 
@@ -200,6 +207,46 @@ def test_concurrent_first_requests_share_one_iam_user_import(db, monkeypatch):
             (user_uuid,),
         )
         assert cursor.fetchone()[0] == 1
+
+
+def test_recreated_iam_user_does_not_reuse_stale_username_identity(db):
+    old_uuid = sys_uuid.uuid4()
+    new_uuid = sys_uuid.uuid4()
+    username = f"recreated-{sys_uuid.uuid4()}"
+    email = f"{username}@example.com"
+
+    with contexts.Context().session_manager():
+        old_user = messenger_models.WorkspaceUser.sync_iam_identity(
+            user_uuid=old_uuid,
+            username=username,
+            first_name="Old",
+            last_name=None,
+            email=email,
+        )
+        new_user = messenger_models.WorkspaceUser.sync_iam_identity(
+            user_uuid=new_uuid,
+            username=username,
+            first_name="New",
+            last_name=None,
+            email=email,
+        )
+
+    assert old_user.uuid == old_uuid
+    assert new_user.uuid == new_uuid
+    with db.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT uuid, first_name, email
+            FROM m_workspace_users
+            WHERE username = %s OR username = %s
+            ORDER BY uuid
+            """,
+            (username, f"{username[:91]}~{old_uuid}"),
+        )
+        assert set(cursor.fetchall()) == {
+            (old_uuid, "Old", None),
+            (new_uuid, "New", email),
+        }
 
 
 @pytest.mark.parametrize("timezone", ("UTC", "Europe/Moscow", "America/New_York"))
@@ -278,12 +325,11 @@ def test_native_v2_cutover_preserves_v1_http_and_event_contract(api, workspace_a
             "name": "Native v2",
             "description": "Canonical native Messenger",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert response.status_code == 201, response.text
     stream = response.json()
-    assert stream["source"] == {"kind": "native"}
+    assert stream.get("provider_uuid") is None
     assert _drain() >= 3
 
     response = api.post(
@@ -299,7 +345,6 @@ def test_native_v2_cutover_preserves_v1_http_and_event_contract(api, workspace_a
         json={
             "stream_uuid": stream["uuid"],
             "name": "Architecture",
-            "source": {"kind": "native"},
         },
     )
     assert response.status_code == 201, response.text
@@ -451,9 +496,9 @@ def test_native_v2_deletion_before_stream_purge_drains_snapshots(
     assert _drain() >= 1
     with db.cursor() as cursor:
         cursor.execute(
-            "SELECT last_message_uuid FROM messenger_stream_bindings "
-            "WHERE project_id = %s AND stream_uuid = %s AND user_uuid = %s",
-            (api.project_id, stream["uuid"], api.user_uuid),
+            "SELECT placement_uuid FROM messenger_stream_last_messages "
+            "WHERE project_id = %s AND stream_uuid = %s",
+            (api.project_id, stream["uuid"]),
         )
         assert cursor.fetchone() == (sys_uuid.UUID(message_uuid),)
     if resource == "message":
@@ -514,7 +559,6 @@ def test_native_v2_deleted_message_supersedes_pending_projection_work(api, db):
             "name": "Deleted pending projection",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -526,7 +570,6 @@ def test_native_v2_deleted_message_supersedes_pending_projection_work(api, db):
         json={
             "stream_uuid": stream["uuid"],
             "name": "Delete before fanout",
-            "source": {"kind": "native"},
         },
     )
     assert topic_response.status_code == 201, topic_response.text
@@ -640,7 +683,6 @@ def test_native_v2_private_stream_requires_peer(api, db, peer):
         "description": "",
         "private": True,
         "source_name": "native",
-        "source": {"kind": "native"},
         **peer,
     }
     for _ in range(2):
@@ -737,7 +779,6 @@ def test_native_v2_fanout_is_bounded_and_outbox_is_one_to_one(api, db):
             "name": "Bounded fanout",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -809,7 +850,6 @@ def test_native_v2_membership_generation_fences_fanout_and_rebuilds_history(api,
             "name": "Membership generations",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -943,126 +983,56 @@ def test_native_v2_membership_generation_fences_fanout_and_rebuilds_history(api,
             """
             SELECT count(*)
             FROM messenger_user_message_bindings AS binding
-            JOIN messenger_user_message_states AS state
-              ON state.project_id = binding.project_id
-             AND state.placement_uuid = binding.placement_uuid
-             AND state.user_uuid = binding.user_uuid
+            JOIN messenger_message_placements AS placement
+              ON placement.project_id=binding.project_id AND placement.uuid=binding.placement_uuid
+            JOIN messenger_stream_bindings AS membership
+              ON membership.project_id=binding.project_id AND membership.user_uuid=binding.user_uuid
+             AND membership.stream_uuid=placement.stream_uuid AND membership.active
             WHERE binding.project_id = %s AND binding.user_uuid = %s
-              AND binding.membership_generation = 3
-              AND state.membership_generation = 3
+              AND membership.membership_generation = 3
             """,
             (api.project_id, peer_uuid),
         )
         assert cursor.fetchone()[0] == 3
 
 
-def test_native_v2_canonical_message_supports_multiple_placements(
-    api, workspace_api, db
-):
-    workspace_api.user_uuid = api.user_uuid
-    workspace_api.project_id = api.project_id
-    peer_uuid = sys_uuid.uuid4()
-    conftest.seed_workspace_user(db, peer_uuid, f"user-{peer_uuid}")
-    _register_project_user(db, api.project_id, peer_uuid)
+def test_native_v2_canonical_message_copy_is_independent(api, db):
     stream = api.post(
-        STREAMS,
-        json={
-            "name": "Canonical placements",
-            "description": "",
-            "source_name": "native",
-            "source": {"kind": "native"},
-        },
+        STREAMS, json={"name": "Copies", "description": "", "source_name": "native"}
     ).json()
-    _drain()
-    api.post(
-        f"{STREAMS}{stream['uuid']}/actions/add_users/invoke",
-        json={"member": [str(peer_uuid)]},
-    )
-    first_topic = api.post(
-        STREAM_TOPICS,
-        json={"stream_uuid": stream["uuid"], "name": "First"},
-    ).json()
-    second_topic = api.post(
-        STREAM_TOPICS,
-        json={"stream_uuid": stream["uuid"], "name": "Second"},
-    ).json()
-    _drain()
-
-    canonical_uuid = sys_uuid.uuid4()
-    message_body = {
-        "uuid": str(canonical_uuid),
+    topics = [
+        api.post(
+            STREAM_TOPICS, json={"stream_uuid": stream["uuid"], "name": name}
+        ).json()
+        for name in ("First", "Second")
+    ]
+    canonical_uuid = str(sys_uuid.uuid4())
+    body = {
+        "uuid": canonical_uuid,
         "stream_uuid": stream["uuid"],
-        "payload": {"kind": "markdown", "content": "shared content"},
+        "topic_uuid": topics[0]["uuid"],
+        "payload": {"kind": "markdown", "content": "original"},
     }
-    first = api.post(
-        MESSAGES,
-        json={**message_body, "topic_uuid": first_topic["uuid"]},
-    )
-    second = api.post(
-        MESSAGES,
-        json={**message_body, "topic_uuid": second_topic["uuid"]},
-    )
-    assert first.status_code == second.status_code == 201
-    assert first.json()["uuid"] != second.json()["uuid"]
-    assert first.json()["uuid"] == str(
-        sys_uuid.uuid5(sys_uuid.UUID(first_topic["uuid"]), str(canonical_uuid))
-    )
-    assert second.json()["uuid"] == str(
-        sys_uuid.uuid5(sys_uuid.UUID(second_topic["uuid"]), str(canonical_uuid))
-    )
-    _drain()
-
-    reaction = api.post(
-        MESSAGE_REACTIONS,
-        json={
-            "message_uuid": first.json()["uuid"],
-            "emoji_name": "rocket",
-        },
-    )
-    assert reaction.status_code == 201, reaction.text
-    _drain()
-    for placement_uuid in (first.json()["uuid"], second.json()["uuid"]):
-        visible = api.get(f"{MESSAGES}{placement_uuid}", user=peer_uuid)
-        assert visible.status_code == 200, visible.text
-        assert visible.json()["reactions"] == {"rocket": 1}
-
-    updated = api.put(
-        f"{MESSAGES}{first.json()['uuid']}",
-        json={"payload": {"kind": "markdown", "content": "updated once"}},
-    )
-    assert updated.status_code == 200, updated.text
-    _drain()
+    first = api.post(MESSAGES, json=body)
+    assert first.status_code == 201, first.text
+    assert api.post(MESSAGES, json=body).json()["uuid"] == first.json()["uuid"]
+    copy_body = {**body, "topic_uuid": topics[1]["uuid"]}
+    assert api.post(MESSAGES, json=copy_body).status_code == 400
+    second = api.post(MESSAGES, json={**copy_body, "uuid": str(sys_uuid.uuid4())})
+    assert second.status_code == 201, second.text
     assert (
-        api.get(f"{MESSAGES}{second.json()['uuid']}", user=peer_uuid).json()["payload"][
-            "content"
-        ]
-        == "updated once"
+        api.put(
+            f"{MESSAGES}{first.json()['uuid']}",
+            json={"payload": {"kind": "markdown", "content": "edited"}},
+        ).status_code
+        == 200
     )
-    events = workspace_api.get(EVENTS, params={"page_limit": 500}, user=peer_uuid)
-    updated_message_uuids = {
-        event["payload"]["uuid"]
-        for event in events.json()
-        if event["payload"]["kind"] == "message.updated"
-    }
-    assert {first.json()["uuid"], second.json()["uuid"]} <= updated_message_uuids
-
-    deleted = api.delete(f"{MESSAGES}{first.json()['uuid']}")
-    assert deleted.status_code == 204, deleted.text
-    _drain()
-    assert api.get(f"{MESSAGES}{first.json()['uuid']}").status_code == 404
-    assert api.get(f"{MESSAGES}{second.json()['uuid']}").status_code == 404
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT
-                (SELECT count(*) FROM messenger_messages
-                 WHERE project_id = %s AND uuid = %s),
-                (SELECT count(*) FROM messenger_message_reaction_facts
-                 WHERE project_id = %s AND canonical_message_uuid = %s)
-            """,
-            (api.project_id, canonical_uuid, api.project_id, canonical_uuid),
-        )
-        assert cursor.fetchone() == (0, 0)
+    assert (
+        api.get(f"{MESSAGES}{second.json()['uuid']}").json()["payload"]["content"]
+        == "original"
+    )
+    assert api.delete(f"{MESSAGES}{first.json()['uuid']}").status_code == 204
+    assert api.get(f"{MESSAGES}{second.json()['uuid']}").status_code == 200
 
 
 def test_native_v2_actions_converge_counters_notifications_and_events(
@@ -1079,7 +1049,6 @@ def test_native_v2_actions_converge_counters_notifications_and_events(
             "name": "Actions and counters",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -1207,7 +1176,6 @@ def test_native_v2_idempotent_reads_repair_stale_counters(api, db):
             "name": "Idempotent read repair",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -1265,13 +1233,7 @@ def test_native_v2_idempotent_reads_repair_stale_counters(api, db):
         f"{STREAM_TOPICS}{topic_uuid}/actions/read/invoke",
         f"{STREAMS}{stream['uuid']}/actions/read/invoke",
     )
-    expected_source_kinds = (
-        "message.read",
-        "messages.read",
-        "topic.read",
-        "stream.read",
-    )
-    for path, source_kind in zip(actions, expected_source_kinds, strict=True):
+    for path in actions:
         corrupt_ready_counters()
         repaired = api.post(path, user=peer_uuid)
         assert repaired.status_code == 200, repaired.text
@@ -1279,15 +1241,12 @@ def test_native_v2_idempotent_reads_repair_stale_counters(api, db):
             cursor.execute(
                 """
                 SELECT count(*)
-                FROM messenger_domain_outbox_events
-                WHERE project_id=%s
-                  AND event_kind='read_counters'
-                  AND payload->>'source_kind'=%s
-                  AND payload->>'user_uuid'=%s
+                FROM messenger_counter_updates
+                WHERE project_id=%s AND user_uuid=%s AND topic_uuid=%s
                 """,
-                (api.project_id, source_kind, str(peer_uuid)),
+                (api.project_id, peer_uuid, topic_uuid),
             )
-            assert cursor.fetchone()[0] >= 2
+            assert cursor.fetchone()[0] == 1
         _drain()
         topic = api.get(f"{STREAM_TOPICS}{topic_uuid}", user=peer_uuid).json()
         current_stream = api.get(f"{STREAMS}{stream['uuid']}", user=peer_uuid).json()
@@ -1311,7 +1270,6 @@ def test_projection_claim_bounds_interactive_read_priority(
             "name": "Interactive read claim priority",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -1414,7 +1372,6 @@ def test_projection_claim_ignores_unclaimable_overdue_tasks(
                     "name": name,
                     "description": "",
                     "source_name": "native",
-                    "source": {"kind": "native"},
                 },
             ).json()
         )
@@ -1575,7 +1532,6 @@ def test_native_v2_keeps_folder_file_and_draft_contracts(api, db):
             "name": "Adjacent contracts",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -1617,7 +1573,21 @@ def test_native_v2_keeps_folder_file_and_draft_contracts(api, db):
         for value in all_chats.json()["folder_items"]
         if value["uuid"] == system_item_uuid
     )
+    assert nested_system_item["folder_uuid"] == all_chats.json()["uuid"]
+    assert "folder" not in nested_system_item
     assert nested_system_item["pinned_at"] is not None
+    with db.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT folder_items_snapshot FROM messenger_user_folder_bindings
+            WHERE project_id = %s AND user_uuid = %s AND folder_uuid = %s
+            """,
+            (api.project_id, api.user_uuid, all_chats.json()["uuid"]),
+        )
+        snapshot = cursor.fetchone()[0]
+    assert next(item for item in snapshot if item["uuid"] == system_item_uuid) == (
+        nested_system_item
+    )
     system_unpinned = api.post(f"{FOLDER_ITEMS}{system_item_uuid}/actions/unpin/invoke")
     assert system_unpinned.status_code == 200, system_unpinned.text
     _drain()
@@ -1660,6 +1630,17 @@ def test_native_v2_keeps_folder_file_and_draft_contracts(api, db):
     assert nested_items[0]["folder_uuid"] == folder.json()["uuid"]
     assert nested_items[0]["stream_uuid"] == stream["uuid"]
     assert nested_items[0]["pinned_at"] is not None
+    collection = api.get(FOLDERS)
+    assert collection.status_code == 200, collection.text
+    folders_by_uuid = {value["uuid"]: value for value in collection.json()}
+    for folder_uuid in (all_chats.json()["uuid"], folder.json()["uuid"]):
+        nested_item = next(
+            item
+            for item in folders_by_uuid[folder_uuid]["folder_items"]
+            if item["stream_uuid"] == stream["uuid"]
+        )
+        assert nested_item["folder_uuid"] == folder_uuid
+        assert "folder" not in nested_item
     with db.cursor() as cursor:
         cursor.execute(
             """
@@ -1730,7 +1711,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
             "name": "Current project",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert current_stream.status_code == 201, current_stream.text
@@ -1745,7 +1725,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
             "name": "Cross-project direct",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
             "direct_user_uuid": str(other_user),
         },
     )
@@ -1757,7 +1736,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
             "name": "Other project",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert other_stream.status_code == 201, other_stream.text
@@ -1799,7 +1777,6 @@ def test_native_v2_scheduler_preserves_fifo_within_fanout_lane(api, monkeypatch)
             "name": "Newest first",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -1870,7 +1847,6 @@ def test_native_v2_scheduler_drains_aged_tasks_before_fresh_fanout(api, monkeypa
             "name": "Aged before fresh",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     ).json()
     _drain()
@@ -2031,7 +2007,6 @@ def test_native_v2_coalesces_legacy_folder_snapshot_bursts(api, db):
             "name": "Legacy folder snapshot burst",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -2144,179 +2119,78 @@ def test_native_v2_coalesces_legacy_folder_snapshot_bursts(api, db):
         assert cursor.fetchone()[0] == snapshot_version + 2
 
 
-def test_native_v2_coalesces_snapshot_only_read_counter_bursts(api, db):
-    stream_response = api.post(
-        STREAMS,
-        json={
-            "name": "Read counter snapshot burst",
-            "description": "",
-            "source_name": "native",
-            "source": {"kind": "native"},
-        },
-    )
-    assert stream_response.status_code == 201, stream_response.text
-    stream = stream_response.json()
+def test_legacy_read_counter_tasks_collapse_into_one_durable_dirty_scope(api, db):
+    stream = api.post(STREAMS, json={"name": "Legacy counter queue"}).json()
     _drain()
-    event_uuids = [sys_uuid.uuid4() for _ in range(4)]
+    event_uuids = sorted(sys_uuid.uuid4() for _ in range(4))
     scope_key = f"{api.project_id}:{api.user_uuid}:{stream['uuid']}"
-    common_payload = {
-        "user_uuid": api.user_uuid,
+    payload = {
+        "user_uuid": str(api.user_uuid),
         "stream_uuid": stream["uuid"],
         "topic_uuid": stream["default_topic_uuid"],
+        "source_kind": "message.updated",
     }
-    payloads = [
-        {**common_payload, "source_kind": "message.created"},
-        {**common_payload, "source_kind": "message.updated"},
-        {**common_payload, "source_kind": "stream_binding.created"},
-        {
-            **common_payload,
-            "source_kind": "message.read",
-            "placement_uuid": str(sys_uuid.uuid4()),
-            "emit_message_read": True,
-        },
-    ]
     with db.cursor() as cursor:
         cursor.executemany(
-            """
-            INSERT INTO messenger_domain_outbox_events (
-                uuid, project_id, event_kind, scope_kind, scope_key,
-                payload, created_at, updated_at
-            ) VALUES (
-                %s, %s, 'read_counters', 'user-stream', %s, %s::jsonb,
-                NOW() + %s * INTERVAL '1 second',
-                NOW() + %s * INTERVAL '1 second'
-            )
-            """,
+            """INSERT INTO messenger_domain_outbox_events (
+                   uuid,project_id,event_kind,scope_kind,scope_key,payload,created_at,updated_at
+               ) VALUES (%s,%s,'read_counters','user-stream',%s,%s::jsonb,NOW(),NOW())""",
             [
-                (
-                    event_uuid,
-                    api.project_id,
-                    scope_key,
-                    json.dumps(payload),
-                    position,
-                    position,
-                )
-                for position, (event_uuid, payload) in enumerate(
-                    zip(event_uuids, payloads, strict=True)
-                )
+                (event, api.project_id, scope_key, json.dumps(payload))
+                for event in event_uuids
             ],
-        )
-    with contexts.Context().session_manager() as session:
-        assert v2_projection.derive_projection_tasks(session) == 0
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE messenger_projection_tasks
-            SET created_at = CASE
-                WHEN (payload->>'emit_message_read')::boolean
-                    THEN NOW()
-                ELSE NOW() - INTERVAL '1 hour'
-            END
-            WHERE project_id = %s AND outbox_event_uuid = ANY(%s)
-            """,
-            (api.project_id, event_uuids),
         )
     competing_claim = psycopg.connect(conftest.TEST_DB_URL)
     try:
-        with competing_claim.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT uuid
-                FROM messenger_projection_tasks
-                WHERE project_id = %s
-                  AND outbox_event_uuid = ANY(%s::uuid[])
-                  AND COALESCE(
-                      (payload->>'emit_message_read')::boolean,
-                      FALSE
-                  ) = FALSE
-                ORDER BY created_at DESC, ordering_created_at DESC,
-                         outbox_event_uuid DESC
-                LIMIT 1
-                FOR UPDATE
-                """,
-                (api.project_id, event_uuids),
-            )
-            assert cursor.fetchone() is not None
+        # Lock a known non-head task. Earlier snapshots must remain claimable;
+        # locking a random FIFO head would correctly fence its successors.
+        competing_claim.execute(
+            """SELECT uuid FROM messenger_projection_tasks
+               WHERE project_id=%s AND outbox_event_uuid=%s FOR UPDATE""",
+            (api.project_id, event_uuids[-1]),
+        )
         with contexts.Context().session_manager() as session:
-            session.execute("SET LOCAL lock_timeout = '100ms'")
+            session.execute("SET LOCAL lock_timeout='100ms'")
             assert v2_projection.process_one_projection_task(
-                session,
-                "integration:read-counter-coalesce",
+                session, "integration:legacy-counter"
             )
+        assert (
+            db.execute(
+                """SELECT count(*) FROM messenger_projection_tasks
+               WHERE project_id=%s AND outbox_event_uuid=ANY(%s) AND status='completed'""",
+                (api.project_id, event_uuids),
+            ).fetchone()[0]
+            == 1
+        )
     finally:
         competing_claim.rollback()
         competing_claim.close()
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT count(*) FILTER (WHERE status = 'completed'),
-                   count(*) FILTER (WHERE status = 'pending'),
-                   count(*) FILTER (WHERE attempts = 1),
-                   count(*) FILTER (WHERE attempts = 0),
-                   count(*) FILTER (
-                       WHERE status = 'pending'
-                         AND (payload->>'emit_message_read')::boolean
-                   )
-            FROM messenger_projection_tasks
-            WHERE project_id = %s AND outbox_event_uuid = ANY(%s)
-            """,
-            (api.project_id, event_uuids),
-        )
-        # The overdue snapshot batch gets one bounded turn before the fresh
-        # interactive read. Its unlocked sibling coalesces while the row held
-        # by a competing claim remains pending without blocking this worker.
-        assert cursor.fetchone() == (2, 2, 1, 3, 1)
     with contexts.Context().session_manager() as session:
-        assert v2_projection.process_one_projection_task(
-            session,
-            "integration:read-counter-coalesce",
-        )
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT count(*) FILTER (WHERE status = 'completed'),
-                   count(*) FILTER (WHERE status = 'pending'),
-                   count(*) FILTER (WHERE attempts = 1),
-                   count(*) FILTER (WHERE attempts = 0)
-            FROM messenger_projection_tasks
-            WHERE project_id = %s AND outbox_event_uuid = ANY(%s)
-            """,
+        v2_projection.drain_projection_queue(session, "integration:legacy-counter")
+    assert (
+        db.execute(
+            """SELECT count(*) FROM messenger_projection_tasks
+           WHERE project_id=%s AND outbox_event_uuid=ANY(%s) AND status='completed'""",
             (api.project_id, event_uuids),
-        )
-        assert cursor.fetchone() == (3, 1, 2, 2)
-    with contexts.Context().session_manager() as session:
-        assert v2_projection.process_one_projection_task(
-            session,
-            "integration:read-counter-coalesce",
-        )
-        # Atomic enqueue also schedules folder snapshots for these reads.
-        v2_projection.drain_projection_queue(
-            session,
-            "integration:read-counter-coalesce",
-        )
-        assert not v2_projection.process_one_projection_task(
-            session,
-            "integration:read-counter-coalesce",
-        )
-    with db.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT count(*) FILTER (WHERE status = 'completed'),
-                   count(*) FILTER (WHERE attempts = 1),
-                   count(*) FILTER (WHERE attempts = 0)
-            FROM messenger_projection_tasks
-            WHERE project_id = %s AND outbox_event_uuid = ANY(%s)
-            """,
-            (api.project_id, event_uuids),
-        )
-        assert cursor.fetchone() == (4, 3, 1)
-    # Current migrations enqueue the resulting folder snapshots atomically.
+        ).fetchone()[0]
+        == 4
+    )
+    assert (
+        db.execute(
+            """SELECT count(*) FROM messenger_counter_updates
+           WHERE project_id=%s AND user_uuid=%s AND topic_uuid=%s""",
+            (api.project_id, api.user_uuid, stream["default_topic_uuid"]),
+        ).fetchone()[0]
+        == 1
+    )
     _drain()
-    with contexts.Context().session_manager() as session:
-        assert not v2_projection.process_one_projection_task(
-            session,
-            "integration:read-counter-coalesce",
-        )
+    assert (
+        db.execute(
+            "SELECT count(*) FROM messenger_counter_updates WHERE project_id=%s",
+            (api.project_id,),
+        ).fetchone()[0]
+        == 0
+    )
 
 
 def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
@@ -2326,7 +2200,6 @@ def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
             "name": "Large native audience",
             "description": "",
             "source_name": "native",
-            "source": {"kind": "native"},
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -2430,7 +2303,10 @@ def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
         # statistics, especially after earlier tests truncated the same tables.
         for table in (
             "messenger_user_message_bindings",
-            "messenger_user_message_states",
+            "messenger_user_message_unreads",
+            "messenger_user_message_stars",
+            "messenger_user_message_pins",
+            "messenger_user_message_mentions",
             "messenger_stream_bindings",
             "messenger_message_placements",
             "messenger_messages",

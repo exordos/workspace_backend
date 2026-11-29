@@ -20,17 +20,21 @@ set -eu
 set -x
 set -o pipefail
 
+install -d -m 0755 /etc/workspace/workspace.conf.d /etc/nginx/workspace.d/locations
+
 GC_PATH="/opt/workspace"
 GC_CFG_DIR=/etc/workspace
 VENV_PATH="$GC_PATH/.venv"
 
 WORKSPACE_BINARIES=(
     workspace-api
-    workspace-history-import
-    workspace-zulip-realtime
-    workspace-zulip-task-worker
+    workspace-zulip-incoming
+    workspace-zulip-history
+    workspace-zulip-outgoing
     workspace-messenger-worker
     workspace-messenger-events
+    workspace-push-handler
+    workspace-push-sender
 )
 WORKSPACE_HELPERS=(
     backend-bootstrap.sh:workspace-bootstrap
@@ -92,6 +96,8 @@ sudo cp "$GC_PATH/etc/workspace/logging.yaml" "$GC_CFG_DIR/"
 
 cd "$GC_PATH"
 uv sync --locked --no-dev
+
+sudo rm -f /usr/bin/workspace-history-import /usr/bin/workspace-zulip-realtime
 
 for binary in "${WORKSPACE_BINARIES[@]}"; do
     sudo ln -sf "$VENV_PATH/bin/$binary" "/usr/bin/$binary"

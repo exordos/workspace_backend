@@ -51,8 +51,10 @@ class WorkspaceOpenApiPaths(openapi_structures.OpenApiPaths):
             for operation in operations.values():
                 if isinstance(operation, dict) and "responses" in operation:
                     operation["security"] = [{"bearerAuth": []}]
-                    if path == "/v1/messenger/me/" or path.startswith(
-                        "/v1/messenger/users/"
+                    if (
+                        path == "/v1/messenger/me/"
+                        or path.startswith("/v1/messenger/users/")
+                        or path.startswith("/v1/messenger/external_accounts/")
                     ):
                         operation["deprecated"] = True
         specification = openapi_contract.add_collection_pagination_contract(
@@ -74,6 +76,15 @@ class WorkspaceOpenApiPaths(openapi_structures.OpenApiPaths):
             "/v1/messenger/drafts/",
             components,
         )
+        specification = openapi_contract.add_mail_contract(
+            specification,
+            components,
+        )
+        specification = openapi_contract.add_calendar_contract(
+            specification,
+            components,
+        )
+        specification = openapi_contract.add_external_account_contract(specification, components)
         specification = openapi_contract.add_topic_summary_contract(
             specification,
             "/v1/messenger/",
@@ -94,6 +105,7 @@ class WorkspaceOpenApiPaths(openapi_structures.OpenApiPaths):
             specification,
             "/v1/me/",
         )
+        specification = openapi_contract.add_poll_contract(specification, "/v1/messenger/")
         return openapi_contract.add_current_user_contract(
             specification,
             "/v1/messenger/me/",
@@ -118,6 +130,14 @@ def get_openapi_engine() -> openapi_engines.OpenApiEngine:
     )
 
 
+class MetadataOnlyLoggingMiddleware(logging_mw.LoggingMiddleware):
+    def _truncate_body(
+        self, body: typing.Any, max_size: int | None = None
+    ) -> str | None:
+        # API payloads can contain registration tokens and private messages.
+        return "[REDACTED]" if body is not None else None
+
+
 def build_wsgi_application(iam_engine_driver: typing.Any) -> typing.Any:
     return middlewares.attach_middlewares(
         applications.OpenApiApplication(
@@ -131,8 +151,9 @@ def build_wsgi_application(iam_engine_driver: typing.Any) -> typing.Any:
                 context_class=auth_context.WorkspaceMessengerAuthContext,
             ),
             app_middlewares.ServerSettingsMiddleware,
+            app_middlewares.MutationResponseMiddleware,
             app_middlewares.DatabaseDeadlockRetryMiddleware,
             app_middlewares.ErrorsHandlerMiddleware,
-            logging_mw.LoggingMiddleware,
+            MetadataOnlyLoggingMiddleware,
         ],
     )

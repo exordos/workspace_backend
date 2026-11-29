@@ -3,10 +3,9 @@
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
-push-device registrations, and REST events all use `workspace-api`.
-Самостоятельные почтовые, календарные и внешние пользователи конечные точки не являются частью этого
-Нейтральный внешний аккаунт, чат, операция, политика, здоровье,
-и ресурсы мостовых экземпляров являются частью Messenger API.
+push-device registrations, Mail, Calendar, and REST events all use
+`workspace-api`. Mail and Calendar share Workspace external accounts and
+the existing realtime cursor.
 
 Нативные Messenger ресурсы, членство, состояние пользователя, события, отображение поставщиков,
 и настройки клиента являются каноническими в PostgreSQL.
@@ -18,10 +17,12 @@ push-device registrations, and REST events all use `workspace-api`.
 
 ```text
 Messenger REST API:  http://127.0.0.1:21084/v1/messenger
+Mail REST API:       http://127.0.0.1:21084/v1/mail
 Events WebSocket:    ws://127.0.0.1:21082/v1/events/ws
 Workspace REST API:  http://127.0.0.1:21084/v1
 Worker:              workspace-messenger-worker
-History importer:    workspace-history-import
+Zulip incoming:      workspace-zulip-incoming
+Zulip history:       workspace-zulip-history
 Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```
 
@@ -32,13 +33,14 @@ Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```text
 Workspace REST root: /api/workspace/v1/...
 Messenger REST:      /api/workspace/v1/messenger/...
+Mail REST:           /api/workspace/v1/mail/...
 Events REST:         /api/workspace/v1/events/...
 Events WebSocket:    /api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>
 OpenAPI spec:        /api/workspace/specifications/3.0.3
 ```
 
 All REST requests under `/api/workspace/`, including
-`/api/workspace/v1/messenger/`, are proxied to `workspace-api` on
+`/api/workspace/v1/messenger/` and `/api/workspace/v1/mail/`, are proxied to `workspace-api` on
 `127.0.0.1:21084` without changing the public URL structure. The exact nginx
 location `/api/workspace/v1/events/ws` is proxied to the websocket service
 endpoint `/v1/events/ws` on `127.0.0.1:21082`.
@@ -265,6 +267,10 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | Метод | Путь | Описание |
 | --- | --- | --- |
 | `GET` | `/api/workspace/v1/` | Перечислите маршруты ниже `/api/workspace/v1/`. |
+| `GET` | `/api/workspace/v1/mail/` | See [Mail resources and actions](mail_api.md). |
+| `GET` | `/api/workspace/v1/calendar/` | See [Calendar resources and actions](calendar_api.md). |
+| `GET`, `POST` | `/api/workspace/v1/external_accounts/` | List or create external accounts. |
+| `GET`, `PUT`, `DELETE` | `/api/workspace/v1/external_accounts/{account_uuid}` | Read, update or delete an account. |
 | `GET` | `/api/workspace/v1/messenger/` | Перечислить маршруты Messenger ниже `/api/workspace/v1/messenger/`. |
 | `GET` | `/api/workspace/v1/messenger/server_settings` | Верните настройки сервера типа Zulip. |
 | `GET` | `/api/workspace/v1/messenger/server_settings/` | То же самое, что и выше; поддерживается запятая. |
@@ -746,33 +752,25 @@ UUID в `direct_user_uuid`. Повторяющийся или одновреме
 ```json
 {
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  }
+  "provider_uuid": null,
+  "provider_identity": null
 }
 ```
 
 ```json
 {
   "source_name": "zulip",
-  "source": {
-    "kind": "zulip",
-    "stream_id": 123,
-    "server_url": "https://zulip.example.com",
-    "topic_name": null,
-    "message_id": null
-  }
+  "provider_uuid": "11111111-1111-5111-8111-111111111111",
+  "provider_identity": "123"
 }
 ```
 
-- Это ...`zulip`Форма полезной нагрузки - это место происхождения поставщика.Zulipвремя выполнения
-заполняет его через частного Провайдера HTTP API; браузер контракт скрывает
-Идентификаторы протокола поставщика, учетные данные и состояние синхронизации.
+Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
 
 | Поле | Тип | Требуется при создании | Только для чтения | Описание |
 | --- | --- | --- | --- | --- |
 | `uuid` | UUID | Нет | Да, я знаю. | Идентификатор потока. |
-| `name` | Строка, максимум 255 | Да, я знаю. | Нет | Имя потока. |
+| `name` | Строка, максимум 2048 | Да, я знаю. | Нет | Имя потока. |
 | `description` | Строка, максимум 255 | Нет | Нет | Описание потока; по умолчанию пустая строка. |
 | `project_id` | UUID | Нет | Да, я знаю. | IAM объем проекта. |
 | `owner` | UUID | Нет | Да, я знаю. | Владелец из вида потока пользователя. |
@@ -780,12 +778,14 @@ UUID в `direct_user_uuid`. Повторяющийся или одновреме
 | `role` | `guest`, `member`, `moderator`, `administrator`, `owner` | Нет | Да, я знаю. | Роль текущего пользователя. |
 | `encryption` | булево | нет | только при создании | Общий флаг; по умолчанию `false`, задаётся только при создании и затем неизменен. |
 | `current_encryption_key_uuid` | UUID или `null` | условно | через объявление | Обязателен при создании с `encryption: true`; иначе отсутствует или равен `null`. Затем меняется только через `key_announced`. |
+| `allow_key_sharing_by_holders` | boolean | нет | изменение только владельцем | Общая клиентская политика передачи ключей; по умолчанию `false`. Задаётся через `PUT` стрима после создания. |
 | `notification_mode` | `mentions_only`, `muted`, `all_messages` | Нет | управляемые действиями пользователя | Режим уведомления потока текущего пользователя; по умолчанию `all_messages`. |
 | `unread_count` | цельное число | Нет | Да, я знаю. | Чистое количество нечитаемых данных текущего пользователя. |
 | `active_unread_count` | цельное число | Нет | Да, я знаю. | Количество нечитаемых сообщений текущего пользователя, подлежащих уведомлению в режиме эффективного потока/topic. |
 | `passive_unread_count` | цельное число | Нет | Да, я знаю. | Остальное количество нечитаемых сообщений текущего пользователя от подавленного трафика уведомлений. |
 | `source_name` | `native`, `zulip` | Нет | Нет | Имя источника; по умолчанию `native`. |
-| `source` | объект | Нет | Нет | Источник полезной нагрузки; по умолчанию `{"kind": "native"}`. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | булевой | Нет | Нет | Флаг потока только для приглашенных. |
 | `announce` | булевой | Нет | Нет | Объявление флага потока. |
 | `direct_user_uuid` | UUID | Условно | Только при создании | Обязателен для приватного потока. UUID собеседника; совпадает с текущим пользователем только в чате с собой. |
@@ -806,9 +806,8 @@ UUID в `direct_user_uuid`. Повторяющийся или одновреме
   "name": "Engineering",
   "description": "Engineering workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -821,9 +820,8 @@ UUID в `direct_user_uuid`. Повторяющийся или одновреме
   "name": "Direct",
   "description": "Private workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -835,9 +833,8 @@ UUID в `direct_user_uuid`. Повторяющийся или одновреме
   "name": "Personal notes",
   "description": "",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -851,15 +848,7 @@ IAM, включая субъект токена. Такие чаты досту�
 групп: у каждого приватного потока обязателен непустой `direct_user_uuid`.
 Создание потока с `private: true` без собеседника возвращает HTTP `400`.
 
-Прямое членство является неизменным.
-Пары идентификации: один связывающий для саморазговора и два для обычного прямого
-Добавление или удаление участников и обновление обязательных возвратов ролей HTTP
-`400`Удаление потока чат-сообщений также возвращаетсяHTTP `400`Так что история сообщений
-не может быть заменена путем удаления и воссоздания детерминированной идентичности.
-При создании потока `source_name` должен соответствовать `source.kind`.
-Оба поля источника, `direct_user_uuid`, `private` и внутренний `private_index`
-неизменны для любого потока; попытки изменить их возвращают HTTP `400`.
-Превратить обычный поток в приватный через обновление нельзя.
+`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
 
 Запрос на режим уведомления потока:
 
@@ -931,6 +920,21 @@ Content-Type: application/json
 `source_name` — единое значение `native` или `zulip` для всего стрима, одинаковое для всех участников. Для стрима Zulip запрещены `encryption: true` и сообщения `e2ee`. Публичный API создаёт только нативные стримы; стримы Zulip создаёт интеграция, их флаг остаётся `encryption: false`.
 
 После создания `encryption` неизменно. `PUT` отклоняет поля `encryption` и `current_encryption_key_uuid`, даже если переданы прежние значения. Только `owner` может отправить `key_announced`; сообщение и текущий UUID сохраняются атомарно. Объявление разрешено и при `encryption: false`: оно меняет только текущий UUID, но не флаг. Новый незашифрованный стрим возвращает `current_encryption_key_uuid: null`.
+
+`allow_key_sharing_by_holders` — общий для стрима флаг, по умолчанию равный `false`. Клиент использует его, чтобы определить, кто может ответить на запрос ключа. При `false` запрошенный ключ может передать только владелец стрима. При `true` ключ может передать любой участник стрима, у которого он есть.
+
+Менять поле может канонический владелец стрима (UUID в `owner`). Роли `owner` или `administrator` в привязке участника этого права не дают. Передача поля другим участником возвращает `403`, даже если значение не меняется. Допустимы только JSON boolean; `null`, строки и числа возвращают `400`. Если поле отсутствует в `PUT` метаданных, его текущее значение сохраняется: существующим клиентам не нужно его передавать.
+
+Поле присутствует в ответах создания, списка, получения и изменения стрима, а также в новых снимках `stream.created` и `stream.updated` при чтении событий через REST и доставке через WebSocket. Оболочка события, `schema_version: 1`, подпротокол WebSocket и epoch-курсор не меняются. В сохранённых событиях, созданных до появления поля, оно может отсутствовать; клиент должен считать отсутствие равным `false` и игнорировать неизвестные поля. Политику применяет клиент при ответе на запрос ключа; старые клиенты начнут соблюдать её после обновления.
+
+```http
+PUT /api/workspace/v1/messenger/streams/6f4dd690-6b6c-4d32-9abb-3771650b89b7
+Content-Type: application/json
+
+{
+  "allow_key_sharing_by_holders": true
+}
+```
 
 ## Связки потока
 
@@ -1012,7 +1016,8 @@ Content-Type: application/json
 | `summary_system_prompt` | string, max 16384, или `null` | Нет | управляемые действиями | Тематический LLM системный запрос; `null` выбирает приложение по умолчанию. |
 | `summary_reasoning_effort` | `off`, `minimal`, `low`, `medium`, `high` или `null` | Нет | управляемые действиями | Выбор обобщенного рассуждения; `off` явно отключает рассуждение, в то время как `null` исключает опцию провайдера. Используется только тогда, когда выбранная конечная точка заявляет поддержку рассуждения. |
 | `source_name` | `native`, `zulip` | Нет | Нет | Имя источника темы; по умолчанию `native`, если оно пропущено. |
-| `source` | объект | Нет | Нет | Источник цели. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | объект или `null` | Нет | Да, я знаю. | Значок поставщика для тем, поддерживаемых поставщиком; `null` для местных тем. |
 | `delivery` | объект или `null` | Нет | Да, я знаю. | Текущий провайдер команды доставки прогноз. |
 | `created_at` | дата и время | Нет | Да, я знаю. | Время сотворения. |
@@ -1286,7 +1291,9 @@ Authorization: Bearer <access_token>
 
 ### Форматы сообщений {#message-payloads}
 
-Все шесть значений `kind` разрешены независимо от флага шифрования, кроме `e2ee` в стриме Zulip. Все поля в примерах payload обязательны; неизвестные поля отклоняются. `key_uuid` и `request_message_uuid` должны быть UUID. Идентификаторы и названия устройств — непрозрачные строки длиной до 255 символов.
+See [Native Messenger polls](../messenger_polls.md) for the `poll` payload, `poll_state`, voting actions, visibility and pagination.
+
+Polls require a native stream without encryption. The other six `kind` values are independent of the stream encryption flag, except that Zulip streams reject `e2ee`. Unknown payload fields are rejected. `key_uuid` и `request_message_uuid` должны быть UUID. Идентификаторы и названия устройств — непрозрачные строки длиной до 255 символов.
 
 `content` в Markdown — непустая строка до 40 000 символов. `e2ee.content` допускает до 213 336 символов: этого достаточно для Base64 после шифрования без изменения длины байтов для 40 000 символов UTF-8 размером до четырёх байтов каждый. Непустой `key_grant.content` ограничен 40 000 символов. `key_request.public_key` — публичный ключ запрашивающего устройства, а не симметричный ключ стрима; это непустая строка до 2048 символов. Контент и публичные ключи передаются без изменений: backend не удаляет пробелы, не проверяет Base64, не шифрует, не расшифровывает и не хранит секретные ключи в открытом виде.
 
@@ -1390,7 +1397,8 @@ Workspace ссылки на объекты внутри контента с от
 | `reactions` | объект | Нет | Да, я знаю. | Совокупное количество реакций, обозначенное `emoji_name`. |
 | `reaction_users` | объект | Нет | Да, я знаю. | Полный список постоянных пользователей UUID для ограниченных реакционных групп, заданных ключами `emoji_name`. Пустой объект или отсутствующий ключ означает только подсчет; списки никогда не являются частичными. |
 | `source_name` | `native`, `zulip` | Нет | Нет | Имя источника сообщения; общественность API устанавливает его как `native` при пропуске. |
-| `source` | объект | Нет | Нет | По умолчанию `{"kind": "native"}`. Zulip `message_id` может быть `null` до успеха выходящей синхронизации. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | объект или `null` | Нет | Да, я знаю. | Значок поставщика, унаследованный от выбранного потока, поддерживаемого поставщиком. |
 | `delivery` | объект или `null` | Нет | Да, я знаю. | Прогноз доставки текущего создания /update/delete. |
 | `created_at` | дата и время | Нет | Да, я знаю. | Время сотворения. |
@@ -1423,9 +1431,8 @@ Workspace ссылки на объекты внутри контента с от
     "content": "Hello, workspace"
   },
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "user_uuid": "11111111-1111-1111-1111-111111111111",
   "read": true,
   "pinned": false,
@@ -1512,7 +1519,7 @@ Workspace и не синхронизирована с внешним поста�
 | читать сообщение или читать до сообщения | `message.read` | `message` | Полный снимок сообщения пользователя, возвращенный действием. |
 | читать нечитаемое сообщение | `topic.updated`, `stream.updated`, `folder.updated` | `topic`, `stream`, `folder` | Обновлены нечитаемые снимки текущего пользователя. |
 | Звездочка или незвездочка | `message.updated` | `message` | Полный снимок сообщения пользователя для текущего пользователя при изменении флага. |
-| Удалить сообщение | `message.deleted` | `message` | Удалённое сообщение `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name` и `source`, отправленное каждому пользователю потока. |
+| Удалить сообщение | `message.deleted` | `message` | Удалённое сообщение `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`, отправленное каждому пользователю потока. |
 | Удалить нечитаемое сообщение | `topic.updated`, `stream.updated` | `topic`, `stream` | Обновленные нечитаемые снимки для пользователей, где удаленное сообщение не было прочитано; пользовательский интерфейс получает агрегаты папок из потокового снимка. |
 
 ## Проекты {#drafts}
@@ -1688,12 +1695,21 @@ If-Match: "1"
 Снимка; они не должны объединять его с предыдущим значением.
 
 Реакционные полезные нагрузки в реальном времени включают `uuid`, `project_id`, `message_uuid`,
-`user_uuid`, `emoji_name`, `source_name`, `source`, `provider` и `delivery`.
+`user_uuid`, `emoji_name`, `source_name`, `provider_uuid`, `provider_identity`, `provider` и `delivery`.
 Они никогда не показывают сырой `provider_metadata` или `delivery_metadata`.
 `message_reaction.updated`, `old_message_uuid`, `old_emoji_name`,
-`old_source_name` и `old_source` описывают предыдущую цель реакции.
+`old_source_name` и `old_provider_uuid` and `old_provider_identity` описывают предыдущую цель реакции.
 
 ## Файлы {#files}
+
+Imported file `provider_identity` values may contain complete provider upload
+paths and can exceed 255 characters, up to 2048 bytes in UTF-8. The byte limit
+also applies to stored file links and keeps the full path below the database index
+entry limit. Oversized paths render a `file path too long` notice without preventing
+message synchronization. File UUIDs remain stable. Other entity identity limits
+are unchanged. Temporary Zulip download links are resolved to authenticated
+upload paths; a currently inaccessible or deleted attachment renders an explicit
+notice without preventing message synchronization.
 
 Байты файлов и отдельный JSON боковой вагон хранятся через конфигурированный
 S3 - развернутый бэкэнд; локальный бэкэнд
@@ -1745,7 +1761,7 @@ Nginx отклоняет многочастичные запросы больш�
 | `uuid` | UUID | Нет | Да, я знаю. | Идентификатор файла. |
 | `project_id` | UUID | Нет | Да, я знаю. | IAM объем проекта; скрыт в API ответах. |
 | `user_uuid` | UUID | Нет | Да, я знаю. | Владелец/uploader. |
-| `stream_uuid` | UUID или `null` | Да, я знаю. | Нет | Необходимо для создания JSON и многочастичных загрузок `stream_members`; пропущено для многочастичных загрузок с `acl.mode=public`. |
+| `stream_uuid` | UUID или `null` | Да, я знаю. | Нет | Необходимо для создания JSON и multipart-загрузок `stream_members`; не задаётся для multipart-загрузок с `acl.mode=owner` или `acl.mode=public`. |
 | `name` | Строка, максимум 255 | Да, я знаю. | Нет | Имя файла. |
 | `description` | Строка, максимум 255 | Нет | Нет | Описание файла; по умолчанию пустая строка. |
 | `content_type` | строка | Да, я знаю. | Нет | MIME тип контента. |
@@ -1795,10 +1811,11 @@ name=public-example.txt
 description=Authenticated Workspace-wide file
 ```
 
-Для многочастичных загрузок требуется `file` и должен быть определен один объем
-Если: либо `stream_uuid`, либо поле формы JSON
-`acl={"mode":"public"}`. Общественные загрузки отвергают `stream_uuid`; потоковые загрузки
-сохранить `stream_members` ACL. `name` по умолчанию для загруженного имени файла и
+Для multipart-загрузки требуется `file` и ровно один scope:
+`stream_uuid`, `acl={"mode":"owner"}` или
+`acl={"mode":"public"}`. Owner- и public-загрузки отвергают `stream_uuid`;
+stream-загрузки сохраняют `stream_members` ACL. Owner mode предназначен для
+приватных почтовых вложений. `name` по умолчанию равен имени загруженного файла,
 `description` по умолчанию на пустую строку.
 `content_type` из загруженной части, рассчитывает `size_bytes`, и пишет
 SHA-256 `hash`. Оба режима сохраняют то же двоичное плюс JSON лагера боковой и
@@ -1884,7 +1901,8 @@ REST `/events/` и доставка веб-сокета используют о�
     "author_uuid": "author-user-uuid",
     "payload": {"kind": "markdown", "content": "Hello"},
     "source_name": "native",
-    "source": {"kind": "native"},
+    "provider_uuid": null,
+    "provider_identity": null,
     "read": true,
     "pinned": false,
     "starred": false,
@@ -1917,7 +1935,7 @@ Messenger события удаления объектов минимальны:
 - `stream.deleted`, `folder.deleted`, `folder_item.deleted`: `kind`, `uuid`
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name`, `source`
+  `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`
 
 `stream_bindings.created` - это полезная нагрузка для действия в серии:
 
@@ -2160,11 +2178,17 @@ IAM-аутентифицированная HTTP поверхность и не �
 отдельно в
 `workspace_provider_api_v1.yaml`.
 
-The Workspace backend element installs `workspace-api`,
-`workspace-messenger-events`, `workspace-messenger-worker`, and
-`workspace-history-import`. The history importer is a scaffold with an empty
-`step()` method, called every three seconds by default; configure its minimum
-period with `[history_import] step_interval`. The REST API
+The Workspace backend installs `workspace-api`, `workspace-messenger-events`,
+`workspace-messenger-worker`, `workspace-zulip-incoming` and
+`workspace-zulip-outgoing` and `workspace-zulip-history`. The incoming service receives live events using
+long polling and publishes object changes through Workspace client events.
+History import and queue-reset recovery run in a separate bounded process.
+History writes and deferred counter projections do not publish WebSocket events;
+clients fetch imported data through the unchanged REST API. Realtime events continue
+to publish normally.
+It compares pages before recording differences and preserves its progress across
+reconnections. Configure its limits in `[zulip_history]`, and the incoming HTTP
+pool and fallback checks in `[zulip_incoming]`. The REST API
 uses sixteen HTTP workers by default. DBaaS provides PostgreSQL storage, and
 S3aaS stores file bytes and JSON sidecars. The separately versioned
 `workspace_ui` element serves the web UI and proxies API requests to the

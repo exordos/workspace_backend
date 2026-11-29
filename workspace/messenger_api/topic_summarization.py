@@ -655,6 +655,20 @@ def claim_summary_work(
     topic_claim_seconds: int,
     endpoint_claim_seconds: int,
 ) -> SummaryWork | None:
+    enabled = session.execute(
+        """
+        SELECT
+            EXISTS (SELECT 1 FROM m_workspace_topic_summary_global_settings
+                    WHERE singleton = TRUE AND enabled = TRUE)
+            AND EXISTS (SELECT 1 FROM m_workspace_topic_summary_project_settings
+                        WHERE enabled = TRUE)
+            AND EXISTS (SELECT 1 FROM m_workspace_llm_endpoints
+                        WHERE enabled = TRUE) AS enabled
+        """
+    ).fetchone()["enabled"]
+    if not enabled:
+        return None
+
     candidate = session.execute(
         """
         SELECT
@@ -677,7 +691,7 @@ def claim_summary_work(
         FROM messenger_topics AS topic
         JOIN messenger_streams AS stream
           ON stream.project_id=topic.project_id AND stream.uuid=topic.stream_uuid
-         AND stream.deleted_at IS NULL
+
         JOIN m_workspace_topic_summary_project_settings AS project_settings
           ON project_settings.project_id = topic.project_id
          AND project_settings.enabled = TRUE
@@ -685,7 +699,7 @@ def claim_summary_work(
           ON global_settings.singleton = TRUE
          AND global_settings.enabled = TRUE
          AND topic.summary_enabled = TRUE
-         AND topic.deleted_at IS NULL
+
         JOIN LATERAL (
             SELECT bounded.uuid
             FROM (
@@ -693,6 +707,8 @@ def claim_summary_work(
                 FROM messenger_topic_messages_v1 AS message
                 LEFT JOIN messenger_topic_messages_v1 AS previous_boundary
                   ON previous_boundary.uuid = topic.summary_last_message_uuid
+                 AND previous_boundary.project_id = topic.project_id
+                 AND previous_boundary.topic_uuid = topic.uuid
                 WHERE message.project_id = topic.project_id
                   AND message.topic_uuid = topic.uuid
                   AND message.payload->>'kind' = 'markdown'
@@ -1070,7 +1086,7 @@ def complete_summary_work(
     current = session.execute(
         """
         SELECT job.claim_token,
-               topic.summary_enabled AND topic.deleted_at IS NULL AND stream.deleted_at IS NULL AS summary_enabled
+               topic.summary_enabled AS summary_enabled
         FROM m_workspace_topic_summary_jobs AS job
         JOIN messenger_topics AS topic
           ON topic.project_id=job.project_id AND topic.uuid = job.topic_uuid

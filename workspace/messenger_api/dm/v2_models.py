@@ -16,6 +16,7 @@ import typing
 import uuid as sys_uuid
 
 from restalchemy.common import contexts
+from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 from restalchemy.dm import models
 from restalchemy.dm import properties
@@ -27,6 +28,7 @@ from workspace.common import types as common_types
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api.dm import base
 from workspace.messenger_api.dm import message_payloads
+from workspace.messenger_api.dm import polls
 
 
 TASK_KINDS = (
@@ -39,6 +41,35 @@ TASK_KINDS = (
     "topic_state_projection",
     "topic_membership_policy_rebuild",
 )
+
+
+class WorkspaceMutationRequest(
+    models.ModelWithUUID, models.ModelWithProject, orm.SQLStorableMixin
+):
+    """Owner-scoped progress; applied means state and topic counters committed."""
+
+    __tablename__ = "messenger_mutation_requests"
+    user_uuid = properties.property(types.UUID(), required=True, read_only=True)
+    status = properties.property(
+        types.Enum(["pending", "applied", "rejected"]), required=True, read_only=True
+    )
+    command_count = properties.property(
+        types.Integer(min_value=1), required=True, read_only=True
+    )
+    applied_count = properties.property(
+        types.Integer(min_value=0), required=True, read_only=True
+    )
+    rejected_count = properties.property(
+        types.Integer(min_value=0), required=True, read_only=True
+    )
+    created_at = properties.property(
+        common_types.UTCDateTimeWithOffset(), required=True, read_only=True
+    )
+    finished_at = properties.property(
+        types.AllowNone(common_types.UTCDateTimeWithOffset()),
+        default=None,
+        read_only=True,
+    )
 
 
 class WorkspaceFolder(
@@ -132,6 +163,7 @@ class WorkspaceUserFolderItem(
 
 
 class WorkspaceMessage(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -140,17 +172,17 @@ class WorkspaceMessage(
     __tablename__ = "messenger_messages"
 
     author_uuid = properties.property(types.UUID(), required=True, read_only=True)
-    payload = properties.property(
-        message_payloads.WORKSPACE_MESSAGE_PAYLOAD_TYPE,
-        required=True,
+    content_uuid = properties.property(types.UUID(), required=True)
+    content_revision = properties.property(
+        types.Integer(min_value=1), default=1, read_only=True
     )
     source_name = properties.property(
         types.Enum([source.value for source in base.SourceName]),
         default=base.SourceName.NATIVE.value,
     )
-    source = properties.property(types.Dict(), default=base.native_source)
-    content_hash = properties.property(
-        types.AllowNone(types.String(max_length=64)), default=None, read_only=True
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
     content_updated_at = properties.property(
         types.AllowNone(types.UTCDateTimeZ()), default=None, read_only=True
@@ -219,55 +251,6 @@ class WorkspaceMessageChange(
         )
 
 
-class WorkspaceMessageCounterChange(
-    models.ModelWithID,
-    models.ModelWithProject,
-    orm.SQLStorableMixin,
-):
-    __tablename__ = "messenger_message_counter_changes"
-
-    project_id = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    user_uuid = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    placement_uuid = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    stream_uuid = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    topic_uuid = properties.property(types.UUID(), required=True, read_only=True)
-    revision = properties.property(
-        types.Integer(min_value=1), required=True, read_only=True
-    )
-
-    @classmethod
-    def get_id_property(cls) -> dict[str, typing.Any]:
-        return cls.id_properties.copy()
-
-    def get_id(
-        self,
-    ) -> tuple[sys_uuid.UUID, sys_uuid.UUID, sys_uuid.UUID, sys_uuid.UUID]:
-        return self.project_id, self.user_uuid, self.stream_uuid, self.placement_uuid
-
-    @classmethod
-    def reconcile_batch(
-        cls, project_id: object, user_uuid: object, stream_uuid: object, limit: int
-    ) -> bool:
-        result = (
-            contexts.Context()
-            .get_session()
-            .execute(
-                "SELECT * FROM messenger_apply_message_counter_changes(%s, %s, %s, %s)",
-                (project_id, user_uuid, stream_uuid, limit),
-            )
-            .fetchone()
-        )
-        return result["pending"]
-
-
 class WorkspaceMessagePlacement(
     models.ModelWithUUID,
     models.ModelWithProject,
@@ -291,58 +274,6 @@ class WorkspaceUserMessageBinding(
 
     placement_uuid = properties.property(types.UUID(), required=True, read_only=True)
     user_uuid = properties.property(types.UUID(), required=True, read_only=True)
-    membership_generation = properties.property(
-        types.Integer(min_value=1), required=True, read_only=True
-    )
-    relation_role = properties.property(types.String(max_length=64), required=True)
-    visibility = properties.property(types.String(max_length=64), required=True)
-    permissions = properties.property(types.Dict(), required=True)
-
-
-class WorkspaceUserMessageState(
-    models.ModelWithUUID,
-    models.ModelWithProject,
-    models.ModelWithTimestamp,
-    orm.SQLStorableMixin,
-):
-    __tablename__ = "messenger_user_message_states"
-
-    placement_uuid = properties.property(types.UUID(), required=True, read_only=True)
-    user_uuid = properties.property(types.UUID(), required=True, read_only=True)
-    membership_generation = properties.property(
-        types.Integer(min_value=1), required=True, read_only=True
-    )
-    binding_uuid = properties.property(
-        types.AllowNone(types.UUID()), default=None, read_only=True
-    )
-    zulip_source_uuid = properties.property(
-        types.AllowNone(types.UUID()), default=None, read_only=True
-    )
-    zulip_flags_updated_at = properties.property(
-        types.AllowNone(types.UTCDateTimeZ()), default=None, read_only=True
-    )
-    created_at = properties.property(
-        common_types.UTCDateTimeWithOffset(),
-        read_only=True,
-        default=lambda: datetime.datetime.now(datetime.timezone.utc),
-    )
-    updated_at = properties.property(
-        common_types.UTCDateTimeWithOffset(),
-        read_only=True,
-        default=lambda: datetime.datetime.now(datetime.timezone.utc),
-    )
-    read_at = properties.property(
-        types.AllowNone(common_types.UTCDateTimeWithOffset()), default=None
-    )
-    read_updated_at = properties.property(
-        types.AllowNone(types.UTCDateTimeZ()), default=None
-    )
-    starred_updated_at = properties.property(
-        types.AllowNone(types.UTCDateTimeZ()), default=None
-    )
-    mentioned = properties.property(types.Boolean(), default=False)
-    starred = properties.property(types.Boolean(), default=False)
-    pinned = properties.property(types.Boolean(), default=False)
 
 
 class WorkspaceUserMessage(
@@ -351,6 +282,9 @@ class WorkspaceUserMessage(
 ):
     __tablename__ = "messenger_api_user_messages_v1"
 
+    membership_generation = properties.property(
+        types.Integer(min_value=1), read_only=True
+    )
     binding_uuid = properties.property(types.UUID(), required=True, read_only=True)
     canonical_message_uuid = properties.property(
         types.UUID(), required=True, read_only=True
@@ -367,6 +301,10 @@ class WorkspaceUserMessage(
     def validate_payload_update(
         self, payload: typing.Mapping[str, typing.Any], session: typing.Any
     ) -> None:
+        if self.payload.KIND == polls.PollPayload.KIND:
+            raise messenger_exceptions.PollConflictError()
+        if payload["kind"] == polls.PollPayload.KIND:
+            raise ra_exc.ValidationErrorException()
         self.validate_key_announcement_update(payload["kind"])
         if payload["kind"] != message_payloads.E2EEPayload.KIND:
             return
@@ -388,6 +326,7 @@ class WorkspaceUserMessage(
 
 
 class WorkspaceStream(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     common_models.ModelWithRequiredNameDesc,
@@ -396,6 +335,7 @@ class WorkspaceStream(
 ):
     __tablename__ = "messenger_streams"
 
+    name = properties.property(types.String(max_length=2048), required=True)
     owner_uuid = properties.property(types.UUID(), required=True, read_only=True)
     encryption = properties.property(types.Boolean(), default=False)
     current_encryption_key_uuid = properties.property(
@@ -405,7 +345,10 @@ class WorkspaceStream(
         types.Enum([source.value for source in base.StreamSourceName]),
         default=base.SourceName.NATIVE.value,
     )
-    source = properties.property(types.Dict(), default=base.native_source)
+    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
+    provider_identity = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
+    )
     invite_only = properties.property(types.Boolean(), default=False)
     announce = properties.property(types.Boolean(), default=False)
     direct_user_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
@@ -427,6 +370,7 @@ class WorkspaceStream(
 
 
 class WorkspaceStreamBinding(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -453,7 +397,6 @@ class WorkspaceStreamBinding(
     unread_count = properties.property(types.Integer(min_value=0), default=0)
     active_unread_count = properties.property(types.Integer(min_value=0), default=0)
     passive_unread_count = properties.property(types.Integer(min_value=0), default=0)
-    last_message_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
 
 
 class WorkspaceUserStream(
@@ -469,6 +412,7 @@ class WorkspaceUserStream(
 
 
 class WorkspaceStreamBindingView(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -519,6 +463,7 @@ class WorkspaceStreamTopic(
 
 
 class WorkspaceUserTopicBinding(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -535,7 +480,6 @@ class WorkspaceUserTopicBinding(
     unread_count = properties.property(types.Integer(min_value=0), default=0)
     active_unread_count = properties.property(types.Integer(min_value=0), default=0)
     passive_unread_count = properties.property(types.Integer(min_value=0), default=0)
-    last_message_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
     summary_has_new_messages = properties.property(
         types.AllowNone(types.Boolean()), default=None
     )
@@ -606,6 +550,7 @@ class WorkspaceUserTopic(
 
 
 class WorkspaceMessageReactionFact(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -622,6 +567,7 @@ class WorkspaceMessageReactionFact(
 
 
 class WorkspaceMessageReactionView(
+    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,

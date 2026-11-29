@@ -3,10 +3,9 @@
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
-push-device registrations, and REST events all use `workspace-api`.
-Alleine Mail, Kalender und Externe Benutzer Endpunkte sind nicht Teil dieser
-Anbieter-neutrale externe Konten, Chat, Betrieb, Richtlinien, Gesundheit,
-und Brückeninstanzressourcen sind Teil derMessenger API.
+push-device registrations, Mail, Calendar, and REST events all use
+`workspace-api`. Mail and Calendar share Workspace external accounts and
+the existing realtime cursor.
 
 Native Messenger Ressourcen, Mitgliedschaft, Benutzerzustand, Ereignisse, Anbieter-Mapping,
 und die Klienten-Einstellungen sind kanonisch inPostgreSQL. Die vorhandenen Ursprungsfelder
@@ -18,10 +17,12 @@ Direktes örtliches Angebot:
 
 ```text
 Messenger REST API:  http://127.0.0.1:21084/v1/messenger
+Mail REST API:       http://127.0.0.1:21084/v1/mail
 Events WebSocket:    ws://127.0.0.1:21082/v1/events/ws
 Workspace REST API:  http://127.0.0.1:21084/v1
 Worker:              workspace-messenger-worker
-History importer:    workspace-history-import
+Zulip incoming:      workspace-zulip-incoming
+Zulip history:       workspace-zulip-history
 Workspace OpenAPI:   http://127.0.0.1:21084/specifications/3.0.3
 ```
 
@@ -32,13 +33,14 @@ der Weg:
 ```text
 Workspace REST root: /api/workspace/v1/...
 Messenger REST:      /api/workspace/v1/messenger/...
+Mail REST:           /api/workspace/v1/mail/...
 Events REST:         /api/workspace/v1/events/...
 Events WebSocket:    /api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>
 OpenAPI spec:        /api/workspace/specifications/3.0.3
 ```
 
 All REST requests under `/api/workspace/`, including
-`/api/workspace/v1/messenger/`, are proxied to `workspace-api` on
+`/api/workspace/v1/messenger/` and `/api/workspace/v1/mail/`, are proxied to `workspace-api` on
 `127.0.0.1:21084` without changing the public URL structure. The exact nginx
 location `/api/workspace/v1/events/ws` is proxied to the websocket service
 endpoint `/v1/events/ws` on `127.0.0.1:21082`.
@@ -265,6 +267,10 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 | Methode | Weg | Beschreibung |
 | --- | --- | --- |
 | `GET` | `/api/workspace/v1/` | Liste der unter `/api/workspace/v1/` stehenden Strecken. |
+| `GET` | `/api/workspace/v1/mail/` | See [Mail resources and actions](mail_api.md). |
+| `GET` | `/api/workspace/v1/calendar/` | See [Calendar resources and actions](calendar_api.md). |
+| `GET`, `POST` | `/api/workspace/v1/external_accounts/` | List or create external accounts. |
+| `GET`, `PUT`, `DELETE` | `/api/workspace/v1/external_accounts/{account_uuid}` | Read, update or delete an account. |
 | `GET` | `/api/workspace/v1/messenger/` | Liste der Messenger Strecken unter `/api/workspace/v1/messenger/`. |
 | `GET` | `/api/workspace/v1/messenger/server_settings` | Die Server-Einstellungen wie Zulip zurückgeben. |
 | `GET` | `/api/workspace/v1/messenger/server_settings/` | Das gleiche wie oben; Trailing Slash wird unterstützt. |
@@ -746,33 +752,25 @@ Unterstützte Quell-Nutzlasten:
 ```json
 {
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  }
+  "provider_uuid": null,
+  "provider_identity": null
 }
 ```
 
 ```json
 {
   "source_name": "zulip",
-  "source": {
-    "kind": "zulip",
-    "stream_id": 123,
-    "server_url": "https://zulip.example.com",
-    "topic_name": null,
-    "message_id": null
-  }
+  "provider_uuid": "11111111-1111-5111-8111-111111111111",
+  "provider_identity": "123"
 }
 ```
 
-Die `zulip` Nutzlastform ist Provider-Herkunft. Eine eingeschriebene Zulip Laufzeit
-wird durch den privaten Anbieter HTTP API ausgefüllt; der Browservertrag versteckt
-Roh-Providerprotokoll-Identifikatoren, Anmeldeinformationen und Synchronisationszustand.
+Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
 
 | Feld | Typ | Erforderlich bei der Erstellung | Nur für Lesen | Beschreibung |
 | --- | --- | --- | --- | --- |
 | `uuid` | UUID | - Nein. | - Ja, das ist es. | Streaming-Identifikator. |
-| `name` | String, max. 255 | - Ja, das ist es. | - Nein. | - Der Name des Stroms. |
+| `name` | String, max. 2048 | - Ja, das ist es. | - Nein. | - Der Name des Stroms. |
 | `description` | String, max. 255 | - Nein. | - Nein. | Strömungsbeschreibung; Standard für eine leere Zeichenfolge. |
 | `project_id` | UUID | - Nein. | - Ja, das ist es. | IAM Projektumfang. |
 | `owner` | UUID | - Nein. | - Ja, das ist es. | Eigentümer aus der Benutzer-Stream-Ansicht. |
@@ -780,12 +778,14 @@ Roh-Providerprotokoll-Identifikatoren, Anmeldeinformationen und Synchronisations
 | `role` | `guest`, `member`, `moderator`, `administrator`, `owner` | - Nein. | - Ja, das ist es. | Die Rolle des aktuellen Benutzers. |
 | `encryption` | boolean | nein | nur beim Erstellen | Gemeinsames Flag; standardmäßig `false`, nur beim Erstellen festgelegt und danach unveränderlich. |
 | `current_encryption_key_uuid` | UUID oder `null` | bedingt | über Ankündigung | Beim Erstellen mit `encryption: true` erforderlich; sonst fehlend oder `null`. Danach nur durch `key_announced` geändert. |
+| `allow_key_sharing_by_holders` | boolean | nein | nur Eigentümer | Gemeinsame clientseitige Richtlinie zur Schlüsselweitergabe; standardmäßig `false`. Nach dem Erstellen über Stream-`PUT` setzen. |
 | `notification_mode` | `mentions_only`, `muted`, `all_messages` | - Nein. | von Benutzern gesteuerte Aktionen | Der aktuelle Nutzer ist in einem Stream-Benachrichtigungsmodus; Standardwert ist `all_messages`. |
 | `unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die ungelesenen Daten des aktuellen Benutzers. |
 | `active_unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die Anzahl der nicht gelesenen Daten des aktuellen Benutzers, die unter den Notifizierungsmodi effektiver Streams /topic zulässig ist. |
 | `passive_unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die verbleibende nicht gelesenen Daten des aktuellen Benutzers aus dem gedämpften Benachrichtigungsverkehr. |
 | `source_name` | `native`, `zulip` | - Nein. | - Nein. | Quelle-Name; Standard für `native`. |
-| `source` | Gegenstand | - Nein. | - Nein. | Quelle Nutzlast; Standard für `{"kind": "native"}`. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | Boolean | - Nein. | - Nein. | Streaming-Flagge nur auf Einladung. |
 | `announce` | Boolean | - Nein. | - Nein. | Ankündigung der Streaming-Flagge. |
 | `direct_user_uuid` | UUID | Bedingt | Nur bei Erstellung | Für private Streams erforderlich. UUID des Gesprächspartners; entspricht nur im Selbstchat dem aktuellen Benutzer. |
@@ -806,9 +806,8 @@ Erstellen einer Anfrage:
   "name": "Engineering",
   "description": "Engineering workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -821,9 +820,8 @@ Erstellen Sie eine direkte Chat-Anfrage:
   "name": "Direct",
   "description": "Private workspace",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -835,9 +833,8 @@ Selbst-Chat-Erstellungsanfrage:
   "name": "Personal notes",
   "description": "",
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -851,15 +848,7 @@ Selbstchats an `private && direct_user_uuid == current_user_uuid`. Native Worksp
 unterstützt keine privaten Gruppen: Jeder private Stream benötigt eine nicht leere
 `direct_user_uuid`. `private: true` ohne Gesprächspartner ergibt HTTP `400`.
 
-Die direkte Mitgliedschaft ist unveränderlich.
-Das Identitätspaar: eine Bindung für einen Selbstchat und zwei für einen gewöhnlichen direkten
-Chat. Hinzufügen oder Entfernen von Teilnehmern und Aktualisierung einer verbindlichen Rollenrückgabe HTTP
-`400`. Das Löschen eines Selbst-Chat-Streams gibt auch HTTP `400` zurück, also Nachrichtenverlauf
-Die Definition der deterministischen Identität kann nicht durch Löschen und Neugestaltung ersetzt werden.
-Bei der Erstellung muss `source_name` mit `source.kind` übereinstimmen.
-Beide Quellfelder, `direct_user_uuid`, `private` und der interne `private_index`
-sind für jeden Stream unveränderlich; Änderungsversuche ergeben HTTP `400`.
-Ein gewöhnlicher Stream kann nicht in einen privaten Stream umgewandelt werden.
+`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
 
 Stream-Benachrichtigungsmodus-Anfrage:
 
@@ -931,6 +920,21 @@ Content-Type: application/json
 `source_name` hat für den gesamten Stream einen gemeinsamen Wert, `native` oder `zulip`, der für alle Teilnehmer identisch ist. Ein Zulip-Stream erlaubt weder `encryption: true` noch `e2ee`-Nachrichten. Die öffentliche API erstellt nur native Streams; Zulip-Streams werden vom Provider verwaltet und behalten `encryption: false`.
 
 Nach dem Erstellen ist `encryption` unveränderlich. `PUT` lehnt `encryption` und `current_encryption_key_uuid` auch bei unveränderten Werten ab. Nur ein `owner` darf `key_announced` senden; Nachricht und aktuelle UUID werden atomar gespeichert. Die Ankündigung ist auch bei `encryption: false` erlaubt und ändert nur die UUID, nicht das Flag. Ein neuer unverschlüsselter Stream liefert `current_encryption_key_uuid: null`.
+
+`allow_key_sharing_by_holders` ist ein boolesches Flag für den gesamten Stream und standardmäßig `false`. Clients verwenden es, um zu entscheiden, wer auf eine Schlüsselanfrage antworten darf. Bei `false` darf nur der Stream-Eigentümer den angefragten Schlüssel teilen. Bei `true` darf jeder Teilnehmer, der den Schlüssel besitzt, ihn teilen.
+
+Nur der kanonische Stream-Eigentümer (UUID in `owner`) darf das Feld ändern. Die Bindungsrollen `owner` und `administrator` verleihen dieses Recht nicht. Sendet ein anderer Teilnehmer das Feld, folgt `403`, auch bei unverändertem Wert. Nur JSON-Boolesche Werte sind zulässig; `null`, Zeichenketten und Zahlen ergeben `400`. Fehlt das Feld in einem Metadaten-`PUT`, bleibt der aktuelle Wert erhalten. Bestehende Clients müssen es daher nicht mitsenden.
+
+Das Feld erscheint in Antworten auf Stream-Erstellung, Auflistung, Abruf und Änderung sowie in neu erzeugten Snapshots `stream.created` und `stream.updated`, sowohl beim REST-Abruf als auch über WebSocket. Event-Hülle, `schema_version: 1`, WebSocket-Subprotokoll und Epoch-Cursor bleiben unverändert. Gespeicherte ältere Events können das Feld weglassen; Clients müssen einen fehlenden Wert als `false` behandeln und unbekannte Felder ignorieren. Clients wenden die Richtlinie beim Beantworten von Schlüsselanfragen an; ältere Clients setzen sie erst nach einem Update durch.
+
+```http
+PUT /api/workspace/v1/messenger/streams/6f4dd690-6b6c-4d32-9abb-3771650b89b7
+Content-Type: application/json
+
+{
+  "allow_key_sharing_by_holders": true
+}
+```
 
 ## Strömungsbindungen
 
@@ -1012,7 +1016,8 @@ dem aktuellen IAM Benutzer durch die aktuelle Strommitgliedschaft.
 | `summary_system_prompt` | String, max 16384, oder `null` | - Nein. | Aktionsmanagement | LLM Systemaufforderung für Themen; `null` wählt die Anwendungsstandard. |
 | `summary_reasoning_effort` | `off`, `minimal`, `low`, `medium`, `high` oder `null` | - Nein. | Aktionsmanagement | Per-summary-Reasoning-Selektion; `off` deaktiviert ausdrücklich die Reasoning, während `null` die Provider-Option weglässt. Nur verwendet, wenn der ausgewählte Endpunkt die Reasoning-Unterstützung deklariert. |
 | `source_name` | `native`, `zulip` | - Nein. | - Nein. | Thema-Quellname; bei Auslassen wird standardmäßig `native` angegeben. |
-| `source` | Gegenstand | - Nein. | - Nein. | Zielquelle Nutzlast. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Anbieter-Abzeichen für von Anbietern unterstützte Themen; `null` für native Themen. |
 | `delivery` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Aktuelle Anbieter-Befehls-Versandprojektion. |
 | `created_at` | Zeit und Datum | - Nein. | - Ja, das ist es. | Die Schöpfungszeit. |
@@ -1286,7 +1291,9 @@ Nebenwirkungen in Echtzeit:
 
 ### Nachrichtenformate {#message-payloads}
 
-Alle sechs `kind`-Werte sind unabhängig vom Verschlüsselungsflag erlaubt, außer `e2ee` in einem Zulip-Stream. Alle in den Beispielen gezeigten Payload-Felder sind erforderlich; unbekannte Felder werden abgelehnt. `key_uuid` und `request_message_uuid` müssen UUIDs sein. Gerätekennungen und Namen sind undurchsichtige Zeichenfolgen mit höchstens 255 Zeichen.
+See [Native Messenger polls](../messenger_polls.md) for the `poll` payload, `poll_state`, voting actions, visibility and pagination.
+
+Polls require a native stream without encryption. The other six `kind` values are independent of the stream encryption flag, except that Zulip streams reject `e2ee`. Unknown payload fields are rejected. `key_uuid` und `request_message_uuid` müssen UUIDs sein. Gerätekennungen und Namen sind undurchsichtige Zeichenfolgen mit höchstens 255 Zeichen.
 
 Markdown-`content` ist eine nicht leere Zeichenfolge mit höchstens 40.000 Zeichen. `e2ee.content` erlaubt bis zu 213.336 Zeichen: ausreichend für Base64 nach einer längenerhaltenden Verschlüsselung von 40.000 UTF-8-Zeichen mit jeweils bis zu vier Bytes. `key_grant.content` ist nicht leer und auf 40.000 Zeichen begrenzt. `key_request.public_key` ist der öffentliche Schlüssel des anfragenden Geräts, nicht der symmetrische Stream-Schlüssel; er ist nicht leer und auf 2048 Zeichen begrenzt. Inhalte und öffentliche Schlüssel werden unverändert übertragen; das Backend entfernt keine Leerzeichen, prüft kein Base64, ver- oder entschlüsselt nicht und speichert keine geheimen Schlüssel im Klartext.
 
@@ -1390,7 +1397,8 @@ Die URL Teil ist ein Workspace URN:
 | `reactions` | Gegenstand | - Nein. | - Ja, das ist es. | Aggregate Reaktionszahlen mit `emoji_name`. |
 | `reaction_users` | Gegenstand | - Nein. | - Ja, das ist es. | Vollständige persistente Benutzerlisten UUID für begrenzte Reaktionsgruppen, die durch `emoji_name` eingeschlossen werden. |
 | `source_name` | `native`, `zulip` | - Nein. | - Nein. | Nachrichtenquelle Name; die öffentliche API setzt ihn standardmäßig auf `native`, wenn es ausgelassen wird. |
-| `source` | Gegenstand | - Nein. | - Nein. | Nachrichtquelle Nutzlast; Standardeinstellung `{"kind": "native"}`. Zulip `message_id` kann `null` sein, bis die ausgehende Synchronisation erfolgreich ist. |
+| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
+| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `provider` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Anbieter-Badge, die vom ausgewählten, vom Anbieter unterstützten Stream geerbt wurde. |
 | `delivery` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Aktuelle Erstellung/update/delete Lieferprojektion. |
 | `created_at` | Zeit und Datum | - Nein. | - Ja, das ist es. | Die Schöpfungszeit. |
@@ -1423,9 +1431,8 @@ Beispiel für die Antwort:
     "content": "Hello, workspace"
   },
   "source_name": "native",
-  "source": {
-    "kind": "native"
-  },
+  "provider_uuid": null,
+  "provider_identity": null,
   "user_uuid": "11111111-1111-1111-1111-111111111111",
   "read": true,
   "pinned": false,
@@ -1512,7 +1519,7 @@ Nebenwirkungen in Echtzeit:
 | Nachricht lesen oder bis zur Nachricht lesen | `message.read` | `message` | Vollständige Benutzernachricht-Snapshot, die durch die Aktion zurückgegeben wurde. |
 | Nichtgelesenes Nachrichten lesen | `topic.updated`, `stream.updated`, `folder.updated` | `topic`, `stream`, `folder` | Aktualisierte nicht gelesenen Schnappschüsse für den aktuellen Benutzer. |
 | Star oder Unstar-Nachricht | `message.updated` | `message` | Vollständige Benutzernachricht für den aktuellen Benutzer, wenn die Flagge geändert wird. |
-| Nachricht löschen | `message.deleted` | `message` | Löschungen von Nachrichten `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name` und `source`, die an jeden Stream-Benutzer gesendet wurden. |
+| Nachricht löschen | `message.deleted` | `message` | Löschungen von Nachrichten `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name` und `provider_uuid`, `provider_identity`, die an jeden Stream-Benutzer gesendet wurden. |
 | Nichtgelesenes Nachrichten löschen | `topic.updated`, `stream.updated` | `topic`, `stream` | Aktualisierte unverlesene Snapshots für Benutzer, bei denen die gelöschte Nachricht nicht gelesen wurde; Benutzeroberfläche leitet Ordneraggregate aus dem Stream-Snapshot ab. |
 
 ## Entwürfe {#drafts}
@@ -1688,12 +1695,21 @@ Klienten ersetzen die gesamte Karte bei jeder REST oder Echtzeitnachricht
 Schnappschuss; sie dürfen ihn nicht mit einem vorherigen Wert zusammenführen.
 
 Reaktions-Echtzeit-Nutzlasten umfassen `uuid`, `project_id`, `message_uuid`,
-`user_uuid`, `emoji_name`, `source_name`, `source`, `provider` und `delivery`.
+`user_uuid`, `emoji_name`, `source_name`, `provider_uuid`, `provider_identity`, `provider` und `delivery`.
 Sie zeigen nie Roh `provider_metadata` oder `delivery_metadata` für
 `message_reaction.updated`, `old_message_uuid`, `old_emoji_name`,
-`old_source_name` und `old_source` beschreiben das vorherige Reaktionsziel.
+`old_source_name` und `old_provider_uuid` and `old_provider_identity` beschreiben das vorherige Reaktionsziel.
 
 ## Dateien {#files}
+
+Imported file `provider_identity` values may contain complete provider upload
+paths and can exceed 255 characters, up to 2048 bytes in UTF-8. The byte limit
+also applies to stored file links and keeps the full path below the database index
+entry limit. Oversized paths render a `file path too long` notice without preventing
+message synchronization. File UUIDs remain stable. Other entity identity limits
+are unchanged. Temporary Zulip download links are resolved to authenticated
+upload paths; a currently inaccessible or deleted attachment renders an explicit
+notice without preventing message synchronization.
 
 Die Dateibytes und ein separater JSON Sidecar werden über die konfigurierte
 S3 ist das bereitgestellte Backend; das lokale Backend
@@ -1745,7 +1761,7 @@ Nginx lehnt mehrere Anfragen ab, die größer als `50m` sind, bevor sie erreicht
 | `uuid` | UUID | - Nein. | - Ja, das ist es. | Datei-Identifikator. |
 | `project_id` | UUID | - Nein. | - Ja, das ist es. | IAM Projektumfang; in API Antworten versteckt. |
 | `user_uuid` | UUID | - Nein. | - Ja, das ist es. | Eigentümer/uploader. |
-| `stream_uuid` | UUID oder `null` | - Ja, das ist es. | - Nein. | Streaming, das eine Chatdatei besitzt. Für JSON erstellen und `stream_members` mehrteiligen Uploads erforderlich; für mehrteiligen Uploads mit `acl.mode=public` weggelassen. |
+| `stream_uuid` | UUID oder `null` | - Ja, das ist es. | - Nein. | Stream einer Chatdatei. Für JSON-Erstellung und `stream_members`-Multipart erforderlich; bei Multipart mit `acl.mode=owner` oder `acl.mode=public` weggelassen. |
 | `name` | String, max. 255 | - Ja, das ist es. | - Nein. | Anzeigenname der Datei. |
 | `description` | String, max. 255 | - Nein. | - Nein. | Dateibeschreibung; Standard für eine leere Zeichenfolge. |
 | `content_type` | String | - Ja, das ist es. | - Nein. | MIME Inhaltstyp. |
@@ -1795,10 +1811,11 @@ name=public-example.txt
 description=Authenticated Workspace-wide file
 ```
 
-Für mehrteilige Uploads ist `file` erforderlich und genau ein Bereich muss angegeben werden
-Vorbehaltlich: entweder `stream_uuid` oder das Formularfeld JSON
-`acl={"mode":"public"}`. Öffentliche Uploads ablehnen `stream_uuid`; Streaming-Uploads
-die `stream_members` ACL `name` Voreinstellungen für den hochgeladenen Dateinamen und
+Für Multipart-Uploads sind `file` und genau ein Scope erforderlich:
+`stream_uuid`, `acl={"mode":"owner"}` oder
+`acl={"mode":"public"}`. Owner- und Public-Uploads lehnen `stream_uuid` ab;
+Stream-Uploads behalten die `stream_members` ACL. Owner-Modus ist für private
+Mail-Anhänge bestimmt. `name` verwendet standardmäßig den hochgeladenen Dateinamen,
 `description` wird standardmäßig auf eine leere Zeichenfolge festgelegt.
 `content_type` aus dem hochgeladenen Teil berechnet `size_bytes` und schreibt eine
 SHA-256 `hash`. Beide Modi bewahren die gleiche binäre Plus JSON Sidecar Layout und
@@ -1884,7 +1901,8 @@ von der sichtbaren Ereignisfläche PostgreSQL des aktuellen Benutzers.
     "author_uuid": "author-user-uuid",
     "payload": {"kind": "markdown", "content": "Hello"},
     "source_name": "native",
-    "source": {"kind": "native"},
+    "provider_uuid": null,
+    "provider_identity": null,
     "read": true,
     "pinned": false,
     "starred": false,
@@ -1917,7 +1935,7 @@ Messenger Entity-Delete-Ereignisse sind minimal:
 - `stream.deleted`, `folder.deleted`, `folder_item.deleted`: `kind`, `uuid`
 - `topic.deleted`: `kind`, `uuid`, `stream_uuid`
 - `message.deleted`: `kind`, `uuid`, `stream_uuid`, `topic_uuid`,
-  `author_uuid`, `source_name`, `source`
+  `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`
 
 `stream_bindings.created` ist eine Batch-Action-Nutzlast:
 
@@ -2160,11 +2178,17 @@ wie erzeugt .OpenAPIDer Privatanbietervertrag wird beibehalten.
 getrennt in
 `workspace_provider_api_v1.yaml`.
 
-The Workspace backend element installs `workspace-api`,
-`workspace-messenger-events`, `workspace-messenger-worker`, and
-`workspace-history-import`. The history importer is a scaffold with an empty
-`step()` method, called every three seconds by default; configure its minimum
-period with `[history_import] step_interval`. The REST API
+The Workspace backend installs `workspace-api`, `workspace-messenger-events`,
+`workspace-messenger-worker`, `workspace-zulip-incoming` and
+`workspace-zulip-outgoing` and `workspace-zulip-history`. The incoming service receives live events using
+long polling and publishes object changes through Workspace client events.
+History import and queue-reset recovery run in a separate bounded process.
+History writes and deferred counter projections do not publish WebSocket events;
+clients fetch imported data through the unchanged REST API. Realtime events continue
+to publish normally.
+It compares pages before recording differences and preserves its progress across
+reconnections. Configure its limits in `[zulip_history]`, and the incoming HTTP
+pool and fallback checks in `[zulip_incoming]`. The REST API
 uses sixteen HTTP workers by default. DBaaS provides PostgreSQL storage, and
 S3aaS stores file bytes and JSON sidecars. The separately versioned
 `workspace_ui` element serves the web UI and proxies API requests to the
