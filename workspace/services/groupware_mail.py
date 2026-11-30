@@ -6,12 +6,19 @@ import collections.abc
 import contextlib
 import dataclasses
 import email.message
+import email.parser
+import email.policy
 import imaplib
+import itertools
 import re
 import smtplib
 import socket
 import ssl
 import typing
+import uuid
+
+from imapclient import exceptions as imap_exceptions
+from imapclient import response_parser
 
 from workspace.services import groupware_network
 
@@ -19,6 +26,7 @@ from workspace.services import groupware_network
 _LIST_RESPONSE = re.compile(rb'^\(([^)]*)\) (?:NIL|"(?:[^"\\]|\\.)*") (.*)$')
 _UTF7_SHIFT = re.compile(rb"&([A-Za-z0-9+,]*)-")
 _FETCH_UID = re.compile(rb"\bUID (\d+)\b", re.IGNORECASE)
+_FETCH_SIZE = re.compile(rb"\bRFC822\.SIZE (\d+)\b", re.IGNORECASE)
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_MAIL_FOLDERS = 512
 _MAX_RESPONSE_BYTES = MAX_MESSAGE_BYTES + 1024 * 1024
@@ -47,6 +55,8 @@ class Message:
     content: bytes = dataclasses.field(repr=False)
     read: bool
     starred: bool
+    attachments_not_loaded: bool = False
+    body_sections_only: bool = False
 
 
 class MessageTooLarge(Exception):
@@ -91,6 +101,51 @@ def _parse_folder(row: bytes | tuple[bytes, bytes]) -> Folder | None:
         (kind for flag, kind in _FOLDER_KINDS.items() if flag in flags), "custom"
     )
     return Folder(mailbox, _decode_name(mailbox), kind)
+
+
+def _is_file(parameters: object, disposition: object) -> bool:
+    if isinstance(disposition, tuple) and len(disposition) >= 2:
+        kind, fields = disposition[:2]
+        if isinstance(kind, bytes) and kind.upper() == b"ATTACHMENT":
+            return True
+        if isinstance(fields, tuple) and any(
+            isinstance(key, bytes) and key.upper().split(b"*", 1)[0] == b"FILENAME"
+            for key in fields[::2]
+        ):
+            return True
+    return isinstance(parameters, tuple) and any(
+        isinstance(key, bytes) and key.upper().split(b"*", 1)[0] == b"NAME"
+        for key in parameters[::2]
+    )
+
+
+def _text_sections(
+    structure: tuple[typing.Any, ...],
+    prefix: str = "",
+    alternatives: tuple[tuple[str, int], ...] = (),
+) -> collections.abc.Iterator[
+    tuple[str, bytes | None, int, tuple[tuple[str, int], ...]]
+]:
+    if isinstance(structure[0], tuple):
+        children = tuple(itertools.takewhile(lambda p: isinstance(p, tuple), structure))
+        parameters, disposition = (structure[len(children) + 1 :] + (None, None))[:2]
+        if _is_file(parameters, disposition):
+            yield prefix, None, 0, alternatives
+            return
+        is_alternative = structure[len(children)].upper() == b"ALTERNATIVE"
+        for index, child in enumerate(children, start=1):
+            section = f"{prefix}.{index}" if prefix else str(index)
+            choices = (
+                alternatives + ((prefix, index),) if is_alternative else alternatives
+            )
+            yield from _text_sections(child, section, choices)
+        return
+    kind, subtype = structure[0].upper(), structure[1].upper()
+    disposition = (structure[9:] + (None,))[0]
+    if kind != b"TEXT" or _is_file(structure[2], disposition):
+        yield prefix, None, 0, alternatives
+    elif subtype in (b"PLAIN", b"HTML") and isinstance(structure[6], int):
+        yield prefix, subtype, structure[6], alternatives
 
 
 class _IMAPConnection(imaplib.IMAP4):
@@ -191,6 +246,20 @@ class Mailbox:
         )
 
     def fetch(self, uid: int) -> Message | None:
+        # Some servers send more than the requested BODY.PEEK range.
+        status, sizes = self._client.uid("FETCH", str(uid), "(UID RFC822.SIZE)")
+        if status != "OK":
+            raise imaplib.IMAP4.error("Unable to fetch mail message size")
+        for row in sizes:
+            if not isinstance(row, bytes):
+                continue
+            identity = _FETCH_UID.search(row)
+            if identity is None or int(identity[1]) != uid:
+                continue
+            size = _FETCH_SIZE.search(row)
+            if size is not None and int(size[1]) > MAX_MESSAGE_BYTES:
+                return self._fetch_without_attachments(uid)
+
         status, rows = self._client.uid(
             "FETCH", str(uid), f"(UID FLAGS BODY.PEEK[]<0.{MAX_MESSAGE_BYTES + 1}>)"
         )
@@ -210,6 +279,104 @@ class Mailbox:
                 flags = tuple(flag.lower() for flag in imaplib.ParseFlags(header))
                 return Message(uid, content, b"\\seen" in flags, b"\\flagged" in flags)
         return None
+
+    def _fetch_fields(self, uid: int, attributes: str) -> dict[bytes, typing.Any]:
+        status, rows = self._client.uid("FETCH", str(uid), f"(UID {attributes})")
+        if status != "OK":
+            raise imaplib.IMAP4.error("Unable to fetch mail message sections")
+        try:
+            decoded = response_parser.parse_response(rows)
+        except (imap_exceptions.ProtocolError, RecursionError):
+            raise imaplib.IMAP4.error("Invalid mail message sections") from None
+        result = {}
+        for items in decoded[1::2]:
+            if not isinstance(items, tuple):
+                raise imaplib.IMAP4.error("Invalid mail message sections")
+            fields = {
+                key.upper(): value
+                for key, value in zip(items[::2], items[1::2])
+                if isinstance(key, bytes)
+            }
+            if fields.get(b"UID") == uid:
+                result.update(fields)
+        return result
+
+    def _fetch_without_attachments(self, uid: int) -> Message | None:
+        fields = self._fetch_fields(uid, "FLAGS BODYSTRUCTURE BODY.PEEK[HEADER]")
+        if not fields:
+            return None
+        headers = fields.get(b"BODY[HEADER]")
+        structure = fields.get(b"BODYSTRUCTURE")
+        if not isinstance(headers, bytes) or not isinstance(structure, tuple):
+            raise imaplib.IMAP4.error("Missing mail message headers or structure")
+        parser = email.parser.BytesParser(policy=email.policy.SMTP)
+        message = parser.parsebytes(headers, headersonly=True)
+        for name in tuple(message.keys()):
+            if name.lower().startswith("content-") or name.lower() == "mime-version":
+                del message[name]
+        boundary = uuid.uuid4().hex
+        message.set_type("multipart/mixed")
+        message.set_boundary(boundary)
+        opening = b"--" + boundary.encode() + b"\r\n"
+        closing = b"--" + boundary.encode() + b"--\r\n"
+        header_block = message.as_bytes().partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+        remaining = MAX_MESSAGE_BYTES - len(header_block) - len(closing)
+        if remaining < 0:
+            raise MessageTooLarge(len(headers))
+        parts = [header_block]
+        chosen_alternatives: dict[tuple[str, bytes], int] = {}
+        omitted = False
+        try:
+            sections = list(_text_sections(structure))
+        except (AttributeError, IndexError, RecursionError):
+            raise imaplib.IMAP4.error("Invalid mail body structure") from None
+        for section, subtype, size, alternatives in sections:
+            if subtype is None:
+                omitted = True
+                continue
+            if not 0 <= size <= remaining or any(
+                chosen_alternatives.get((group, subtype), branch) != branch
+                for group, branch in alternatives
+            ):
+                continue
+            mime = headers
+            if section:
+                response = self._fetch_fields(uid, f"BODY.PEEK[{section}.MIME]")
+                part_headers = response.get(f"BODY[{section}.MIME]".encode())
+                if not isinstance(part_headers, bytes):
+                    continue
+                mime = part_headers
+            part = parser.parsebytes(mime, headersonly=True)
+            if part.is_attachment() or part.get_filename() is not None:
+                omitted = True
+                continue
+            if part.get_content_type().encode() != b"text/" + subtype.lower():
+                continue
+            part_header = opening + mime
+            budget = remaining - len(part_header) - 2
+            if size > budget:
+                continue
+            key = f"BODY[{section or '1'}]".encode()
+            response = self._fetch_fields(
+                uid, f"BODY.PEEK[{section or '1'}]<0.{budget + 1}>"
+            )
+            content = response.get(key + b"<0>", response.get(key))
+            if isinstance(content, bytes) and len(content) <= budget:
+                parts.extend((part_header, content, b"\r\n"))
+                remaining = budget - len(content)
+                chosen_alternatives.update(
+                    ((group, subtype), branch) for group, branch in alternatives
+                )
+        flags = {flag.lower() for flag in fields.get(b"FLAGS", ())}
+        parts.append(closing)
+        return Message(
+            uid,
+            b"".join(parts),
+            b"\\seen" in flags,
+            b"\\flagged" in flags,
+            attachments_not_loaded=omitted,
+            body_sections_only=True,
+        )
 
 
 class _SMTPConnection(smtplib.SMTP):

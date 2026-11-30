@@ -119,7 +119,9 @@ class AccountProjection:
             session=self._session,
         )
         if resource is None:
-            parsed = groupware_content.parse_mail(incoming.content)
+            parsed = groupware_content.parse_mail(
+                incoming.content, body_sections_only=incoming.body_sections_only
+            )
             if folder.kind == "sent":
                 matching = self._match_outgoing(folder, parsed, identity)
                 if matching is not None:
@@ -134,6 +136,7 @@ class AccountProjection:
                 subject=parsed.subject,
                 payload=parsed.payload,
                 attachment_urns=self._attachments(resource_uuid, parsed.attachments),
+                attachments_not_loaded=incoming.attachments_not_loaded,
                 sent_at=parsed.sent_at,
                 read=incoming.read,
                 starred=incoming.starred,

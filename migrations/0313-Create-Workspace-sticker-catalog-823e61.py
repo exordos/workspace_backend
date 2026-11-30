@@ -103,7 +103,7 @@ DROP TABLE m_workspace_stickers;
 
 class MigrationStep(migrations.AbstractMigrationStep):
     def __init__(self):
-        self._depends = ["0311-Store-groupware-credentials-separately-7330e1.py"]
+        self._depends = ["0312-Track-omitted-mail-attachments-d0befb.py"]
 
     @property
     def migration_id(self):
