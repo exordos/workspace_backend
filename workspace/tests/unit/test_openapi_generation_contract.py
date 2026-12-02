@@ -273,6 +273,27 @@ def test_published_poll_state_schema_matches_the_generated_response():
     )
 
 
+def test_channel_avatar_openapi_matches_the_published_contract():
+    generated = _build_openapi(workspace_app)
+    published = yaml.safe_load(
+        (pathlib.Path(__file__).resolve().parents[3] / "docs/public_workspace_api.yaml").read_text()
+    )
+    schema = _component_schema(generated, "WorkspaceUserStream_Get")
+    assert schema["properties"]["avatar"]["nullable"] is True
+    assert schema["properties"]["avatar"]["readOnly"] is True
+    assert (
+        _component_schema(published, "WorkspaceUserStream_Get")["properties"]["avatar"]
+        == schema["properties"]["avatar"]
+    )
+    for name in ("avatar_upload", "avatar_reset"):
+        path = f"/v1/messenger/streams/{{WorkspaceUserStreamUuid}}/actions/{name}/invoke"
+        operation = generated["paths"][path]["post"]
+        assert operation["responses"][200]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/WorkspaceUserStream_Get"
+        }
+        assert published["paths"][path]["post"]["requestBody"] == operation["requestBody"]
+
+
 def test_external_account_password_is_write_only_in_the_published_contract():
     specification = _build_openapi(workspace_app)
     published = yaml.safe_load(

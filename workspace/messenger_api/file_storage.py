@@ -142,6 +142,10 @@ def get_workspace_file_object_id(file_uuid: sys_uuid.UUID) -> str:
     return f"{file_name[:2]}/{file_name}"
 
 
+def get_stream_avatar_object_id(file_uuid: sys_uuid.UUID) -> str:
+    return f"stream-avatars/{file_uuid}"
+
+
 def get_workspace_file_metadata_object_id(file_uuid: sys_uuid.UUID) -> str:
     file_name = str(file_uuid)
     return f"metadata/{file_name[:2]}/{file_name}.json"
@@ -430,6 +434,15 @@ def delete_workspace_file(
         file_uuid=file_uuid,
         storage_object_id=storage_object_id,
     )
+
+
+def delete_workspace_file_and_metadata(
+    file_uuid: sys_uuid.UUID,
+    storage_type: str,
+    storage_object_id: str,
+) -> None:
+    delete_workspace_file(file_uuid, storage_type, storage_object_id)
+    delete_workspace_file_metadata(file_uuid, storage_type)
 
 
 def save_workspace_file_metadata(

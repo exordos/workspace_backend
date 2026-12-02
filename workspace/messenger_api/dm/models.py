@@ -484,6 +484,7 @@ def get_stream_recipients(
 
 class WorkspaceUserStream(base.WorkspaceUserStreamBase, orm.SQLStorableMixin):
     __tablename__ = "messenger_api_user_streams_v1"
+    _ObjectCollection = v2_models.WorkspaceUserStreamCollection
 
     def get_default_topic(self) -> "WorkspaceStreamTopic | None":
         if self.default_topic_uuid is None:

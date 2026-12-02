@@ -291,6 +291,8 @@ authoritative snapshots before starting a new cursor.
 | `PUT` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Update a stream. |
 | `DELETE` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Delete a stream for all stream users. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/add_users/invoke` | Add users to a stream by role. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_upload/invoke` | Add or replace the channel avatar with a multipart image. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_reset/invoke` | Reset the channel avatar. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/archive/invoke` | Set `is_archived: true`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | Set `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | Set current user's stream notification mode. |
@@ -794,6 +796,7 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `private` | boolean | no | yes | Private stream flag, derived from `direct_user_uuid`. Native private groups are not supported. |
 | `is_archived` | boolean | no | action-managed | Archived flag. |
 | `color` | integer `0..0xFFFFFF` | no | no | Stream color; generated randomly when omitted or `null`. |
+| `avatar` | URN string or `null` | no | action-managed | Channel avatar reference. Workspace uploads produce `urn:image:<file_uuid>`. Null selects the client fallback. |
 | `last_message_uuid` | UUID or `null` | no | yes | Latest message in the stream, or `null` when empty. |
 | `default_topic_uuid` | UUID or `null` | no | yes | Current default topic UUID, or `null` when no default is configured. |
 | `provider` | object or `null` | no | yes | Provider badge for provider-backed streams; `null` for native streams. |
@@ -904,6 +907,26 @@ For direct private streams, one `stream.created` event is written for each
 participant. Stream creation also writes `folder.updated` events for each
 participant's `All chats` folder and for `Personal` when the stream is private,
 or `Channels` when it is not private.
+
+### Channel avatars
+
+Active channel owners and administrators can upload a PNG, JPEG, GIF, or WebP
+through the `avatar_upload` action. Send a multipart `file` field up to 25 MiB.
+Use `avatar_reset` with an empty JSON object to remove the image. Both actions
+return the updated stream with HTTP 200. Only active channels support editing.
+Direct and self chats, including imported Zulip direct and group messages, are
+outside the avatar contract.
+
+The authenticated file download endpoint enforces current stream membership.
+This applies to native and Zulip channels, including invite-only channels.
+Encrypted channels store the avatar as ordinary server-readable metadata,
+available to members without a conversation key. Workspace stores the image
+locally for Zulip channels. The regular bridge never transfers the avatar.
+
+An upload, replacement, or reset produces a `stream.updated` snapshot with
+the nullable `avatar` field. Replacements use a new file UUID. After replacement,
+reset, or channel deletion, old file references are unavailable through the
+files API and the Messenger worker removes the corresponding storage objects.
 
 ### Stream encryption {#stream-encryption}
 

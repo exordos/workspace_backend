@@ -419,6 +419,7 @@ def add_key_sharing_to_historical_stream_view(connection):
         "SELECT projection.*, false AS allow_key_sharing_by_holders "
         f"FROM ({definition.rstrip(';')}) AS projection"
     )
+    connection.execute("ALTER TABLE messenger_streams ADD COLUMN avatar text")
 
 
 @pytest.fixture(scope="session")

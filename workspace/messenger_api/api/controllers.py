@@ -70,6 +70,18 @@ def _valid_avatar_bytes(content_type: str, data: bytes) -> bool:
     return any(data.startswith(prefix) for prefix in signatures[content_type])
 
 
+def _validate_avatar(file_part: typing.Any, data: typing.Any) -> typing.Any:
+    content_type = _normalize_avatar_content_type(file_part.type)
+    if (
+        not data
+        or len(data) > MAX_AVATAR_SIZE_BYTES
+        or content_type not in AVATAR_CONTENT_TYPES
+        or not _valid_avatar_bytes(content_type, data)
+    ):
+        raise ra_exc.ValidationErrorException()
+    return content_type
+
+
 def _update_internal_fields(
     resource: typing.Any, values: typing.Any, session: typing.Any = None
 ) -> None:
@@ -802,6 +814,33 @@ class WorkspaceStreamController(StoreResourceController):
         return super().create(**kwargs)
 
     @ra_actions.post
+    def avatar_upload(
+        self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        del args
+        if not kwargs.pop("multipart", False) or "file" not in kwargs["parts"]:
+            raise ra_exc.ValidationErrorException()
+        file_part = kwargs["parts"]["file"]
+        file_part.file.seek(0)
+        data = file_part.file.read(MAX_AVATAR_SIZE_BYTES + 1)
+        return self._action(
+            resource,
+            "avatar_upload",
+            {
+                "data": data,
+                "name": file_part.filename,
+                "content_type": _validate_avatar(file_part, data),
+            },
+        )
+
+    @ra_actions.post
+    def avatar_reset(
+        self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        del args, kwargs
+        return self._action(resource, "avatar_reset")
+
+    @ra_actions.post
     def archive(
         self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
     ) -> typing.Any:
@@ -828,6 +867,32 @@ class WorkspaceStreamController(StoreResourceController):
     ) -> typing.Any:
         del args, kwargs
         return self._action(resource, "read")
+
+
+WorkspaceStreamController.avatar_upload.openapi_schema = oa_utils.Schema(
+    summary="Upload or replace a channel avatar",
+    parameters=(),
+    responses=oa_c.build_openapi_get_update_response("WorkspaceUserStream_Get"),
+    request_body=_build_openapi_multipart_request_body(
+        description="Upload a channel avatar",
+        properties={"file": {"format": "binary", "type": "string"}},
+        required=("file",),
+    ),
+)
+
+WorkspaceStreamController.avatar_reset.openapi_schema = oa_utils.Schema(
+    summary="Reset a channel avatar",
+    parameters=(),
+    responses=oa_c.build_openapi_get_update_response("WorkspaceUserStream_Get"),
+    request_body={
+        "content": {
+            "application/json": {
+                "schema": {"type": "object", "additionalProperties": False}
+            }
+        },
+        "required": True,
+    },
+)
 
 
 class WorkspaceStreamBindingController(StoreResourceController):
@@ -1645,18 +1710,6 @@ class WorkspaceUserController(StoreResourceController):
         except Exception:
             LOG.exception("Failed to remove replaced avatar storage object")
 
-    @staticmethod
-    def _validate_avatar(file_part: typing.Any, data: typing.Any) -> typing.Any:
-        content_type = _normalize_avatar_content_type(file_part.type)
-        if (
-            not data
-            or len(data) > MAX_AVATAR_SIZE_BYTES
-            or content_type not in AVATAR_CONTENT_TYPES
-            or not _valid_avatar_bytes(content_type, data)
-        ):
-            raise ra_exc.ValidationErrorException()
-        return content_type
-
     @ra_actions.post
     def avatar_upload(
         self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
@@ -1671,7 +1724,7 @@ class WorkspaceUserController(StoreResourceController):
         file_part.file.seek(0)
         data = file_part.file.read()
         file_part.file.seek(0)
-        content_type = self._validate_avatar(file_part, data)
+        content_type = _validate_avatar(file_part, data)
         file_uuid = sys_uuid.uuid4()
         sha256 = hashlib.sha256(data).hexdigest()
         storage_info = file_storage.save_workspace_file(

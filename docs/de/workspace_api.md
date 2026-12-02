@@ -291,6 +291,8 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 | `PUT` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Aktualisieren Sie einen Stream. |
 | `DELETE` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Löschen Sie einen Stream für alle Stream-Benutzer. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/add_users/invoke` | Benutzer nach Rollen in einen Stream hinzufügen. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_upload/invoke` | Kanalavatar per Multipart hochladen oder ersetzen. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_reset/invoke` | Kanalavatar zurücksetzen. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/archive/invoke` | Die Angabe `is_archived: true`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | Die Angabe `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | Setzen Sie den Stream-Benachrichtigungsmodus des aktuellen Benutzers. |
@@ -792,6 +794,7 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `private` | Boolean | Nein | Ja | Aus `direct_user_uuid` abgeleitet. Native private Gruppen werden nicht unterstützt. |
 | `is_archived` | Boolean | - Nein. | Aktionsmanagement | Archivflagge. |
 | `color` | - Eine ganze Zahl .`0..0xFFFFFF` | - Nein. | - Nein. | Strömungsfarbe; wird zufällig erzeugt, wenn sie weggelassen wird oder `null`. |
+| `avatar` | URN-Zeichenfolge oder `null` | Nein | Über Aktionen | Referenz auf den Kanalavatar. Ein Workspace-Upload liefert `urn:image:<file_uuid>`. Bei `null` zeigt der Client einen Platzhalter an. |
 | `last_message_uuid` | UUID oder `null` | - Nein. | - Ja, das ist es. | Letzte Nachricht im Stream oder `null`, wenn es leer ist. |
 | `default_topic_uuid` | UUID oder `null` | - Nein. | - Ja, das ist es. | Aktuelles Standardthema UUID oder `null`, wenn kein Standardkonfiguration vorhanden ist. |
 | `provider` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Anbieter-Badge für von Anbietern unterstützte Streams; `null` für native Streams. |
@@ -901,6 +904,28 @@ Für direkte private Streams wird für jeden `stream.created` Ereignis geschrieb
 Die Erstellung des Streams schreibt auch `folder.updated` Ereignisse für jede
 Teilnehmerordner `All chats` und für `Personal`, wenn der Stream privat ist,
 oder `Channels`, wenn es nicht privat ist.
+
+### Kanalavatare
+
+Eigentümer und Administratoren aktiver Kanäle können mit der Aktion
+`avatar_upload` PNG-, JPEG-, GIF- oder WebP-Dateien hochladen. Senden Sie das
+Multipart-Feld `file` mit bis zu 25 MiB. Die Aktion `avatar_reset` mit einem
+leeren JSON-Objekt entfernt das Bild. Beide Aktionen geben den aktualisierten
+Kanal mit HTTP 200 zurück. Die Bearbeitung gilt für aktive Kanäle. Direktchats,
+persönliche Chats sowie importierte Direkt- und Gruppen-DMs aus Zulip sind
+vom Vertrag ausgenommen.
+
+Beim authentifizierten Dateidownload wird die aktuelle Kanalmitgliedschaft
+geprüft. Dies gilt für native und Zulip-Kanäle einschließlich Kanälen mit
+Einladungspflicht. In verschlüsselten Kanälen speichert der Server den Avatar
+als lesbare Metadaten. Mitglieder benötigen zum Anzeigen keinen Chatschlüssel.
+Workspace speichert das Bild für Zulip-Kanäle lokal. Die Bridge überträgt es nicht.
+
+Hochladen, Ersetzen und Zurücksetzen erzeugen einen `stream.updated`-Snapshot mit
+einem optional leeren Feld `avatar`. Ein Ersatz erhält eine neue Datei-UUID.
+Nach Ersetzen, Zurücksetzen oder Löschen des Kanals sind die alten Referenzen
+über die Datei-API nicht verfügbar. Der Messenger-Worker löscht die
+entsprechenden Speicherobjekte.
 
 ### Stream-Verschlüsselung {#stream-encryption}
 

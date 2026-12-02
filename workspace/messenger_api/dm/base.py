@@ -473,6 +473,9 @@ class WorkspaceUserStreamBase(
         Color(),
         default=random_color,
     )
+    avatar = properties.property(
+        types.AllowNone(types.String(max_length=2048)), default=None, read_only=True
+    )
     last_message_uuid = properties.property(
         types.AllowNone(types.UUID()),
         default=None,

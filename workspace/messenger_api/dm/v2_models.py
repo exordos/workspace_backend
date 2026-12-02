@@ -399,11 +399,42 @@ class WorkspaceStreamBinding(
     passive_unread_count = properties.property(types.Integer(min_value=0), default=0)
 
 
+class WorkspaceUserStreamCollection(orm.ObjectCollection):
+    def _get_all(
+        self,
+        filters: typing.Any,
+        session: typing.Any,
+        limit: int | None,
+        order_by: dict[str, str] | None = None,
+        locked: bool = False,
+    ) -> list[typing.Any]:
+        query = session.engine.dialect.orm.select(self.model_cls, session).where(filters)
+        for field, direction in (order_by or {}).items():
+            query.order_by(property_name=field, sort_type=direction)
+        if limit:
+            query.limit(limit)
+        if locked:
+            query.for_()
+        # Add the canonical avatar in the same read as the recipient projection.
+        statement = """
+            WITH messenger_api_user_streams_v1 AS (
+                SELECT projection.*, stream.avatar
+                FROM messenger_api_user_streams_v1 AS projection
+                JOIN messenger_streams AS stream USING (project_id, uuid)
+            )
+        """ + query.compile()
+        rows = session.execute(statement, query.values()).fetchall()
+        return self.model_cls.restore_many_from_storage(
+            query.parse_results(rows), session=session
+        )
+
+
 class WorkspaceUserStream(
     base.WorkspaceUserStreamBase,
     orm.SQLStorableMixin,
 ):
     __tablename__ = "messenger_api_user_streams_v1"
+    _ObjectCollection = WorkspaceUserStreamCollection
 
     deleted_at = properties.property(
         types.AllowNone(types.UTCDateTimeZ()), default=None, read_only=True

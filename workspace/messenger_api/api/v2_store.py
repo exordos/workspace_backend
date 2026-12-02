@@ -6,7 +6,10 @@
 """Messenger v2 store behind the unchanged Workspace v1 HTTP contract."""
 
 import contextlib
+import datetime
+import hashlib
 import json
+import logging
 import typing
 import uuid as sys_uuid
 
@@ -18,6 +21,7 @@ from restalchemy.storage.sql import filters as sql_filters
 from workspace.messenger_api import message_flags
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
+from workspace.messenger_api import file_storage
 from workspace.messenger_api.api import outgoing
 from workspace.messenger_api.api import poll_reads
 from workspace.messenger_api.api import poll_store
@@ -29,8 +33,12 @@ from workspace.common import mutation_journal_opts
 from workspace.messenger_api.dm import base
 from workspace.messenger_api.dm import helpers
 from workspace.messenger_api.dm import message_payloads
+from workspace.messenger_api.dm import models
 from workspace.messenger_api.dm import polls
 from workspace.messenger_api.dm import v2_models
+
+
+LOG = logging.getLogger(__name__)
 
 
 SELECT_MESSAGE_PAGE_SQL = f"""
@@ -1591,6 +1599,7 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             stream = self._stream(resource_uuid)
             if stream.direct_user_uuid is not None:
                 raise ra_exceptions.ValidationErrorException()
+            self._cleanup_stream_avatar(session, stream, delete_file=False)
             session.execute(
                 "DELETE FROM messenger_streams WHERE project_id = %s AND uuid = %s",
                 (self.project_uuid, stream.uuid),
@@ -1635,6 +1644,139 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             limit,
         )
 
+    def _set_stream_avatar(
+        self,
+        stream_uuid: sys_uuid.UUID,
+        image: dict[str, typing.Any] | None,
+    ) -> dict[str, typing.Any]:
+        session = contexts.Context().get_session()
+        stream = self._stream(stream_uuid)
+        if (
+            stream.role not in {
+                base.WorkspaceStreamRole.OWNER.value,
+                base.WorkspaceStreamRole.ADMINISTRATOR.value,
+            }
+            or stream.is_archived
+            or stream.private
+            or stream.direct_user_uuid is not None
+            or (stream.provider_identity or "").startswith("dm:")
+        ):
+            raise messenger_exceptions.StreamAvatarForbiddenError()
+
+        if image is None and stream.avatar is None:
+            return _public(stream, "streams")
+
+        file_uuid = None
+        storage = None
+        try:
+            if image is not None:
+                file_uuid = sys_uuid.uuid4()
+                data = image["data"]
+                sha256 = hashlib.sha256(data).hexdigest()
+                storage = file_storage.save_workspace_file(
+                    file_uuid,
+                    data,
+                    storage_object_id=file_storage.get_stream_avatar_object_id(file_uuid),
+                )
+                file_storage.save_workspace_file_metadata(
+                    file_storage.WorkspaceFileMetadata(
+                        uuid=file_uuid,
+                        project_id=self.project_uuid,
+                        owner_uuid=self.user_uuid,
+                        stream_uuid=stream.uuid,
+                        name=image["name"],
+                        description="Workspace channel avatar",
+                        content_type=image["content_type"],
+                        size_bytes=len(data),
+                        sha256=sha256,
+                        created_at=datetime.datetime.now(datetime.timezone.utc),
+                        acl_mode="stream_members",
+                    ),
+                    storage_type=storage.storage_type,
+                )
+                helpers.create_workspace_file(
+                    project_id=self.project_uuid,
+                    user_uuid=self.user_uuid,
+                    uuid=file_uuid,
+                    session=session,
+                    emit_events=False,
+                    inherit_stream_provider=False,
+                    stream_uuid=stream.uuid,
+                    acl_mode="stream",
+                    name=image["name"],
+                    description="Workspace channel avatar",
+                    content_type=image["content_type"],
+                    size_bytes=len(data),
+                    hash=sha256,
+                    storage_type=storage.storage_type,
+                    storage_id=storage.storage_id,
+                    storage_object_id=storage.storage_object_id,
+                )
+            session.execute(
+                """
+                UPDATE messenger_streams SET avatar = %s, updated_at = NOW()
+                 WHERE project_id = %s AND uuid = %s
+                """,
+                (
+                    f"urn:image:{file_uuid}" if file_uuid is not None else None,
+                    self.project_uuid,
+                    stream.uuid,
+                ),
+            )
+            self._cleanup_stream_avatar(session, stream)
+            self._enqueue_stream_snapshot(stream.uuid, source_kind="stream.updated")
+            return _public(self._stream(stream.uuid), "streams")
+        except Exception:
+            if storage is not None and file_uuid is not None:
+                try:
+                    file_storage.delete_workspace_file_and_metadata(
+                        file_uuid, storage.storage_type, storage.storage_object_id
+                    )
+                except Exception:
+                    LOG.exception("Failed to remove a rolled-back channel avatar")
+            raise
+
+    def _cleanup_stream_avatar(
+        self,
+        session: typing.Any,
+        stream: v2_models.WorkspaceUserStream,
+        *,
+        delete_file: bool = True,
+    ) -> None:
+        avatar = stream.avatar
+        if avatar is None or not avatar.startswith("urn:image:"):
+            return
+        try:
+            file_uuid = sys_uuid.UUID(avatar.removeprefix("urn:image:"))
+        except ValueError:
+            return
+        file = models.WorkspaceFile.objects.get_one_or_none(
+            filters={
+                "uuid": dm_filters.EQ(file_uuid),
+                "project_id": dm_filters.EQ(self.project_uuid),
+                "stream_uuid": dm_filters.EQ(stream.uuid),
+                "storage_object_id": dm_filters.EQ(
+                    file_storage.get_stream_avatar_object_id(file_uuid)
+                ),
+            },
+            session=session,
+        )
+        if file is None:
+            return
+        if delete_file:
+            file.delete(session=session)
+        self._enqueue(
+            "delivery_snapshot_event",
+            "file",
+            str(file_uuid),
+            {
+                "source_kind": "file.storage_cleanup",
+                "file_uuid": file_uuid,
+                "storage_type": file.storage_type,
+                "storage_object_id": file.storage_object_id,
+            },
+        )
+
     @outgoing.api_change
     def perform_action(
         self,
@@ -1645,6 +1787,10 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
     ) -> dict[str, typing.Any] | list[dict[str, typing.Any]]:
         resource_uuid = sys_uuid.UUID(str(resource_uuid))
         session = contexts.Context().get_session()
+        if resource == "streams" and action in {"avatar_upload", "avatar_reset"}:
+            return self._set_stream_avatar(
+                resource_uuid, values if action == "avatar_upload" else None
+            )
         if resource == "messages" and action in polls.ACTION_BODIES:
             message = self._message(resource_uuid)
             poll_store.mutate(

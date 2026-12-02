@@ -43,6 +43,16 @@ class StreamKeySharingUpdateForbiddenError(ra_exc.RestAlchemyException):
     code = 403
 
 
+class StreamAvatarForbiddenError(ra_exc.RestAlchemyException):
+    message = "Channel avatars require an active channel owner or administrator"
+    code = 403
+
+
+class StreamAvatarFileMutationForbiddenError(ra_exc.RestAlchemyException):
+    message = "Channel avatar files must be changed through the stream avatar actions"
+    code = 403
+
+
 class StreamBindingUsersPayloadError(ra_exc.ValidationErrorException):
     message = "Stream binding action expects role values to be user UUID lists"
     code = 400001005

@@ -30,6 +30,7 @@ from restalchemy.common import contexts
 from restalchemy.dm import filters as dm_filters
 
 from workspace.common import messenger_reaction_opts
+from workspace.messenger_api import file_storage
 from workspace.messenger_api import publication
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api.api import resource_projection
@@ -2371,6 +2372,13 @@ def _deliver_snapshot_batch(
 ) -> None:
     payload = task["payload"]
     source_kind = payload["source_kind"]
+    if source_kind == "file.storage_cleanup":
+        file_storage.delete_workspace_file_and_metadata(
+            _uuid(payload["file_uuid"]),
+            payload["storage_type"],
+            payload["storage_object_id"],
+        )
+        return
     if source_kind in {"message.deleted", "topic.deleted"}:
         stream = payload.get("stream_uuid") or payload["placement"]["stream_uuid"]
         if (

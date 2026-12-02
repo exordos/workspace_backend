@@ -2410,6 +2410,12 @@ components:
     WorkspaceUserStream_Get:
       type: object
       properties:
+        avatar:
+          example: any_string
+          maxLength: 2048
+          nullable: true
+          readOnly: true
+          type: string
         status:
           type: string
           enum:
@@ -6049,6 +6055,15 @@ components:
         example: any_string
         maxLength: 73
         nullable: true
+    WorkspaceUserStream_avatar:
+      in: query
+      name: avatar
+      schema:
+        example: any_string
+        maxLength: 46
+        nullable: true
+        readOnly: true
+        type: string
     WorkspaceUserStream_color:
       name: color
       in: query
@@ -11378,6 +11393,64 @@ paths:
       operationId: Archive_v1_messenger_streams_WorkspaceUserStreamUuid_actions_archive_invoke
       security:
       - bearerAuth: []
+  /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/avatar_reset/invoke:
+    post:
+      operationId: Avatar_reset_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_reset_invoke
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserStreamUuid'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              type: object
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceUserStream_Get'
+          description: WorkspaceUserStream_Get
+        default:
+          $ref: '#/components/responses/Error'
+      security:
+      - bearerAuth: []
+      summary: Reset a channel avatar
+      tags:
+      - WorkspaceUserStream
+  /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/avatar_upload/invoke:
+    post:
+      operationId: Avatar_upload_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_upload_invoke
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserStreamUuid'
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              properties:
+                file:
+                  format: binary
+                  type: string
+              required:
+              - file
+              type: object
+        description: Upload a channel avatar
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceUserStream_Get'
+          description: WorkspaceUserStream_Get
+        default:
+          $ref: '#/components/responses/Error'
+      security:
+      - bearerAuth: []
+      summary: Upload or replace a channel avatar
+      tags:
+      - WorkspaceUserStream
   /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/notifications/invoke:
     post:
       summary: Notifications WorkspaceUserStream

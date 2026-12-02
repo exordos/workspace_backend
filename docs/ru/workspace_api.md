@@ -291,6 +291,8 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `PUT` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Обновляем потоковую передачу. |
 | `DELETE` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | Удалить потоки для всех пользователей потоков. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/add_users/invoke` | Добавление пользователей в поток по ролям. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_upload/invoke` | Загрузить или заменить аватар канала через multipart. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_reset/invoke` | Сбросить аватар канала. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/archive/invoke` | Установка `is_archived: true`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | Установка `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | Установите режим уведомления потока текущего пользователя. |
@@ -792,6 +794,7 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `private` | boolean | Нет | Да | Признак приватного потока, определяемый по `direct_user_uuid`. Приватных групп в native нет. |
 | `is_archived` | булевой | Нет | управляемые действиями | Архивированный флаг. |
 | `color` | цельное число `0..0xFFFFFF` | Нет | Нет | Цвет потока; генерируется случайным образом при пропуске или `null`. |
+| `avatar` | строка URN или `null` | Нет | Через действие | Ссылка на аватар канала. Загрузка через Workspace возвращает `urn:image:<file_uuid>`. При `null` клиент показывает заглушку. |
 | `last_message_uuid` | UUID или `null` | Нет | Да, я знаю. | Последнее сообщение в потоке, или `null` когда пусто. |
 | `default_topic_uuid` | UUID или `null` | Нет | Да, я знаю. | Текущая тема по умолчанию UUID, или `null`, если не настроена по умолчанию. |
 | `provider` | объект или `null` | Нет | Да, я знаю. | Значок поставщика для потоков, поддерживаемых поставщиком; `null` для потоков, которые являются нативными. |
@@ -901,6 +904,26 @@ Authorization: Bearer <access_token>
 Создание потока также записывает `folder.updated` события для каждого
 папка участника `All chats` и для `Personal`, когда поток является частным,
 или `Channels`, когда это не частный код.
+
+### Аватары каналов
+
+Владельцы и администраторы активных каналов могут загружать PNG, JPEG, GIF и WebP
+действием `avatar_upload`. Передайте поле `file` в multipart размером до 25 МиБ.
+Действие `avatar_reset` с пустым объектом JSON удаляет картинку. Оба действия
+возвращают обновлённый стрим с HTTP 200. Редактирование доступно в активных
+каналах. Лички, «Избранное» и импортированные личные и групповые чаты Zulip
+не участвуют в этом контракте.
+
+Скачивание файла с аутентификацией проверяет текущее членство в стриме.
+Это относится к обычным каналам Workspace и каналам Zulip, включая закрытые.
+В защищённом канале сервер хранит аватар как обычные метаданные. Участник может
+загрузить его без ключа переписки. Workspace хранит картинку канала Zulip локально.
+Мост картинку не передаёт.
+
+Загрузка, замена и сброс создают событие `stream.updated` с полем `avatar`,
+которое может быть пустым. Замена создаёт новый UUID файла. После замены, сброса
+или удаления канала прежние ссылки недоступны через файловый API, а Messenger
+удаляет соответствующие объекты хранилища.
 
 ### Шифрование стрима {#stream-encryption}
 

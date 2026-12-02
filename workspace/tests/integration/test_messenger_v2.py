@@ -25,6 +25,7 @@ from workspace.common import database
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
 from workspace.messenger_api.dm import models as messenger_models
+from workspace.messenger_api import file_storage
 from workspace.messenger_api import publication
 from workspace.services.messenger_workers import counters, v2_projection
 from workspace.tests.integration import conftest
@@ -2340,3 +2341,159 @@ def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
     assert batch_count == 6
     assert max_batch_size == 1000
     assert embeds_audience is False
+
+
+@pytest.mark.parametrize("protected", (False, True))
+def test_channel_avatar_lifecycle_and_membership(api, db, tmp_path, monkeypatch, protected):
+    monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
+    participant = sys_uuid.uuid4()
+    administrator = sys_uuid.uuid4()
+    for user in (participant, administrator):
+        conftest.seed_workspace_user(db, user, f"user-{user}")
+        _register_project_user(db, api.project_id, user)
+
+    attributes = {"name": "Channel avatar", "invite_only": True}
+    if protected:
+        attributes.update(
+            encryption=True, current_encryption_key_uuid=str(sys_uuid.uuid4())
+        )
+    created = api.post(STREAMS, json=attributes)
+    assert created.status_code == 201, created.text
+    assert created.json()["avatar"] is None
+    stream_uuid = created.json()["uuid"]
+    stream_path = STREAMS + stream_uuid
+    upload = stream_path + "/actions/avatar_upload/invoke"
+    reset = stream_path + "/actions/avatar_reset/invoke"
+    added = api.post(
+        stream_path + "/actions/add_users/invoke",
+        json={"member": [str(participant)], "administrator": [str(administrator)]},
+    )
+    assert added.status_code == 200, added.text
+    participant_binding = next(
+        item["uuid"] for item in added.json() if item["user_uuid"] == str(participant)
+    )
+
+    first_image = b"\x89PNG\r\n\x1a\nfirst-avatar"
+    image_part = {"file": ("avatar.png", first_image, "image/png")}
+    assert api.post(upload, files=image_part, user=participant).status_code == 403
+    assert api.post(upload, files={"file": ("not.png", b"no", "image/png")}).status_code == 400
+    assert api.post(upload, json={}).status_code == 400
+    assert not list(tmp_path.iterdir())
+
+    uploaded = api.post(upload, files=image_part)
+    assert uploaded.status_code == 200, uploaded.text
+    avatar = uploaded.json()["avatar"]
+    first_file_uuid = avatar.removeprefix("urn:image:")
+    assert avatar == "urn:image:" + str(sys_uuid.UUID(first_file_uuid))
+    download = f"{FILES}{first_file_uuid}/actions/download"
+    assert db.execute(
+        "SELECT avatar FROM messenger_streams WHERE project_id = %s AND uuid = %s",
+        (api.project_id, stream_uuid),
+    ).fetchone() == (avatar,)
+    participant_stream = api.get(stream_path, user=participant).json()
+    assert participant_stream["avatar"] == avatar
+    assert api.get(STREAMS, user=participant).json()[0]["avatar"] == avatar
+    assert api.get(download, user=participant).content == first_image
+    assert api.get(download, user=sys_uuid.uuid4()).status_code == 404
+    assert api.get(download, project=sys_uuid.uuid4()).status_code == 404
+    assert api.delete(FILES + first_file_uuid).status_code == 403
+    first_object = tmp_path / file_storage.get_stream_avatar_object_id(first_file_uuid)
+    assert first_object.read_bytes() == first_image
+
+    _drain()
+    events = api.get(EVENTS, user=participant).json()
+    avatar_snapshot = next(
+        item["payload"]
+        for item in events
+        if item["payload"].get("uuid") == stream_uuid
+        and item["payload"]["kind"] == "stream.updated"
+        and item["payload"].get("avatar") == avatar
+    )
+    assert {
+        key: value
+        for key, value in avatar_snapshot.items()
+        if key != "kind" and value is not None
+    } == {key: value for key, value in participant_stream.items() if value is not None}
+
+    removed = api.delete(STREAM_BINDINGS + participant_binding)
+    assert removed.status_code == 204, removed.text
+    assert api.get(download, user=participant).status_code == 404
+
+    replaced = api.post(
+        upload,
+        files={"file": ("replacement.png", first_image + b"replacement", "image/png")},
+        user=administrator,
+    )
+    assert replaced.status_code == 200, replaced.text
+    second_file_uuid = replaced.json()["avatar"].removeprefix("urn:image:")
+    assert second_file_uuid != first_file_uuid
+    assert api.get(download).status_code == 404
+    _drain()
+    assert not first_object.exists()
+    assert not (tmp_path / file_storage.get_workspace_file_metadata_object_id(first_file_uuid)).exists()
+
+    cleared = api.post(reset, json={}, user=administrator)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["avatar"] is None
+    assert api.post(reset, json={}).json()["avatar"] is None
+    assert api.get(f"{FILES}{second_file_uuid}/actions/download").status_code == 404
+    _drain()
+    assert not list(tmp_path.rglob("*.json"))
+    events = api.get(EVENTS).json()
+    updates = [
+        item["payload"] for item in events
+        if item["payload"].get("uuid") == stream_uuid
+        and item["payload"]["kind"] == "stream.updated"
+    ]
+    assert updates[-1]["avatar"] is None
+
+    third_upload = api.post(upload, files=image_part)
+    assert third_upload.status_code == 200, third_upload.text
+    third_uuid = third_upload.json()["avatar"].removeprefix("urn:image:")
+    third_object = tmp_path / file_storage.get_stream_avatar_object_id(third_uuid)
+    assert third_object.is_file()
+    deleted = api.delete(stream_path)
+    assert deleted.status_code == 204, deleted.text
+    assert not db.execute(
+        "SELECT 1 FROM m_workspace_files WHERE uuid = %s", (third_uuid,)
+    ).fetchone()
+    assert api.get(f"{FILES}{third_uuid}/actions/download").status_code == 404
+    _drain()
+    assert not third_object.exists()
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_stream_avatar_can_hold_a_non_file_urn(api, db):
+    created = api.post(STREAMS, json={"name": "External avatar reference"})
+    assert created.status_code == 201, created.text
+    stream_uuid = created.json()["uuid"]
+    stream = STREAMS + stream_uuid
+    reference = "urn:url:https://example.invalid/avatars/a-long-channel-name.png"
+    db.execute(
+        "UPDATE messenger_streams SET avatar = %s WHERE project_id = %s AND uuid = %s",
+        (reference, api.project_id, stream_uuid),
+    )
+    assert api.get(stream).json()["avatar"] == reference
+    reset = api.post(stream + "/actions/avatar_reset/invoke", json={})
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["avatar"] is None
+
+
+def test_channel_avatar_actions_reject_personal_and_archived_streams(api, db):
+    peer = sys_uuid.uuid4()
+    conftest.seed_workspace_user(db, peer, f"user-{peer}")
+    _register_project_user(db, api.project_id, peer)
+    requests = (
+        {"name": "Peer", "direct_user_uuid": str(peer)},
+        {"name": "Self", "direct_user_uuid": api.user_uuid},
+        {"name": "Archived"},
+    )
+    for attributes in requests:
+        created = api.post(STREAMS, json=attributes)
+        assert created.status_code == 201, created.text
+        stream = STREAMS + created.json()["uuid"]
+        if attributes["name"] == "Archived":
+            archived = api.post(stream + "/actions/archive/invoke", json={})
+            assert archived.status_code == 200, archived.text
+        response = api.post(stream + "/actions/avatar_reset/invoke", json={})
+        assert response.status_code == 403, response.text

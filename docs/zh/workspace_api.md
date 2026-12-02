@@ -291,6 +291,8 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `PUT` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | 更新一个流. |
 | `DELETE` | `/api/workspace/v1/messenger/streams/{stream_uuid}` | 删除所有流用户的流. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/add_users/invoke` | 根据角色添加用户到流. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_upload/invoke` | 通过 multipart 上传或替换频道头像。 |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/avatar_reset/invoke` | 重置频道头像。 |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/archive/invoke` | 设置 `is_archived: true`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | 设置 `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | 设置当前用户的流通知模式. |
@@ -792,6 +794,7 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `private` | 布尔值 | 否 | 是 | 由 `direct_user_uuid` 确定的私有流标志。native 不支持私有群聊。 |
 | `is_archived` | 布尔式 | 不需要 | 行动管理 | 档案的旗. |
 | `color` | 整数 `0..0xFFFFFF` | 不需要 | 不需要 | 流色;如果省略或 `null`,则随机生成. |
+| `avatar` | URN 字符串或 `null` | 不需要 | 通过操作管理 | 频道头像引用。通过 Workspace 上传时生成 `urn:image:<file_uuid>`。值为 `null` 时客户端使用占位图。 |
 | `last_message_uuid` | UUID没有`null` | 不需要 | 是的 | 最后的消息在流中,或者是空时是 `null`. |
 | `default_topic_uuid` | UUID没有`null` | 不需要 | 是的 | 当前默认主题 UUID,或者 `null` 当没有默认配置时. |
 | `provider` | 对于一个物体或 `null` | 不需要 | 是的 | 提供商支持流的提供商标志;原生流的 `null`. |
@@ -899,6 +902,21 @@ Authorization: Bearer <access_token>
 流创建也为每个事件写`folder.updated`
 参与者的 `All chats`文件,以及当流是私人的 `Personal`,
 或 `Channels` 当它不是私有.
+
+### 频道头像
+
+活跃频道的所有者和管理员可以通过 `avatar_upload` 操作上传 PNG、JPEG、GIF 或 WebP。
+请发送大小不超过 25 MiB 的 multipart `file` 字段。使用带空 JSON 对象的
+`avatar_reset` 操作移除头像。两种操作均返回更新后的频道和 HTTP 200。
+编辑仅适用于活跃频道。私聊、个人收藏及从 Zulip 导入的个人和群组私聊均不适用。
+
+经过身份验证的文件下载会检查当前频道成员身份。Workspace 原生频道和 Zulip 频道
+都适用此规则，包括仅限邀请的频道。加密频道的头像作为服务器可读取的普通元数据存储，
+成员无需对话密钥即可查看。对于 Zulip 频道，Workspace 在本地存储头像，桥接不会转发它。
+
+上传、替换或重置都会生成带有可空 `avatar` 字段的 `stream.updated` 快照。
+替换会生成新的文件 UUID。替换、重置或删除频道后，旧文件引用将无法通过文件 API 访问，
+Messenger worker 会移除对应的存储对象。
 
 ### 频道加密 {#stream-encryption}
 

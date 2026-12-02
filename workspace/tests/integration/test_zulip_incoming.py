@@ -419,6 +419,59 @@ def test_reactions_read_and_starred_flags_update_domain_and_clients(incoming):
     assert not api.get("/v1/messenger/messages/").json()[0]["reactions"]
 
 
+def test_channel_avatar_stays_in_workspace_during_zulip_updates(incoming, tmp_path, monkeypatch):
+    api, db, account, _http, _url = incoming
+    monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
+    apply(incoming, event())
+    drain()
+    stream = api.get("/v1/messenger/streams/").json()[0]
+    assert stream["source_name"] == "zulip"
+    db.execute(
+        """
+        UPDATE messenger_stream_bindings SET role = 'administrator'
+        WHERE project_id = %s AND stream_uuid = %s AND user_uuid = %s
+        """,
+        (account["project_id"], stream["uuid"], api.user_uuid),
+    )
+    path = "/v1/messenger/streams/" + stream["uuid"]
+    image = {"file": ("avatar.png", b"\x89PNG\r\n\x1a\ntest-avatar", "image/png")}
+    uploaded = api.post(path + "/actions/avatar_upload/invoke", files=image)
+    assert uploaded.status_code == 200, uploaded.text
+    avatar = uploaded.json()["avatar"]
+    file_uuid = avatar.removeprefix("urn:image:")
+    assert db.execute(
+        "SELECT source_name, provider_uuid FROM m_workspace_files WHERE uuid = %s",
+        (file_uuid,),
+    ).fetchone() == ("native", None)
+
+    apply(incoming, {
+        "type": "stream",
+        "op": "update",
+        "stream_id": 42,
+        "property": "name",
+        "value": "Renamed",
+    })
+    drain()
+    renamed = api.get(path).json()
+    assert renamed["name"] == "Renamed"
+    assert renamed["avatar"] == avatar
+    assert api.post(path + "/actions/avatar_reset/invoke", json={}).status_code == 200
+    assert not db.execute(
+        """
+        SELECT 1 FROM zulip_outgoing_intents
+        WHERE project_id = %s AND entity_uuid IN (%s, %s)
+        """,
+        (account["project_id"], stream["uuid"], file_uuid),
+    ).fetchall()
+
+    db.execute(
+        "UPDATE messenger_streams SET provider_identity = %s WHERE uuid = %s",
+        ("dm:" + str(uuid.uuid4()), stream["uuid"]),
+    )
+    assert api.post(path + "/actions/avatar_upload/invoke", files=image).status_code == 403
+    drain()
+
+
 def test_channel_and_topic_preferences_emit_client_events(incoming):
     api, db, account, _http, _url = incoming
     apply(incoming, event())

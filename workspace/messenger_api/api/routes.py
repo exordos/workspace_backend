@@ -54,6 +54,28 @@ class WorkspaceMessageUnstarAction(routes.Action):
     __controller__ = controllers.WorkspaceMessageController
 
 
+class WorkspaceAvatarUploadAction(routes.Action):
+    def do(
+        self,
+        resource: typing.Any,
+        **kwargs: typing.Any,
+    ) -> typing.Any:
+        if constants.CONTENT_TYPE_MULTIPART in self._req.content_type:
+            controller = self.get_controller(self._req)
+            packer = controller.get_packer(self._req.content_type)
+            packer._rt = None
+            kwargs.update(packer.unpack(value=self._req.body))
+        return super().do(resource, **kwargs)
+
+
+class WorkspaceStreamAvatarUploadAction(WorkspaceAvatarUploadAction):
+    __controller__ = controllers.WorkspaceStreamController
+
+
+class WorkspaceStreamAvatarResetAction(routes.Action):
+    __controller__ = controllers.WorkspaceStreamController
+
+
 class WorkspaceStreamArchiveAction(routes.Action):
     __controller__ = controllers.WorkspaceStreamController
 
@@ -130,6 +152,8 @@ class WorkspaceStreamRoute(routes.Route):
     ]
 
     add_users = routes.action(WorkspaceStreamBindingsAction, invoke=True)
+    avatar_upload = routes.action(WorkspaceStreamAvatarUploadAction, invoke=True)
+    avatar_reset = routes.action(WorkspaceStreamAvatarResetAction, invoke=True)
     archive = routes.action(WorkspaceStreamArchiveAction, invoke=True)
     unarchive = routes.action(WorkspaceStreamUnarchiveAction, invoke=True)
     notifications = routes.action(
@@ -285,20 +309,8 @@ class WorkspaceUserPresenceAction(routes.Action):
     __controller__ = controllers.WorkspaceUserController
 
 
-class WorkspaceUserAvatarUploadAction(routes.Action):
+class WorkspaceUserAvatarUploadAction(WorkspaceAvatarUploadAction):
     __controller__ = controllers.WorkspaceUserController
-
-    def do(
-        self,
-        resource: typing.Any,
-        **kwargs: typing.Any,
-    ) -> typing.Any:
-        if constants.CONTENT_TYPE_MULTIPART in self._req.content_type:
-            controller = self.get_controller(self._req)
-            packer = controller.get_packer(self._req.content_type)
-            packer._rt = None
-            kwargs.update(packer.unpack(value=self._req.body))
-        return super().do(resource, **kwargs)
 
 
 class WorkspaceUserAvatarResetAction(routes.Action):

@@ -731,6 +731,7 @@ def create_workspace_file(
     uuid: sys_uuid.UUID,
     session: typing.Any = None,
     emit_events: bool = True,
+    inherit_stream_provider: bool = True,
     **values: typing.Any,
 ) -> typing.Any:
     if (
@@ -747,7 +748,7 @@ def create_workspace_file(
         values.setdefault("storage_id", storage_info.storage_id)
         values.setdefault("storage_object_id", storage_info.storage_object_id)
 
-    if values.get("stream_uuid") is not None:
+    if values.get("stream_uuid") is not None and inherit_stream_provider:
         stream = v2_models.WorkspaceStream.objects.get_one(
             filters={
                 "project_id": dm_filters.EQ(project_id),
