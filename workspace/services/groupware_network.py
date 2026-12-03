@@ -9,6 +9,9 @@ import typing
 import urllib.parse
 
 import requests.adapters
+from oslo_config import cfg
+
+from workspace.common import groupware_opts
 
 
 TIMEOUT = 15
@@ -17,6 +20,12 @@ _TRANSLATED_IPV6 = (
     ipaddress.IPv6Network("64:ff9b::/96"),
     ipaddress.IPv6Network("64:ff9b:1::/48"),
     ipaddress.IPv6Network("2002::/16"),
+)
+_PRIVATE_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv6Network("fc00::/7"),
 )
 
 
@@ -40,7 +49,7 @@ class Endpoint:
         ):
             raise EndpointError("Invalid groupware server address")
 
-    def public_addresses(self) -> tuple[str, ...]:
+    def allowed_addresses(self) -> tuple[str, ...]:
         addresses = tuple(
             dict.fromkeys(
                 str(result[4][0])
@@ -49,12 +58,24 @@ class Endpoint:
                 )
             )
         )
-        if not addresses or not all(_is_public(address) for address in addresses):
-            raise EndpointError("Groupware server must resolve to public IP addresses")
+        groupware_opts.register_opts()
+        private_endpoints = cfg.CONF[groupware_opts.DOMAIN].private_endpoints
+        hostname = self.host.lower().removesuffix(".")
+        authority = (
+            f"[{hostname}]:{self.port}"
+            if ":" in hostname
+            else f"{hostname}:{self.port}"
+        )
+        if not addresses or not all(
+            _is_allowed(address, authority, private_endpoints) for address in addresses
+        ):
+            raise EndpointError(
+                "Groupware server must resolve to public or explicitly permitted IP addresses"
+            )
         return addresses
 
     def connect(self, timeout: float | None, context: ssl.SSLContext) -> socket.socket:
-        addresses = self.public_addresses()
+        addresses = self.allowed_addresses()
         error: OSError | None = None
         for address in addresses:
             try:
@@ -72,7 +93,7 @@ class Endpoint:
         raise OSError("Unable to connect to groupware server") from error
 
 
-def _is_public(value: str) -> bool:
+def _is_allowed(value: str, authority: str, private_endpoints: list[str]) -> bool:
     address = ipaddress.ip_address(value)
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:
@@ -81,7 +102,11 @@ def _is_public(value: str) -> bool:
             address in network for network in _TRANSLATED_IPV6
         ):
             return False
-    return address.is_global and not address.is_multicast and not address.is_reserved
+    if address.is_global and not address.is_multicast and not address.is_reserved:
+        return True
+    return f"{authority}={address}" in private_endpoints and any(
+        address in network for network in _PRIVATE_NETWORKS
+    )
 
 
 class HTTPSAdapter(requests.adapters.HTTPAdapter):
@@ -100,7 +125,7 @@ class HTTPSAdapter(requests.adapters.HTTPAdapter):
         if url.scheme != "https" or not url.hostname:
             raise EndpointError("Invalid groupware HTTPS address")
         endpoint = Endpoint(url.hostname, url.port or 443)
-        addresses = endpoint.public_addresses()
+        addresses = endpoint.allowed_addresses()
         host, tls = super().build_connection_pool_key_attributes(request, verify, cert)
         host["host"] = min(addresses, key=lambda address: ":" in address)
         request.headers["Host"] = url.netloc

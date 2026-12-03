@@ -8,6 +8,11 @@ DOMAIN = "groupware"
 OPTS = [
     cfg.StrOpt("secret-encryption-key", secret=True),
     cfg.IntOpt("sync-interval-seconds", default=300, min=10),
+    cfg.ListOpt(
+        "private-endpoints",
+        default=[],
+        help="Permit private groupware destinations listed as host:port=IP.",
+    ),
 ]
 
 

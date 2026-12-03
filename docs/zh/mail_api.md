@@ -91,7 +91,8 @@ mailbox progress, and SMTP queue.
 The optional `settings.username` defaults to `email`. Both protocols use the
 same login and password. Use `implicit` for TLS from the start of a connection,
 or `starttls` for a connection that requires a TLS upgrade before authentication.
-The endpoint must resolve to public IP addresses and present a trusted certificate.
+Each endpoint must present a trusted certificate and resolve to public IP
+addresses or to [private addresses configured by the operator](#private-groupware-endpoints).
 The worker imports incoming mail and attachments even when SMTP is unavailable.
 The account reports the SMTP error until sending becomes available again.
 IMAP synchronization accepts up to 512 folders and processes bounded batches.
@@ -105,3 +106,23 @@ this read-only field. An absent field in an older event is equivalent to
 The password never appears in an API response or event. Disconnect with
 `{"disabled": true}` and reconnect with `disabled: false` plus a new
 `settings.password`. Pending outgoing mail must finish before disconnecting.
+
+### Private groupware endpoints {#private-groupware-endpoints}
+
+On the Backend, add a file such as
+`/etc/workspace/workspace.conf.d/90-groupware.conf` and restart the Workspace
+Messenger worker. List the exact DNS name, port, and private IP for each service.
+The same setting covers IMAP, SMTP, and CalDAV. An empty list allows public
+addresses only.
+
+```ini
+[groupware]
+private_endpoints = mail.example.org:993=192.168.10.5,mail.example.org:587=192.168.10.5,mail.example.org:443=192.168.10.5
+```
+
+Use lowercase DNS names without a trailing dot. For IPv6, use the compressed
+address and enclose a literal IPv6 **hostname** in brackets, as in
+`[fd00::7]:443=fd00::7`. Add one entry for each private IP returned by DNS for
+the service. Workspace permits explicitly listed RFC 1918 IPv4 and IPv6 unique
+local addresses. TLS still validates the certificate against the original
+hostname.

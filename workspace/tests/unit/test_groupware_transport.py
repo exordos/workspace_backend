@@ -12,7 +12,9 @@ from unittest import mock
 
 import pytest
 import requests
+from oslo_config import cfg
 
+from workspace.common import groupware_opts
 from workspace.services import groupware_calendar
 from workspace.services import groupware_content
 from workspace.services import groupware_mail
@@ -471,6 +473,93 @@ def test_external_protocols_reject_mixed_public_and_internal_dns(monkeypatch, in
         endpoint.connect(10, ssl.create_default_context())
 
     dial.assert_not_called()
+
+
+@pytest.fixture
+def private_endpoints():
+    groupware_opts.register_opts()
+    yield lambda entries: cfg.CONF.set_override(
+        "private_endpoints", entries, group=groupware_opts.DOMAIN
+    )
+    cfg.CONF.clear_override("private_endpoints", group=groupware_opts.DOMAIN)
+
+
+@pytest.mark.parametrize("port", (993, 587))
+def test_mail_connects_to_an_explicitly_configured_private_endpoint(
+    monkeypatch, private_endpoints, port
+):
+    private_endpoints([f"mail.example.test:{port}=192.168.10.5"])
+    host = "Mail.Example.Test"
+    lookup = mock.Mock(return_value=[_address("192.168.10.5", port)])
+    dial = mock.Mock()
+    context = mock.Mock()
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(socket, "create_connection", dial)
+
+    tls = "implicit" if port == 993 else "starttls"
+    result = groupware_network.Endpoint(host, port, tls).connect(10, context)
+
+    lookup.assert_called_once_with(host, port, type=socket.SOCK_STREAM)
+    dial.assert_called_once_with(("192.168.10.5", port), 10)
+    if tls == "implicit":
+        context.wrap_socket.assert_called_once_with(
+            dial.return_value, server_hostname=host
+        )
+        assert result is context.wrap_socket.return_value
+    else:
+        context.wrap_socket.assert_not_called()
+        assert result is dial.return_value
+
+
+@pytest.mark.parametrize(
+    "host,port,addresses",
+    (
+        ("other.example.test", 993, ["192.168.10.5"]),
+        ("mail.example.test", 587, ["192.168.10.5"]),
+        ("mail.example.test", 993, ["192.168.10.5", "192.168.10.6"]),
+        ("mail.example.test", 993, ["127.0.0.1"]),
+        ("mail.example.test", 993, ["169.254.10.5"]),
+    ),
+)
+def test_private_endpoint_rule_does_not_authorize_other_destinations(
+    monkeypatch, private_endpoints, host, port, addresses
+):
+    private_endpoints(
+        [
+            "mail.example.test:993=192.168.10.5",
+            "mail.example.test:993=127.0.0.1",
+            "mail.example.test:993=169.254.10.5",
+        ]
+    )
+    lookup = mock.Mock(return_value=[_address(address, port) for address in addresses])
+    dial = mock.Mock()
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(socket, "create_connection", dial)
+
+    with pytest.raises(groupware_network.EndpointError):
+        groupware_network.Endpoint(host, port).connect(10, mock.Mock())
+
+    dial.assert_not_called()
+
+
+def test_caldav_connects_to_configured_private_ipv6_with_verified_tls(
+    monkeypatch, private_endpoints
+):
+    private_endpoints(["dav.example.test:443=fd00::7"])
+    lookup = mock.Mock(return_value=[_address("fd00::7", 443, socket.AF_INET6)])
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    request = requests.Request(
+        "PROPFIND", "https://dav.example.test/principal/"
+    ).prepare()
+    adapter = groupware_network.HTTPSAdapter()
+    with pytest.raises(groupware_network.EndpointError, match="verified TLS"):
+        adapter.get_connection_with_tls_context(request, False)
+
+    pool = adapter.get_connection_with_tls_context(request, True)
+
+    assert (pool.scheme, pool.host, pool.port) == ("https", "fd00::7", 443)
+    assert pool.conn_kw["server_hostname"] == pool.assert_hostname == "dav.example.test"
+    assert request.headers["Host"] == "dav.example.test"
 
 
 def test_protocol_connect_pins_the_validated_ip_and_keeps_tls_hostname(monkeypatch):

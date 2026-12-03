@@ -45,6 +45,8 @@ worker discovers every calendar that supports events for each account.
 
 Use the server's HTTPS CalDAV address. Redirects can stay on that HTTPS origin.
 If the host redirects to a different origin, use the final CalDAV address.
+For servers on private networks, have the Backend operator
+[configure the CalDAV endpoint](mail_api.md#private-groupware-endpoints).
 Workspace stores the password encrypted and omits it from responses and events.
 The synchronization worker changes `status` to `active` when discovery and the
 first pull succeed. It synchronizes one-time events within a year on either side
