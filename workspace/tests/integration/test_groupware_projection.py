@@ -550,6 +550,71 @@ def test_mail_import_resumes_after_a_bounded_batch(
     assert db.execute(progress, (account_uuid,)).fetchone() == (3 if oversized else 2,)
 
 
+def test_mail_import_saves_bodies_with_nul_and_advances_checkpoint(
+    workspace_api, db, groupware_store, monkeypatch
+):
+    created = workspace_api.post(
+        "/v1/external_accounts/",
+        permissions=ACCOUNT_PERMISSIONS,
+        json={
+            "provider": "imap_smtp",
+            "settings": {
+                "email": "mail@example.test",
+                "imap": {"host": "imap.example.test", "port": 993},
+                "smtp": {"host": "smtp.example.test", "port": 465},
+                "password": "fixture",
+            },
+        },
+    )
+    assert created.status_code == 201
+    account_uuid = created.json()["uuid"]
+    source = email.message.EmailMessage()
+    source["Subject"] = "Message with NUL"
+    source.set_content("Before\x00after é", cte="base64")
+    source.add_alternative("<p>Before\x00after é</p>", subtype="html", cte="base64")
+    mailbox = mock.Mock()
+    mailbox.folders.return_value = [groupware_mail.Folder(b"INBOX", "Inbox", "inbox")]
+    mailbox.select.return_value = 40
+    mailbox.uids.return_value = [1, 2]
+    mailbox.fetch.side_effect = [
+        groupware_mail.Message(1, source.as_bytes(), False, False),
+        groupware_mail.Message(
+            2, b"Subject: Following message\r\n\r\nUntouched", False, False
+        ),
+    ]
+    monkeypatch.setattr(
+        groupware_mail, "open_imap", lambda *args: contextlib.nullcontext(mailbox)
+    )
+    monkeypatch.setattr(
+        groupware_mail, "open_smtp", lambda *args: contextlib.nullcontext()
+    )
+    sync = groupware_sync.Synchronizer(
+        engines.engine_factory.get_engine(), groupware_store, interval=300
+    )
+
+    assert sync.sync_next()
+
+    response = workspace_api.get("/v1/mail/messages/")
+    assert response.status_code == 200
+    messages = {
+        message["subject"]: message["payload"]["parts"] for message in response.json()
+    }
+    assert messages == {
+        "Message with NUL": [
+            {"kind": "text", "content": "Beforeafter é\n"},
+            {"kind": "html", "content": "<p>Beforeafter é</p>\n"},
+        ],
+        "Following message": [{"kind": "text", "content": "Untouched"}],
+    }
+    assert db.execute(
+        """SELECT uid_validity, last_uid
+           FROM groupware_mailbox_progress JOIN m_mail_folders
+             ON m_mail_folders.uuid = groupware_mailbox_progress.folder_uuid
+           WHERE external_account_uuid = %s""",
+        (account_uuid,),
+    ).fetchone() == (40, 2)
+
+
 @pytest.mark.parametrize(
     "create_result", ("etag", "read_failed", "rolled_back", "imported")
 )

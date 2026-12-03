@@ -49,9 +49,11 @@ def _addresses(message: email.message.EmailMessage, field: str) -> list[str]:
 def _body_text(part: email.message.MIMEPart) -> str:
     data = typing.cast(bytes, part.get_payload(decode=True)) or b""
     try:
-        return data.decode(part.get_content_charset() or "utf-8", errors="replace")
+        text = data.decode(part.get_content_charset() or "utf-8", errors="replace")
     except LookupError:
-        return data.decode("utf-8", errors="replace")
+        text = data.decode("utf-8", errors="replace")
+    # PostgreSQL JSONB cannot store NUL in a text value.
+    return text.replace("\x00", "")
 
 
 def parse_mail(data: bytes, *, body_sections_only: bool = False) -> IncomingMail:

@@ -95,6 +95,8 @@ The endpoint must resolve to public IP addresses and present a trusted certifica
 The worker imports incoming mail and attachments even when SMTP is unavailable.
 The account reports the SMTP error until sending becomes available again.
 IMAP synchronization accepts up to 512 folders and processes bounded batches.
+Workspace removes NUL characters from decoded text and HTML during import so
+the affected message and the rest of the batch can be saved.
 When the provider reports a message larger than 16 MiB, Workspace imports the
 headers and supported text and HTML sections within the byte budget. For
 omitted files, the message and its realtime snapshot expose
