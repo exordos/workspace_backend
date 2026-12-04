@@ -122,17 +122,21 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
     }
     assert {item["subject"] for item in messages} == {"sample"}
     assert all("provider_identity" not in item for item in messages)
-    attachments = set()
+    attachments = {}
     for item in messages:
         inline_urn = item["payload"]["inline_images"]["picture@example.test"]
-        assert inline_urn in item["attachment_urns"]
-        assert len(item["attachment_urns"]) == 2
-        attachments.update(
-            urn.removeprefix("urn:file:") for urn in item["attachment_urns"]
-        )
+        attachment_urns = set(item["attachment_urns"])
+        assert len(attachment_urns) == 2
+        assert inline_urn in attachment_urns
+        for urn in attachment_urns:
+            attachment = urn.removeprefix("urn:file:")
+            assert attachment not in attachments
+            attachments[attachment] = (
+                b"inline-image" if urn == inline_urn else b"attachment"
+            )
     assert len(attachments) == 4
     other_user = uuid.uuid4()
-    for attachment in attachments:
+    for attachment, expected_bytes in attachments.items():
         assert workspace_api.get(f"/v1/messenger/files/{attachment}").status_code == 200
         assert (
             workspace_api.get(
@@ -140,7 +144,7 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
             ).status_code
             == 404
         )
-        assert file_storage.read_workspace_file(uuid.UUID(attachment)) == b"attachment"
+        assert file_storage.read_workspace_file(uuid.UUID(attachment)) == expected_bytes
     calendars = workspace_api.get("/v1/calendar/calendars/").json()
     assert len(calendars) == 3
     assert sum(item["external_account_uuid"] == str(work) for item in calendars) == 2
