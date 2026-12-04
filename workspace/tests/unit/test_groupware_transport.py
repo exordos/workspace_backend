@@ -415,6 +415,24 @@ def test_multipart_mail_preserves_text_html_and_attachment_bytes():
     )
 
 
+def test_multipart_mail_preserves_unnamed_inline_image_from_related_body():
+    message = email.message.EmailMessage()
+    message.set_content("Plain message")
+    message.add_alternative('<p><img src="cid:image@example.org"></p>', subtype="html")
+    html = message.get_body(preferencelist=("html",))
+    html.add_related(b"image-data", "image", "png", cid="<image@example.org>")
+    message.add_attachment(
+        b"regular-image", "image", "png", filename="other.png", cid="<other@example.org>"
+    )
+
+    parsed = groupware_content.parse_mail(message.as_bytes())
+    assert len(parsed.attachments) == 2
+    assert parsed.attachments[0].body == b"image-data"
+    assert parsed.attachments[0].content_id == "image@example.org"
+    assert parsed.attachments[1].name == "other.png"
+    assert parsed.attachments[1].content_id is None
+
+
 def test_event_projects_floating_and_all_day_dates_in_calendar_timezone():
     prefix = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:work-event\r\n"
     suffix = "\r\nSUMMARY:Встреча\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"

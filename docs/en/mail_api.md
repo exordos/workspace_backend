@@ -40,6 +40,13 @@ or message. `payload` contains a typed array of body parts.
 }
 ```
 
+Imported messages can additionally include `payload.inline_images`, a map
+from a MIME Content-ID (without angle brackets) to its owner-scoped
+`urn:file:<file_uuid>`. Each mapped file is also listed in
+`attachment_urns`. A `cid:` image without a mapping is unavailable and
+must not trigger an external request. The map can be empty or absent on
+messages imported by an older server or without the related attachments.
+
 A single body part uses the same array. Text and HTML can represent the same
 body in two formats. A draft may start with an empty `parts` array.
 

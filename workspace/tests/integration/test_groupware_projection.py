@@ -71,6 +71,12 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
     source["From"] = "sender@example.test"
     source["Subject"] = "sample"
     source.set_content("hello")
+    source.add_alternative(
+        '<p><img src="cid:picture@example.test"></p>', subtype="html"
+    )
+    source.get_body(preferencelist=("html",)).add_related(
+        b"inline-image", "image", "png", cid="<picture@example.test>"
+    )
     source.add_attachment(
         b"attachment", "application", "octet-stream", filename="sample.bin"
     )
@@ -116,10 +122,15 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
     }
     assert {item["subject"] for item in messages} == {"sample"}
     assert all("provider_identity" not in item for item in messages)
-    attachments = {
-        item["attachment_urns"][0].removeprefix("urn:file:") for item in messages
-    }
-    assert len(attachments) == 2
+    attachments = set()
+    for item in messages:
+        inline_urn = item["payload"]["inline_images"]["picture@example.test"]
+        assert inline_urn in item["attachment_urns"]
+        assert len(item["attachment_urns"]) == 2
+        attachments.update(
+            urn.removeprefix("urn:file:") for urn in item["attachment_urns"]
+        )
+    assert len(attachments) == 4
     other_user = uuid.uuid4()
     for attachment in attachments:
         assert workspace_api.get(f"/v1/messenger/files/{attachment}").status_code == 200

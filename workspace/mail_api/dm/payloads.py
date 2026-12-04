@@ -29,6 +29,11 @@ class MultipartPayload(types_dynamic.AbstractKindModel):
 
     parts = properties.property(types.TypedList(PART_TYPE), required=True)
 
+    # Per-message lookup for MIME-related image parts, not external URLs.
+    inline_images = properties.property(
+        types.TypedDict(types.String(min_length=1, max_length=128)), default=dict
+    )
+
 
 PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
     types_dynamic.KindModelType(MultipartPayload),

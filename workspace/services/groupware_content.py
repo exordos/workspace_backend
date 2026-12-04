@@ -23,6 +23,7 @@ class Attachment:
     name: str
     content_type: str
     body: bytes = dataclasses.field(repr=False)
+    content_id: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +57,47 @@ def _body_text(part: email.message.MIMEPart) -> str:
     return text.replace("\x00", "")
 
 
+_INLINE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
+
+
+def _related_body_images(
+    message: email.message.EmailMessage, html_body: email.message.MIMEPart | None
+) -> dict[int, str]:
+    if html_body is None:
+        return {}
+    # Only associate direct image siblings in the selected HTML body's related
+    # container. A forwarded email or another alternative can reuse an ID.
+    stack = [(message, None)]
+    while stack:
+        part, related = stack.pop()
+        if part is html_body:
+            if related is None:
+                return {}
+            images: dict[str, int | None] = {}
+            for item in related.iter_parts():
+                if (
+                    item.is_attachment()
+                    or item.get_content_type() not in _INLINE_IMAGE_TYPES
+                ):
+                    continue
+                header = str(item.get("Content-ID", "")).strip()
+                if not (header.startswith("<") and header.endswith(">")):
+                    continue
+                cid = header[1:-1]
+                if not 0 < len(cid) <= 255 or any(
+                    not 33 <= ord(char) <= 126 or char in "<>" for char in cid
+                ):
+                    continue
+                # An ambiguous ID must not resolve to a different image.
+                images[cid] = None if cid in images else id(item)
+            return {part_id: cid for cid, part_id in images.items() if part_id is not None}
+        if part.get_content_maintype() == "multipart":
+            if part.get_content_subtype() == "related":
+                related = part
+            stack.extend((child, related) for child in part.iter_parts())
+    return {}
+
+
 def parse_mail(data: bytes, *, body_sections_only: bool = False) -> IncomingMail:
     parsed = typing.cast(
         email.message.EmailMessage,
@@ -63,14 +105,14 @@ def parse_mail(data: bytes, *, body_sections_only: bool = False) -> IncomingMail
     )
     parts: list[mail_payloads.TextPart | mail_payloads.HtmlPart] = []
     bodies: collections.abc.Iterator[email.message.MIMEPart]
+    related_images = {}
     if body_sections_only:
         bodies = parsed.iter_parts()
     else:
-        bodies = (
-            part
-            for subtype in ("plain", "html")
-            if (part := parsed.get_body(preferencelist=(subtype,))) is not None
-        )
+        plain = parsed.get_body(preferencelist=("plain",))
+        html = parsed.get_body(preferencelist=("html",))
+        related_images = _related_body_images(parsed, html)
+        bodies = (part for part in (plain, html) if part is not None)
     for part in bodies:
         if part.get_content_subtype() == "plain":
             parts.append(mail_payloads.TextPart(content=_body_text(part)))
@@ -82,9 +124,12 @@ def parse_mail(data: bytes, *, body_sections_only: bool = False) -> IncomingMail
         if not isinstance(content, bytes):
             continue
         name = part.get_filename()
-        if name is not None or part.is_attachment():
+        content_id = related_images.get(id(part))
+        if name is not None or part.is_attachment() or content_id is not None:
             attachments.append(
-                Attachment(name or "attachment", part.get_content_type(), content)
+                Attachment(
+                    name or "attachment", part.get_content_type(), content, content_id
+                )
             )
     date = parsed["Date"]
     sent_at = (

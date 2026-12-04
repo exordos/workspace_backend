@@ -126,6 +126,11 @@ class AccountProjection:
                 matching = self._match_outgoing(folder, parsed, identity)
                 if matching is not None:
                     return matching
+            attachment_urns, inline_images = self._attachments(
+                resource_uuid, parsed.attachments
+            )
+            if inline_images:
+                parsed.payload.inline_images = inline_images
             resource = mail_models.MailMessage(
                 **self._values(resource_uuid),
                 external_account_uuid=self._account.uuid,
@@ -135,7 +140,7 @@ class AccountProjection:
                 cc_addresses=parsed.cc_addresses,
                 subject=parsed.subject,
                 payload=parsed.payload,
-                attachment_urns=self._attachments(resource_uuid, parsed.attachments),
+                attachment_urns=attachment_urns,
                 attachments_not_loaded=incoming.attachments_not_loaded,
                 sent_at=parsed.sent_at,
                 read=incoming.read,
@@ -205,8 +210,9 @@ class AccountProjection:
 
     def _attachments(
         self, message_uuid: uuid.UUID, attachments: list[groupware_content.Attachment]
-    ) -> list[str]:
+    ) -> tuple[list[str], dict[str, str]]:
         urns = []
+        inline_images = {}
         for index, attachment in enumerate(attachments):
             digest = hashlib.sha256(attachment.body).hexdigest()
             file_uuid = uuid.uuid5(message_uuid, f"attachment:{index}:{digest}")
@@ -253,8 +259,11 @@ class AccountProjection:
                 storage_id=location.storage_id,
                 storage_object_id=location.storage_object_id,
             )
-            urns.append(f"urn:file:{file_uuid}")
-        return urns
+            urn = f"urn:file:{file_uuid}"
+            urns.append(urn)
+            if attachment.content_id is not None:
+                inline_images[attachment.content_id] = urn
+        return urns, inline_images
 
     def calendar(
         self, incoming: groupware_calendar.Calendar
