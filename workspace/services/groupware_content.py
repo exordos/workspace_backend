@@ -67,7 +67,9 @@ def _related_body_images(
         return {}
     # Only associate direct image siblings in the selected HTML body's related
     # container. A forwarded email or another alternative can reuse an ID.
-    stack = [(message, None)]
+    stack: list[tuple[email.message.MIMEPart, email.message.MIMEPart | None]] = [
+        (message, None)
+    ]
     while stack:
         part, related = stack.pop()
         if part is html_body:
