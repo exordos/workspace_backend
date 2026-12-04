@@ -1,6 +1,6 @@
-# Genesis Workspace Backend
+# Exordos Workspace Backend
 
-Backend services for **Genesis Workspace Messenger**. The public Messenger API
+Backend services for **Exordos Workspace Messenger**. The public Messenger API
 is IAM-authenticated and preserves the existing REST and realtime contracts.
 Canonical Messenger persistence is PostgreSQL.
 
