@@ -3,6 +3,7 @@
 
 import concurrent.futures
 import io
+import json
 import threading
 import uuid as sys_uuid
 
@@ -249,6 +250,102 @@ def test_send_creates_one_durable_intent_in_the_request_transaction(
     )
     assert legacy_send.status_code == 200, legacy_send.text
     assert legacy_send.json()["delivery_status"] == "queued"
+
+
+def test_guarded_send_waits_for_owner_edit_and_rejects_stale_revision(
+    workspace_api, db, monkeypatch
+):
+    account_uuid = str(sys_uuid.uuid4())
+    account = workspace_api.post(
+        EXTERNAL_ACCOUNTS,
+        permissions=EXTERNAL_ACCOUNT_PERMISSIONS,
+        json={
+            "uuid": account_uuid,
+            "provider": "mail",
+            "settings": {"email": "sender@example.test", "api_key": "fixture-only"},
+            "status": "active",
+        },
+    )
+    assert account.status_code == 201, account.text
+    folder = _folder(workspace_api, external_account_uuid=account_uuid)
+    draft = _message(workspace_api, folder["uuid"])
+    draft_path = MAIL_DRAFTS + draft["uuid"]
+    send_path = draft_path + "/actions/send/invoke"
+    revision = draft["updated_at"]
+    checked_revision = threading.Event()
+    release_edit = threading.Event()
+    send_has_account_lock = threading.Event()
+    check_revision = application_services._check_draft_revision
+    lock_account = application_services._account
+
+    def hold_edit(row, expected):
+        if not checked_revision.is_set():
+            checked_revision.set()
+            assert release_edit.wait(timeout=8)
+        return check_revision(row, expected)
+
+    def signal_account_lock(*args, **kwargs):
+        account = lock_account(*args, **kwargs)
+        if kwargs.get("locked"):
+            send_has_account_lock.set()
+        return account
+
+    monkeypatch.setattr(application_services, "_check_draft_revision", hold_edit)
+    monkeypatch.setattr(application_services, "_account", signal_account_lock)
+    app = conftest.build_test_wsgi_application()
+
+    def request(method, path, body, *, owner, headers=None):
+        return webob.Request.blank(
+            path,
+            method=method,
+            content_type="application/json",
+            body=json.dumps(body).encode(),
+            headers={
+                conftest.HEADER_PROJECT: workspace_api.project_id,
+                conftest.HEADER_USER: owner,
+                **(headers or {}),
+            },
+        ).get_response(app)
+
+    owner = workspace_api.user_uuid
+    other = str(sys_uuid.uuid4())
+    match = {"If-Match": f'"{revision}"'}
+    guarded_send = {"expected_updated_at": revision}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        edit = pool.submit(
+            request,
+            "PUT",
+            draft_path,
+            {"subject": "Concurrent edit"},
+            owner=owner,
+            headers=match,
+        )
+        try:
+            assert checked_revision.wait(timeout=8)
+            send = pool.submit(request, "POST", send_path, guarded_send, owner=owner)
+            assert send_has_account_lock.wait(timeout=8)
+            foreign_edit = request(
+                "PUT",
+                draft_path,
+                {"subject": "Different owner"},
+                owner=other,
+                headers=match,
+            )
+            foreign_send = request("POST", send_path, guarded_send, owner=other)
+            assert foreign_edit.status_code == foreign_send.status_code == 404
+        finally:
+            release_edit.set()
+        edited = edit.result(timeout=8)
+        refused = send.result(timeout=8)
+
+    assert edited.status_code == 200
+    assert refused.status_code == 412
+    assert workspace_api.get(draft_path).json()["subject"] == "Concurrent edit"
+    assert workspace_api.get(MAIL_MESSAGES + draft["uuid"]).status_code == 404
+    assert db.execute(
+        "SELECT count(*) FROM mail_outgoing_intents WHERE message_uuid = %s",
+        (draft["uuid"],),
+    ).fetchone() == (0,)
 
 
 def test_owner_file_urn_is_private_and_can_be_attached_to_a_draft(
