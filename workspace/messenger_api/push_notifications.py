@@ -160,4 +160,5 @@ def apns_payload(snapshot: str, priority: str) -> str:
     aps: dict[str, object] = {"content-available": 1}
     if priority == "high":
         aps.update(alert={"loc-key": "workspace_push_new_message"}, sound="default")
+        aps["mutable-content"] = 1
     return _compact_json({"aps": aps, "workspace": json.loads(snapshot)})

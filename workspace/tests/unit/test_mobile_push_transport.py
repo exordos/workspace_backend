@@ -207,6 +207,7 @@ def test_apns_event_uses_own_token_for_submission_and_status(notification_http):
             "content-available": 1,
             "alert": {"loc-key": "workspace_push_new_message"},
             "sound": "default",
+            "mutable-content": 1,
         },
         "workspace": json.loads(snapshot),
     }
