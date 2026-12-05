@@ -6,8 +6,8 @@ import collections.abc
 import typing
 import uuid as sys_uuid
 
-from oslo_config import cfg
 import requests
+from oslo_config import cfg
 from restalchemy.common import exceptions as ra_exc
 
 
@@ -34,9 +34,10 @@ def filter_events(
 def get_members(token: str, project_id: sys_uuid.UUID) -> frozenset[sys_uuid.UUID]:
     try:
         iam_base, _ = cfg.CONF.iam.iam_endpoint.rsplit("/clients/", 1)
-        url = f"{iam_base}/projects/{project_id}/actions/get_member_uuids"
+        url = f"{iam_base}/projects/{project_id}/members/"
         response = requests.get(
             url,
+            params={"fields": "uuid"},
             headers={"Authorization": f"Bearer {token}"},
             allow_redirects=False,
             timeout=5,
@@ -45,9 +46,10 @@ def get_members(token: str, project_id: sys_uuid.UUID) -> frozenset[sys_uuid.UUI
             return frozenset()
         if response.status_code != 200:
             raise ProjectDirectoryUnavailable()
-        return frozenset(
-            sys_uuid.UUID(value) for value in response.json()["user_uuids"]
-        )
+        members = response.json()
+        if not isinstance(members, list):
+            raise ProjectDirectoryUnavailable()
+        return frozenset(sys_uuid.UUID(str(member["uuid"])) for member in members)
     except (requests.RequestException, ValueError, TypeError, KeyError) as error:
         raise ProjectDirectoryUnavailable() from error
 
