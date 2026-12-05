@@ -382,8 +382,9 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 
 Zulip connection verification creates a deterministic imported user with
 `source="hidden"`, including for the first account connected to a server.
-Hidden users remain available by UUID and are excluded from user collection
-responses. An existing imported external account is rebound to the connecting
+Hidden authors remain available through readable messages. The project
+directory includes only IAM members. An existing imported external account is
+rebound to the connecting
 IAM user without changing its UUID or bridge references; an account already
 owned by another real user cannot be claimed. Unbinding returns ownership to
 the imported profile and restores `source="zulip"`. User synchronization keeps
