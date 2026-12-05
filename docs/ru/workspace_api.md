@@ -382,8 +382,9 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 
 Zulip connection verification creates a deterministic imported user with
 `source="hidden"`, including for the first account connected to a server.
-Hidden users remain available by UUID and are excluded from user collection
-responses. An existing imported external account is rebound to the connecting
+Hidden authors remain available through readable messages. The project
+directory includes only IAM members. An existing imported external account is
+rebound to the connecting
 IAM user without changing its UUID or bridge references; an account already
 owned by another real user cannot be claimed. Unbinding returns ownership to
 the imported profile and restores `source="zulip"`. User synchronization keeps
@@ -2049,8 +2050,11 @@ GET /api/workspace/v1/events/?epoch_version%3E=<last_epoch_version>&epoch_genera
 
 ## Workspace Пользователи
 
-Workspace пользователи хранятся в `m_workspace_users`. маршрут является глобальным, а
-чем в рамках проекта.
+Профили Workspace хранятся в `m_workspace_users`. Каталог выдаёт существующие
+профили с действующим IAM-биндингом в проекте из токена запрашивающего.
+Запрашивающему также нужен биндинг в этом проекте. Глобального биндинга
+недостаточно. Фильтр применяется до поиска и пагинации. Если IAM временно
+недоступен, каталог возвращает 503.
 
 The compatibility routes `/api/workspace/v1/messenger/me/` and
 `/api/workspace/v1/messenger/users/` (including user lookups and actions)
@@ -2068,9 +2072,10 @@ Workspace статус, аватар и поля присутствия.
 IAM идентичности проецируются лениво. вызов `/me/` или запрос текущего
 пользователь через `/users/{user_uuid}` создает или обновляет этот пользователь Workspace
 Проекция; перечисление `/users/` не с нетерпением импортирует каждый IAM счет.
-`GET /users/{other_user_uuid}` поиск является только проекцией: он не импортирует
-что IAM идентичность и возвращает не найден, пока другой пользователь не был
-материализованы собственной аутентифицированной Workspace деятельностью.
+`GET /users/{other_user_uuid}` читает готовый профиль и возвращает 404, если
+биндинг в проекте отозван или профиль ещё отсутствует.
+В доступном сообщении и его событиях может быть `author_profile` с полями
+`display_name` и `avatar`. Это работает для бывших участников и внешних авторов.
 
 Когда текущий пользователь IAM запрашивает свой собственный UUID, API материализуется или
 обновляет проекцию идентичности IAM перед возвратом.
@@ -2118,8 +2123,11 @@ Content-Type: application/json
 Автентифицированный пользователь может обновлять только свой собственный `user_uuid`.
 Показано состояние и текущее время в`last_ping_at`- Необязательно .`emoji`и
 Поля `text` хранятся как `status_emoji` и `status_text`; необязательное исключение
-Поле сохраняют предыдущие значения, и явно `null` очищает их. Workspace работник мессенджера отмечает устаревших пользователей в автономном режиме и излучает события `user.updated` с полным пользователем
-Снимки, включая `avatar`, для всех пользователей Workspace в каждом проекте.
+Пропущенные поля сохраняют значения. Явное `null` очищает поле. Когда
+пользователь давно не присылал сигнал, мессенджер переводит его в `offline`.
+При чтении событий через REST и WebSocket полный профиль в `user.updated`
+получают пользователи, у которых, как и у автора профиля, есть действующий
+биндинг в проекте.
 
 Загрузка аватара - это атомное действие собственного пользователя:
 

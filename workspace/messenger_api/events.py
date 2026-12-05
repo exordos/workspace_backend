@@ -30,6 +30,7 @@ from restalchemy.dm import filters as dm_filters
 
 from workspace.common import mutation_journal_opts
 from workspace.messenger_api import publication
+from workspace.messenger_api.api import author_profiles
 from workspace.messenger_api.api import poll_reads
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import base
@@ -1651,6 +1652,7 @@ def get_events_after(
                 epoch_generation=epoch_generation,
                 limit=limit,
             )
+        author_profiles.hydrate_events(events)
     return events
 
 

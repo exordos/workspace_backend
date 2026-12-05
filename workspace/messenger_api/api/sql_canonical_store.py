@@ -58,7 +58,7 @@ _RECIPIENT_POLL_PREVIEWS_SQL = """
 """
 
 BOUNDED_VISIBLE_EVENTS_SQL = f"""
-    WITH direct_events AS (
+    WITH directory AS (SELECT %s::text[] AS members), direct_events AS (
         SELECT
             event."epoch_version", event."uuid", event."project_id",
             event."user_uuid", event."payload", event."created_at",
@@ -69,8 +69,11 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
         WHERE event."project_id" = %s
           AND event."user_uuid" = %s
           AND event."epoch_version" > %s
-
-
+          AND (
+              event."object_type" <> 'user'
+              OR (SELECT members FROM directory) IS NULL
+              OR event."payload"->>'uuid' = ANY((SELECT members FROM directory)::text[])
+          )
           AND (
               NOT EXISTS (
                   SELECT 1
@@ -140,7 +143,11 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
     broadcast_events AS (
         SELECT event.*
         FROM broadcast_payloads AS event
-        WHERE TRUE
+        WHERE (
+              event."object_type" <> 'user'
+              OR (SELECT members FROM directory) IS NULL
+              OR event."payload"->>'uuid' = ANY((SELECT members FROM directory)::text[])
+          )
           AND (
               NOT EXISTS (
                   SELECT 1
@@ -411,6 +418,8 @@ class SQLCanonicalReadStore:
         resource: str,
         filters: dict[str, typing.Any],
     ) -> typing.Any:
+        if resource == "users":
+            return filters
         result = filters.copy()
         model = RESOURCE_MODELS[resource]
         properties = model.properties.properties
@@ -630,6 +639,7 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
         order_by: dict[str, str] | None = None,
         epoch_generation: str | None = None,
         limit: int | None = None,
+        directory_member_uuids: frozenset[sys_uuid.UUID] | None = None,
     ) -> list[dict[str, typing.Any]]:
         return PostgresEventStore(
             self.project_uuid,
@@ -639,6 +649,7 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
             order_by=order_by,
             epoch_generation=epoch_generation,
             limit=limit,
+            directory_member_uuids=directory_member_uuids,
         )
 
     @staticmethod
@@ -973,11 +984,12 @@ class PostgresEventStore:
         order_by: dict[str, str] | None = None,
         epoch_generation: str | None = None,
         limit: int | None = None,
+        directory_member_uuids: frozenset[sys_uuid.UUID] | None = None,
     ) -> list[dict[str, typing.Any]]:
         after, clauses = self._after_epoch_version(filters)
         self._validate_event_cursor(after, epoch_generation)
         if (
-            set(filters) == {"epoch_version"}
+            set(filters) <= {"epoch_version"}
             and (order_by is None or order_by == {"epoch_version": "asc"})
             and limit is not None
         ):
@@ -985,6 +997,9 @@ class PostgresEventStore:
             events = session.execute(
                 BOUNDED_VISIBLE_EVENTS_SQL,
                 (
+                    None
+                    if directory_member_uuids is None
+                    else list(map(str, directory_member_uuids)),
                     self.project_uuid,
                     self.user_uuid,
                     after,
@@ -1012,6 +1027,17 @@ class PostgresEventStore:
                     "epoch_version": dm_filters.GT(after),
                 }
             )
+            if directory_member_uuids is not None:
+                scoped_filters = dm_filters.AND(
+                    scoped_filters,
+                    dm_filters.OR(
+                        {"object_type": dm_filters.NE("user")},
+                        *(
+                            {"payload": dm_filters.JSONFields({"uuid": str(user_uuid)})}
+                            for user_uuid in directory_member_uuids
+                        ),
+                    ),
+                )
             events = models.WorkspaceVisibleEvent.objects.get_all(
                 filters=scoped_filters,
                 order_by=order_by or {"epoch_version": "asc"},

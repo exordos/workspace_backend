@@ -23,6 +23,7 @@ from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 from restalchemy.openapi import constants as oa_c
 from restalchemy.openapi import utils as oa_utils
+from restalchemy.storage import exceptions as storage_exc
 import webob
 from webob import multidict
 
@@ -32,7 +33,9 @@ from workspace.messenger_api import application_services
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
 from workspace.messenger_api import file_storage
+from workspace.messenger_api import project_directory
 from workspace.messenger_api import topic_summarization
+from workspace.messenger_api.api import author_profiles
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import external_models
 from workspace.messenger_api.dm import helpers
@@ -974,7 +977,8 @@ class WorkspaceMessageController(StoreResourceController):
         convert_underscore=False,
         fields_permissions=ra_field_permissions.FieldsPermissions(
             fields={
-                "poll_state": {ra_constants.ALL: ra_field_permissions.Permissions.RO}
+                "author_profile": {ra_constants.ALL: ra_field_permissions.Permissions.RO},
+                "poll_state": {ra_constants.ALL: ra_field_permissions.Permissions.RO},
             }
         ),
         process_filters=True,
@@ -994,8 +998,8 @@ class WorkspaceMessageController(StoreResourceController):
             return {"uuid": db.resolve_message_uuid(identifier)}
 
     def _is_queryable_field(self, model_field_name: str) -> bool:
-        # poll_state is personalized after the SQL page has been selected.
-        return model_field_name != "poll_state" and super()._is_queryable_field(
+        # These fields are attached after selecting the accessible messages.
+        return model_field_name not in {"author_profile", "poll_state"} and super()._is_queryable_field(
             model_field_name
         )
 
@@ -1043,6 +1047,10 @@ class WorkspaceMessageController(StoreResourceController):
     def _create_response(
         self, body: typing.Any, status: typing.Any, headers: typing.Any
     ) -> typing.Any:
+        if isinstance(body, list):
+            author_profiles.hydrate(body)
+        elif isinstance(body, dict) and "author_uuid" in body:
+            author_profiles.hydrate([body])
         if self._pagination_limit:
             headers[self._header_page_limit] = str(self._pagination_limit)
             if self._message_page_has_more:
@@ -1274,18 +1282,22 @@ class WorkspaceEventController(StoreResourceController):
         filters, order_by = self._store_query(filters, order_by)
         limit = self._pagination_limit or None
         fetch_limit = limit + 1 if limit is not None else None
-        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
-            epoch_generation = getattr(self, "_epoch_generation", None)
-            if epoch_generation is None:
-                result = db.events_after(filters, order_by, limit=fetch_limit)
-            else:
-                result = db.events_after(
-                    filters,
-                    order_by,
-                    epoch_generation=epoch_generation,
-                    limit=fetch_limit,
-                )
-        return self._paginate_result(result)
+        project_id = self._get_project_id()
+        members = project_directory.event_members(
+            self.get_context().iam_context.token_info.token,
+            project_id,
+        )
+        with api_store.open_event_store(project_id, self._get_user_uuid()) as db:
+            result = db.events_after(
+                filters,
+                order_by,
+                epoch_generation=getattr(self, "_epoch_generation", None),
+                limit=fetch_limit,
+                directory_member_uuids=members,
+            )
+        page = self._paginate_result(result)
+        author_profiles.hydrate_events(page)
+        return page
 
 
 class WorkspaceEpochController(StoreResourceController):
@@ -1672,8 +1684,22 @@ class WorkspaceUserController(StoreResourceController):
         process_filters=True,
     )
 
+    def _project_members(self) -> frozenset[sys_uuid.UUID]:
+        return project_directory.get_members(
+            self.get_context().iam_context.token_info.token,
+            self._get_project_id(),
+        )
+
+    def _store_query(self, filters: typing.Any, order_by: typing.Any) -> typing.Any:
+        page_filters, order_by = super()._store_query({}, order_by)
+        scoped = dm_filters.AND(
+            filters, page_filters, {"uuid": dm_filters.In(self._project_members())}
+        )
+        return scoped, order_by
+
     def get(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
         del kwargs
+        target_uuid = typing.cast(sys_uuid.UUID, uuid)
         with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
             if uuid == self._get_user_uuid():
                 iam_user = (
@@ -1688,10 +1714,13 @@ class WorkspaceUserController(StoreResourceController):
                         "email": iam_user.email,
                     }
                 )
-            return db.get_resource(
-                self.resource_name,
-                typing.cast(sys_uuid.UUID, uuid),
-            )
+            else:
+                if target_uuid not in self._project_members():
+                    raise storage_exc.RecordNotFound(
+                        model=models.WorkspaceUser.__name__,
+                        filters={"uuid": target_uuid},
+                    )
+            return db.get_resource(self.resource_name, target_uuid)
 
     @staticmethod
     def _resource_value(resource: typing.Any, name: typing.Any) -> typing.Any:

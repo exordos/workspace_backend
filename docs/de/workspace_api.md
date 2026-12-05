@@ -382,8 +382,9 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 
 Zulip connection verification creates a deterministic imported user with
 `source="hidden"`, including for the first account connected to a server.
-Hidden users remain available by UUID and are excluded from user collection
-responses. An existing imported external account is rebound to the connecting
+Hidden authors remain available through readable messages. The project
+directory includes only IAM members. An existing imported external account is
+rebound to the connecting
 IAM user without changing its UUID or bridge references; an account already
 owned by another real user cannot be claimed. Unbinding returns ownership to
 the imported profile and restores `source="zulip"`. User synchronization keeps
@@ -2051,8 +2052,11 @@ Daten werden nicht gelöscht.
 
 ## Workspace Benutzer
 
-Workspace Benutzer werden in `m_workspace_users` gespeichert.
-Die Kommission hat die Kommission aufgefordert,
+Workspace-Profile werden in `m_workspace_users` gespeichert. Der Katalog
+enthält vorhandene Profile mit einer IAM-Rollenbindung im Projekt des Tokens.
+Der Aufrufer benötigt ebenfalls eine Rollenbindung in diesem Projekt. Die
+Mitgliedschaft wird vor Suche und Paginierung geprüft. Ist IAM nicht
+erreichbar, liefert der Katalog 503 zurück.
 
 The compatibility routes `/api/workspace/v1/messenger/me/` and
 `/api/workspace/v1/messenger/users/` (including user lookups and actions)
@@ -2070,9 +2074,11 @@ Workspace Status, Avatar und Anwesenheitsfelder.
 IAMDie Identitäten werden faul projiziert.`/me/`oder die aktuelle
 Benutzer durch `/users/{user_uuid}` erstellt oder aktualisiert die Benutzer Workspace
 Projektion; Auflistung`/users/`Ich habe nicht die nötige Zeit, um zu lernen.IAMEin
-`GET /users/{other_user_uuid}` Suche ist nur projizierbar: es importiert nicht
-dass IAM Identität und nicht gefunden wird, bis der andere Benutzer gefunden wurde
-Die Autorität der Menschen ist durch ihre eigenen Autentisierung verwirklicht worden .WorkspaceAktivität.
+`GET /users/{other_user_uuid}` gibt 404 zurück, wenn das Profil oder die
+Rollenbindung im Projekt fehlt.
+Lesbare Nachrichten und ihre Ereignisse können `author_profile` mit
+`display_name` und `avatar` enthalten. Das gilt auch für ehemalige Mitglieder
+und externe Autoren.
 
 Wenn der aktuelle IAM Benutzer seine eigene UUID anfordert, wird die API verwirklicht oder
 Die IAM Identitätsprojektion wird vor der Rückgabe aktualisiert.
@@ -2120,8 +2126,9 @@ Content-Type: application/json
 Der authentifizierte Benutzer kann nur seine eigene `user_uuid` aktualisieren.
 der bereitgestellte Status und der aktuelle Zeitpunkt in`last_ping_at`- Optional .`emoji`und
 `text` Felder werden als `status_emoji` und `status_text` gespeichert; nicht erwünscht
-Die vorherigen Werte bleiben bei den Feldern und sind explizit.`null`- Das macht sie sauber.WorkspaceDer Messenger-Mitarbeiter markiert veraltete Benutzer offline und sendet`user.updated`Ereignisse mit vollen Benutzern
-Schnappschüsse, einschließlich `avatar`, für alle Workspace-Benutzer in jedem Projekt.
+Nicht angegebene Felder behalten ihren Wert. Ein explizites `null` leert das
+Feld. REST und WebSocket liefern das volle `user.updated`-Profil nur, wenn
+Aufrufer und Benutzer eine aktuelle Rollenbindung im Projekt haben.
 
 Avatar-Upload ist eine atomare eigene Benutzeraktion:
 
