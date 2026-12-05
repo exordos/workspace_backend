@@ -21,7 +21,6 @@ from workspace.messenger_api.api import outgoing
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import file_storage
-from workspace.messenger_api.api import author_profiles
 from workspace.messenger_api.api import resource_projection
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import helpers
@@ -1057,14 +1056,6 @@ class PostgresEventStore:
                 result = [event for event in result if event["epoch_version"] <= value]
             else:
                 result = [event for event in result if event["epoch_version"] == value]
-        author_profiles.hydrate(
-            [
-                event["payload"]
-                for event in result
-                if event.get("object_type") == "message"
-                and event["action"] in {"created", "updated", "read"}
-            ]
-        )
         return result
 
     def _pack_visible_events(

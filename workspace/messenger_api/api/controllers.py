@@ -1295,7 +1295,9 @@ class WorkspaceEventController(StoreResourceController):
                 limit=fetch_limit,
                 directory_member_uuids=members,
             )
-        return self._paginate_result(result)
+        page = self._paginate_result(result)
+        author_profiles.hydrate_events(page)
+        return page
 
 
 class WorkspaceEpochController(StoreResourceController):

@@ -30,3 +30,14 @@ def hydrate(messages: list[dict[str, typing.Any]]) -> None:
         profile = profiles.get(str(message["author_uuid"]))
         if profile is not None:
             message["author_profile"] = profile
+
+
+def hydrate_events(events: list[dict[str, typing.Any]]) -> None:
+    hydrate(
+        [
+            event["payload"]
+            for event in events
+            if event.get("object_type") == "message"
+            and event["action"] in {"created", "updated", "read"}
+        ]
+    )
