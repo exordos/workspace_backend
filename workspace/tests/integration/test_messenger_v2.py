@@ -313,6 +313,49 @@ def test_native_message_timestamps_use_utc(api, timezone):
         engines.engine_factory.configure_factory(db_url=conftest.TEST_DB_URL)
 
 
+def test_visible_message_keeps_revoked_author_display(api, db, iam_project_rosters):
+    reader = sys_uuid.UUID(api.user_uuid)
+    project = sys_uuid.UUID(api.project_id)
+    author = sys_uuid.uuid4()
+    conftest.seed_workspace_user(db, author, f"user-{author}")
+    _register_project_user(db, api.project_id, author)
+    iam_project_rosters[project] = {reader, author}
+
+    stream = api.post(STREAMS, json={"name": "Author display after revocation"})
+    assert stream.status_code == 201, stream.text
+    stream_uuid = stream.json()["uuid"]
+    _drain()
+    members = api.post(
+        f"{STREAMS}{stream_uuid}/actions/add_users/invoke",
+        json={"member": [str(author)]},
+    )
+    assert members.status_code == 200, members.text
+    _drain()
+    message = api.post(
+        MESSAGES,
+        user=author,
+        json={
+            "stream_uuid": stream_uuid,
+            "payload": {"kind": "markdown", "content": "An existing chat message"},
+        },
+    )
+    assert message.status_code == 201, message.text
+    _drain()
+
+    iam_project_rosters[project].remove(author)
+    assert api.get(f"{V1}/users/{author}").status_code == 404
+    path = f"{MESSAGES}{message.json()['uuid']}/actions/get_author"
+    response = api.get(path)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "uuid": str(author),
+        "display_name": f"user-{author}",
+        "avatar": messenger_models.build_workspace_user_default_avatar(author),
+    }
+    assert api.get(path, user=sys_uuid.uuid4()).status_code == 404
+    assert api.get(path, project=sys_uuid.uuid4()).status_code == 404
+
+
 def test_native_v2_cutover_preserves_v1_http_and_event_contract(api, workspace_api, db):
     workspace_api.user_uuid = api.user_uuid
     workspace_api.project_id = api.project_id

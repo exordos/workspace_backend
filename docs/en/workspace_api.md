@@ -2074,8 +2074,11 @@ data are not deleted.
 
 ## Workspace Users
 
-Workspace users are stored in `m_workspace_users`. The route is global rather
-than project-scoped.
+Workspace user profiles are stored in `m_workspace_users`. The directory lists
+materialized profiles with a current IAM role binding in the project from the
+caller's token. The caller must also have a binding in that project. A global
+binding is insufficient. Membership is applied before search and pagination.
+The directory returns 503 when IAM membership cannot be checked.
 
 The compatibility routes `/api/workspace/v1/messenger/me/` and
 `/api/workspace/v1/messenger/users/` (including user lookups and actions)
@@ -2093,9 +2096,11 @@ Workspace status, avatar, and presence fields.
 IAM identities are projected lazily. Calling `/me/` or requesting the current
 user through `/users/{user_uuid}` creates or refreshes that user's Workspace
 projection; listing `/users/` does not eagerly import every IAM account. A
-`GET /users/{other_user_uuid}` lookup is projection-only: it does not import
-that IAM identity and returns not found until the other user has been
-materialized by their own authenticated Workspace activity.
+`GET /users/{other_user_uuid}` lookup is projection-only and returns 404 if
+the target has no role binding in the project or has no materialized profile.
+`GET /api/workspace/v1/messenger/messages/{message_uuid}/actions/get_author`
+returns `uuid`, `display_name`, and `avatar` for the author of a message the
+caller can read. This also covers former members and external authors.
 
 When the current IAM user requests their own UUID, the API materializes or
 refreshes the IAM identity projection before returning it. The browser cannot
@@ -2143,8 +2148,10 @@ Content-Type: application/json
 The authenticated user may update only their own `user_uuid`. The request stores
 the supplied status and the current time in `last_ping_at`. Optional `emoji` and
 `text` fields are stored as `status_emoji` and `status_text`; omitted optional
-fields keep previous values, and explicit `null` clears them. The Workspace messenger worker marks stale users offline and emits `user.updated` events with full user
-snapshots, including `avatar`, to all Workspace users in every project.
+fields keep previous values, and explicit `null` clears them. The Workspace
+messenger worker marks stale users offline. REST event replay and WebSocket
+delivery include full `user.updated` snapshots only when the viewer and the
+profile both hold a current role binding in the project.
 
 Avatar upload is an atomic own-user action:
 

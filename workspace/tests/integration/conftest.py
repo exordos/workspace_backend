@@ -58,6 +58,7 @@ from workspace.common import file_storage_opts
 from workspace.common import database
 from workspace.common import messenger_reaction_opts
 from workspace.common import topic_summary_opts
+from workspace.messenger_api import project_directory
 from workspace.messenger_api.api import context as auth_context
 from workspace.messenger_api.api import middlewares as app_middlewares
 from workspace.messenger_api.api import store_factory
@@ -135,6 +136,7 @@ class _FakeToken:
 
     def __init__(self, user_uuid):
         self.user_uuid = str(user_uuid)
+        self.token = str(user_uuid)
 
 
 class FakeIamEngine:
@@ -636,6 +638,24 @@ def db(_test_database_url):
         yield conn
     finally:
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def iam_project_rosters(monkeypatch, _test_database_url):
+    rosters = {}
+
+    def get_members(token, project_id):
+        if project_id in rosters:
+            roster = frozenset(rosters[project_id])
+            return roster if sys_uuid.UUID(token) in roster else frozenset()
+        # Existing scenarios provision their peers via the Workspace seed
+        # helpers. Tests of directory isolation supply an explicit IAM roster.
+        with psycopg.connect(_test_database_url) as conn:
+            users = conn.execute("SELECT uuid FROM m_workspace_users").fetchall()
+        return frozenset({sys_uuid.UUID(token), *(row[0] for row in users)})
+
+    monkeypatch.setattr(project_directory, "get_members", get_members)
+    return rosters
 
 
 # --------------------------------------------------------------------------- #

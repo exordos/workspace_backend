@@ -1911,6 +1911,53 @@ class MessengerEventsTestCase(unittest.TestCase):
             transitions,
         )
 
+    def test_websocket_skips_revoked_profile_and_advances_past_it(self):
+        websocket_service = importlib.import_module(
+            "workspace.messenger_api.websocket_service"
+        )
+        websocket = mock.Mock()
+        websocket.send = mock.AsyncMock()
+        server = websocket_service.MessengerEventsWebsocketServer(
+            db_url="postgresql://example",
+            iam_engine_driver=None,
+            heartbeat_interval=30,
+            client_timeout=30,
+            catchup_limit=500,
+            send_queue_limit=100,
+        )
+        connection = websocket_service.ClientConnection(
+            websocket=websocket,
+            project_id=sys_uuid.uuid4(),
+            user_uuid=sys_uuid.uuid4(),
+            last_epoch_version=7,
+            auth_token="test-token",
+        )
+        allowed = {"kind": "user.updated", "uuid": str(connection.user_uuid)}
+        revoked = {"kind": "user.updated", "uuid": str(sys_uuid.uuid4())}
+        batch = [
+            {"epoch_version": 8, "payload": allowed},
+            {"epoch_version": 9, "payload": revoked},
+        ]
+        with (
+            mock.patch.object(
+                websocket_service, "_call_with_database_session", return_value=batch
+            ),
+            mock.patch.object(
+                websocket_service.project_directory,
+                "event_members",
+                return_value=frozenset({connection.user_uuid}),
+            ) as members,
+        ):
+            result = asyncio.run(server._catch_up(connection))
+
+        members.assert_called_once_with("test-token", connection.project_id)
+        self.assertEqual(2, result)
+        self.assertEqual(9, connection.last_epoch_version)
+        websocket.send.assert_awaited_once()
+        self.assertEqual(
+            allowed, json.loads(websocket.send.call_args.args[0])["payload"]
+        )
+
     def test_websocket_multi_connection_catchup_uses_event_store_only(self):
         websockets_stub = types.ModuleType("websockets")
         websockets_stub.serve = None

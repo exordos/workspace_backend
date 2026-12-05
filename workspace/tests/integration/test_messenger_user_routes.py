@@ -9,8 +9,13 @@ import uuid as sys_uuid
 from unittest import mock
 
 import pytest
+from restalchemy.common import contexts
+from restalchemy.dm import filters as dm_filters
 import webob
 
+from workspace.messenger_api import events
+from workspace.messenger_api import project_directory
+from workspace.messenger_api.dm import models
 from workspace.tests.integration import conftest
 from workspace.workspace_api.api import app as workspace_app
 
@@ -76,6 +81,87 @@ def test_messenger_user_detail_alias_preserves_not_found(api):
 
     assert canonical.status_code == alias.status_code == 404
     assert alias.json() == canonical.json()
+
+
+def test_directory_query_only_returns_current_project_members(
+    api, db, iam_project_rosters
+):
+    member = sys_uuid.UUID(int=22)
+    outsider = sys_uuid.UUID(int=21)
+    caller = sys_uuid.UUID(api.user_uuid)
+    for peer in (member, outsider):
+        conftest.seed_workspace_user(db, peer, f"cassi-roster-{peer}")
+    project = sys_uuid.UUID(api.project_id)
+    iam_project_rosters[project] = {caller, member}
+    other_project = sys_uuid.uuid4()
+    iam_project_rosters[other_project] = {outsider}
+
+    for prefix in ("/v1", "/v1/messenger"):
+        directory = f"{prefix}/users/"
+        response = api.get(directory, params={"page_limit": 1})
+        assert response.status_code == 200, response.text
+        assert [user["uuid"] for user in response.json()] == [str(member)]
+        marker = response.headers["X-Pagination-Marker"]
+        response = api.get(directory, params={"page_limit": 1, "page_marker": marker})
+        assert response.status_code == 200, response.text
+        assert [user["uuid"] for user in response.json()] == [str(caller)]
+        assert api.get(directory, params={"uuid": str(outsider)}).json() == []
+        assert api.get(directory, user=outsider).json() == []
+        assert api.get(directory + str(outsider)).status_code == 404
+        assert api.get(directory + str(member)).status_code == 200
+
+    iam_project_rosters[project].remove(member)
+    assert api.get(f"/v1/users/{member}").status_code == 404
+    assert [user["uuid"] for user in api.get("/v1/users/").json()] == [str(caller)]
+    assert api.get("/v1/users/", project=other_project).json() == []
+
+
+def test_project_directory_fails_closed_when_iam_is_unavailable(api, monkeypatch):
+    def unavailable(*args):
+        raise project_directory.ProjectDirectoryUnavailable()
+
+    monkeypatch.setattr(project_directory, "get_members", unavailable)
+
+    response = api.get("/v1/users/")
+    assert response.status_code == 503, response.text
+    assert api.get("/v1/me/").status_code == 200
+
+
+def test_replayed_profile_updates_obey_current_project_membership(
+    api, db, iam_project_rosters
+):
+    caller = sys_uuid.UUID(api.user_uuid)
+    project = sys_uuid.UUID(api.project_id)
+    member = sys_uuid.uuid4()
+    outsider = sys_uuid.uuid4()
+    conftest.seed_workspace_user(db, caller, f"user-{caller}")
+    iam_project_rosters[project] = {caller, member}
+
+    for peer in (outsider, member):
+        conftest.seed_workspace_user(db, peer, f"user-{peer}")
+        with contexts.Context().session_manager() as session:
+            user = models.WorkspaceUser.objects.get_one(
+                filters={"uuid": dm_filters.EQ(peer)}, session=session
+            )
+            events.create_broadcast_event(
+                project,
+                peer,
+                [caller],
+                events.USER_UPDATED_EVENT,
+                events._user_from_event_payload(user),
+                session=session,
+                owned_publication=True,
+            )
+
+    for params in ({"page_limit": 1}, {"object_type": "user"}, {}):
+        response = api.get("/v1/events/", params=params)
+        assert response.status_code == 200, response.text
+        assert [event["payload"]["uuid"] for event in response.json()] == [str(member)]
+
+    iam_project_rosters[project].remove(member)
+    response = api.get("/v1/events/", params={"page_limit": 1})
+    assert response.status_code == 200, response.text
+    assert response.json() == []
 
 
 def test_directory_aliases_keep_current_user_timestamps_stable(api):

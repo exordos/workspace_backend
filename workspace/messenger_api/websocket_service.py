@@ -31,6 +31,7 @@ from gcl_iam import tokens as iam_tokens
 
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
+from workspace.messenger_api import project_directory
 from workspace.messenger_api import websocket_protocol
 from workspace.services.messenger_workers import agents as messenger_worker_agents
 
@@ -83,12 +84,14 @@ class ClientConnection:
         user_uuid: sys_uuid.UUID,
         last_epoch_version: int,
         epoch_generation: str | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.websocket = websocket
         self.project_id = project_id
         self.user_uuid = user_uuid
         self.last_epoch_version = last_epoch_version
         self.epoch_generation = epoch_generation
+        self.auth_token = auth_token
         self.ready = False
         self.send_lock = asyncio.Lock()
         self.catchup_task: asyncio.Task[None] | None = None
@@ -203,6 +206,7 @@ class MessengerEventsWebsocketServer:
             user_uuid=user_uuid,
             last_epoch_version=last_epoch_version,
             epoch_generation=epoch_generation,
+            auth_token=token,
         )
         self._add_connection(connection)
         try:
@@ -274,8 +278,18 @@ class MessengerEventsWebsocketServer:
             raise _WebsocketCatchupStorageError(
                 "Workspace event storage read failed"
             ) from error
-        for event in events:
+        if not events:
+            return 0
+        visible = await asyncio.to_thread(
+            project_directory.filter_events,
+            events,
+            lambda: project_directory.event_members(
+                connection.auth_token, connection.project_id
+            ),
+        )
+        for event in visible:
             await self._send_event(connection, event)
+        connection.last_epoch_version = events[-1]["epoch_version"]
         return len(events)
 
     async def _catch_up_until_current(

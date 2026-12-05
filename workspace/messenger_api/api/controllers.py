@@ -23,6 +23,7 @@ from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 from restalchemy.openapi import constants as oa_c
 from restalchemy.openapi import utils as oa_utils
+from restalchemy.storage import exceptions as storage_exc
 import webob
 from webob import multidict
 
@@ -32,6 +33,7 @@ from workspace.messenger_api import application_services
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
 from workspace.messenger_api import file_storage
+from workspace.messenger_api import project_directory
 from workspace.messenger_api import topic_summarization
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import external_models
@@ -1102,6 +1104,36 @@ class WorkspaceMessageController(StoreResourceController):
         return self._action(resource, "unstar")
 
 
+class WorkspaceMessageAuthorController(StoreResourceController):
+    @oa_utils.extend_schema(
+        summary="Get the display profile of a visible message's author",
+        responses=oa_c.build_openapi_object_response(
+            properties={
+                "uuid": {"type": "string", "format": "uuid"},
+                "display_name": {"type": "string"},
+                "avatar": {"type": "string"},
+            },
+            description="Author display profile",
+        ),
+    )
+    @ra_actions.get
+    def get_author(self, resource: typing.Any) -> dict[str, typing.Any]:
+        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
+            message = db.get_resource("messages", resource["uuid"])
+            author_uuid = sys_uuid.UUID(str(message["author_uuid"]))
+            profile = db.get_resource("users", author_uuid)
+        name = " ".join(
+            part
+            for part in (profile.get("first_name"), profile.get("last_name"))
+            if part
+        )
+        return {
+            "uuid": str(author_uuid),
+            "display_name": name or profile["username"].partition("@")[0],
+            "avatar": profile["avatar"],
+        }
+
+
 class WorkspaceDraftController(StoreResourceController):
     resource_name = "drafts"
     __default_sort__ = {"updated_at": "asc"}
@@ -1274,17 +1306,19 @@ class WorkspaceEventController(StoreResourceController):
         filters, order_by = self._store_query(filters, order_by)
         limit = self._pagination_limit or None
         fetch_limit = limit + 1 if limit is not None else None
-        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
-            epoch_generation = getattr(self, "_epoch_generation", None)
-            if epoch_generation is None:
-                result = db.events_after(filters, order_by, limit=fetch_limit)
-            else:
-                result = db.events_after(
-                    filters,
-                    order_by,
-                    epoch_generation=epoch_generation,
-                    limit=fetch_limit,
-                )
+        project_id = self._get_project_id()
+        members = project_directory.event_members(
+            self.get_context().iam_context.token_info.token,
+            project_id,
+        )
+        with api_store.open_event_store(project_id, self._get_user_uuid()) as db:
+            result = db.events_after(
+                filters,
+                order_by,
+                epoch_generation=getattr(self, "_epoch_generation", None),
+                limit=fetch_limit,
+                directory_member_uuids=members,
+            )
         return self._paginate_result(result)
 
 
@@ -1672,8 +1706,22 @@ class WorkspaceUserController(StoreResourceController):
         process_filters=True,
     )
 
+    def _project_members(self) -> frozenset[sys_uuid.UUID]:
+        return project_directory.get_members(
+            self.get_context().iam_context.token_info.token,
+            self._get_project_id(),
+        )
+
+    def _store_query(self, filters: typing.Any, order_by: typing.Any) -> typing.Any:
+        page_filters, order_by = super()._store_query({}, order_by)
+        scoped = dm_filters.AND(
+            filters, page_filters, {"uuid": dm_filters.In(self._project_members())}
+        )
+        return scoped, order_by
+
     def get(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
         del kwargs
+        target_uuid = typing.cast(sys_uuid.UUID, uuid)
         with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
             if uuid == self._get_user_uuid():
                 iam_user = (
@@ -1688,10 +1736,13 @@ class WorkspaceUserController(StoreResourceController):
                         "email": iam_user.email,
                     }
                 )
-            return db.get_resource(
-                self.resource_name,
-                typing.cast(sys_uuid.UUID, uuid),
-            )
+            else:
+                if target_uuid not in self._project_members():
+                    raise storage_exc.RecordNotFound(
+                        model=models.WorkspaceUser.__name__,
+                        filters={"uuid": target_uuid},
+                    )
+            return db.get_resource(self.resource_name, target_uuid)
 
     @staticmethod
     def _resource_value(resource: typing.Any, name: typing.Any) -> typing.Any:

@@ -12,12 +12,11 @@ import uuid as sys_uuid
 import pytest
 from restalchemy.common import exceptions as ra_exc
 
-from workspace.messenger_api.api import controllers
-from workspace.messenger_api.api import routes
-from workspace.workspace_api.api import routes as workspace_routes
+from workspace.messenger_api import project_directory
+from workspace.messenger_api.api import controllers, routes
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import helpers
-
+from workspace.workspace_api.api import routes as workspace_routes
 
 PROJECT_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 USER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000002")
@@ -125,8 +124,11 @@ class FakeStore:
 
 
 @pytest.fixture
-def fake_store():
+def fake_store(monkeypatch):
     value = FakeStore()
+    monkeypatch.setattr(
+        project_directory, "event_members", lambda *_: frozenset({USER_UUID})
+    )
     api_store.configure_store_factory(
         lambda project_uuid, user_uuid: contextlib.nullcontext(value)
     )
@@ -141,6 +143,9 @@ def _controller(controller_class):
         context=types.SimpleNamespace(
             project_id=PROJECT_UUID,
             user_uuid=USER_UUID,
+            iam_context=types.SimpleNamespace(
+                token_info=types.SimpleNamespace(token="test-token")
+            ),
         ),
         headers={},
     )
@@ -264,7 +269,11 @@ def test_events_and_epoch_are_read_through_store_boundary(fake_store):
             "events_after",
             {"epoch_version": 1},
             {"epoch_version": "asc"},
-            {"limit": None},
+            {
+                "limit": None,
+                "epoch_generation": None,
+                "directory_member_uuids": {USER_UUID},
+            },
         ),
         ("event_cursor",),
     ]
@@ -305,7 +314,11 @@ def test_event_pagination_pushes_limit_plus_one_into_visible_event_query(fake_st
             "events_after",
             {"epoch_version": 1},
             {"epoch_version": "asc"},
-            {"limit": 3},
+            {
+                "limit": 3,
+                "epoch_generation": None,
+                "directory_member_uuids": {USER_UUID},
+            },
         ),
     ]
 

@@ -140,6 +140,7 @@ class MessengerStore(typing.Protocol):
         order_by: dict[str, str] | None = None,
         epoch_generation: str | None = None,
         limit: int | None = None,
+        directory_member_uuids: frozenset[sys_uuid.UUID] | None = None,
     ) -> list[dict[str, typing.Any]]: ...
 
     def current_epoch(self) -> int: ...

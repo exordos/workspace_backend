@@ -464,6 +464,8 @@ class SQLCanonicalReadStore:
         resource: str,
         filters: dict[str, typing.Any],
     ) -> typing.Any:
+        if resource == "users":
+            return filters
         result = filters.copy()
         model = RESOURCE_MODELS[resource]
         properties = model.properties.properties
@@ -1005,7 +1007,10 @@ class PostgresEventStore:
         order_by: dict[str, str] | None = None,
         epoch_generation: str | None = None,
         limit: int | None = None,
+        directory_member_uuids: frozenset[sys_uuid.UUID] | None = None,
     ) -> list[dict[str, typing.Any]]:
+        # The historical schema fixture uses its original event reader.
+        del directory_member_uuids
         after, clauses = self._after_epoch_version(filters)
         self._validate_event_cursor(after, epoch_generation)
         if (
