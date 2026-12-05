@@ -55,6 +55,9 @@ class MessageEventPayloadBase(
     types_dynamic.AbstractKindModel,
     base.WorkspaceUserMessageBase,
 ):
+    author_profile = properties.property(
+        message_responses.AUTHOR_PROFILE, default=None, read_only=True
+    )
     poll_state = properties.property(
         message_responses.POLL_STATE, default=None, read_only=True
     )

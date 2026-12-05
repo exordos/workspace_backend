@@ -2099,9 +2099,9 @@ user through `/users/{user_uuid}` creates or refreshes that user's Workspace
 projection; listing `/users/` does not eagerly import every IAM account. A
 `GET /users/{other_user_uuid}` lookup is projection-only and returns 404 if
 the target has no role binding in the project or has no materialized profile.
-`GET /api/workspace/v1/messenger/messages/{message_uuid}/actions/get_author`
-returns `uuid`, `display_name`, and `avatar` for the author of a message the
-caller can read. This also covers former members and external authors.
+A readable message and its replayed or live snapshots can include
+`author_profile` with `display_name` and `avatar`. This also covers former
+members and external authors.
 
 When the current IAM user requests their own UUID, the API materializes or
 refreshes the IAM identity projection before returning it. The browser cannot

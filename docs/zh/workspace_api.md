@@ -2064,8 +2064,8 @@ IAM它们的身份被地投射出来.`/me/`或要求当前
 通过 `/users/{user_uuid}` 创建或更新该用户的 Workspace
 预测;列表 `/users/` 不会热切地导入每个 IAM 帐户.
 `GET /users/{other_user_uuid}` 只读取已有资料。用户在项目中的角色绑定或资料不存在时返回 404。
-`GET /api/workspace/v1/messenger/messages/{message_uuid}/actions/get_author`
-返回可读消息作者的 `uuid`、`display_name` 和 `avatar`。此接口也适用于前成员和外部作者。
+可读消息及其事件可包含 `author_profile`，其中有 `display_name` 和 `avatar`。
+这也适用于前成员和外部作者。
 
 当当前的 IAM 用户请求自己的 UUID 时, API 实现或
 在返回之前,更新IAM身份投影.浏览器无法

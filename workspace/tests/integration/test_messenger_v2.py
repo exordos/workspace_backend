@@ -344,16 +344,32 @@ def test_visible_message_keeps_revoked_author_display(api, db, iam_project_roste
 
     iam_project_rosters[project].remove(author)
     assert api.get(f"{V1}/users/{author}").status_code == 404
-    path = f"{MESSAGES}{message.json()['uuid']}/actions/get_author"
-    response = api.get(path)
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "uuid": str(author),
+    message_uuid = message.json()["uuid"]
+    profile = {
         "display_name": f"user-{author}",
         "avatar": messenger_models.build_workspace_user_default_avatar(author),
     }
+    page = api.get(MESSAGES, params={"stream_uuid": stream_uuid, "page_limit": 2})
+    assert page.status_code == 200, page.text
+    assert [(item["uuid"], item["author_profile"]) for item in page.json()] == [
+        (message_uuid, profile),
+    ]
+    path = f"{MESSAGES}{message_uuid}"
+    response = api.get(path)
+    assert response.status_code == 200, response.text
+    assert response.json()["author_profile"] == profile
     assert api.get(path, user=sys_uuid.uuid4()).status_code == 404
     assert api.get(path, project=sys_uuid.uuid4()).status_code == 404
+
+    replay = api.get(EVENTS, params={"page_limit": 100})
+    assert replay.status_code == 200, replay.text
+    created = [
+        event["payload"]
+        for event in replay.json()
+        if event["payload"]["kind"] == "message.created"
+        and event["payload"]["uuid"] == message_uuid
+    ]
+    assert [payload["author_profile"] for payload in created] == [profile]
 
 
 def test_native_v2_cutover_preserves_v1_http_and_event_contract(api, workspace_api, db):

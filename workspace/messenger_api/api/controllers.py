@@ -35,6 +35,7 @@ from workspace.messenger_api import exceptions as messenger_exc
 from workspace.messenger_api import file_storage
 from workspace.messenger_api import project_directory
 from workspace.messenger_api import topic_summarization
+from workspace.messenger_api.api import author_profiles
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import external_models
 from workspace.messenger_api.dm import helpers
@@ -976,7 +977,8 @@ class WorkspaceMessageController(StoreResourceController):
         convert_underscore=False,
         fields_permissions=ra_field_permissions.FieldsPermissions(
             fields={
-                "poll_state": {ra_constants.ALL: ra_field_permissions.Permissions.RO}
+                "author_profile": {ra_constants.ALL: ra_field_permissions.Permissions.RO},
+                "poll_state": {ra_constants.ALL: ra_field_permissions.Permissions.RO},
             }
         ),
         process_filters=True,
@@ -996,8 +998,8 @@ class WorkspaceMessageController(StoreResourceController):
             return {"uuid": db.resolve_message_uuid(identifier)}
 
     def _is_queryable_field(self, model_field_name: str) -> bool:
-        # poll_state is personalized after the SQL page has been selected.
-        return model_field_name != "poll_state" and super()._is_queryable_field(
+        # These fields are attached after selecting the accessible messages.
+        return model_field_name not in {"author_profile", "poll_state"} and super()._is_queryable_field(
             model_field_name
         )
 
@@ -1045,6 +1047,10 @@ class WorkspaceMessageController(StoreResourceController):
     def _create_response(
         self, body: typing.Any, status: typing.Any, headers: typing.Any
     ) -> typing.Any:
+        if isinstance(body, list):
+            author_profiles.hydrate(body)
+        elif isinstance(body, dict) and "author_uuid" in body:
+            author_profiles.hydrate([body])
         if self._pagination_limit:
             headers[self._header_page_limit] = str(self._pagination_limit)
             if self._message_page_has_more:
@@ -1102,36 +1108,6 @@ class WorkspaceMessageController(StoreResourceController):
     ) -> typing.Any:
         del args, kwargs
         return self._action(resource, "unstar")
-
-
-class WorkspaceMessageAuthorController(StoreResourceController):
-    @oa_utils.extend_schema(
-        summary="Get the display profile of a visible message's author",
-        responses=oa_c.build_openapi_object_response(
-            properties={
-                "uuid": {"type": "string", "format": "uuid"},
-                "display_name": {"type": "string"},
-                "avatar": {"type": "string"},
-            },
-            description="Author display profile",
-        ),
-    )
-    @ra_actions.get
-    def get_author(self, resource: typing.Any) -> dict[str, typing.Any]:
-        with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
-            message = db.get_resource("messages", resource["uuid"])
-            author_uuid = sys_uuid.UUID(str(message["author_uuid"]))
-            profile = db.get_resource("users", author_uuid)
-        name = " ".join(
-            part
-            for part in (profile.get("first_name"), profile.get("last_name"))
-            if part
-        )
-        return {
-            "uuid": str(author_uuid),
-            "display_name": name or profile["username"].partition("@")[0],
-            "avatar": profile["avatar"],
-        }
 
 
 class WorkspaceDraftController(StoreResourceController):

@@ -1678,6 +1678,20 @@ components:
     WorkspaceUserMessage_Get:
       type: object
       properties:
+        author_profile:
+          type: object
+          properties:
+            display_name:
+              type: string
+              example: any_string
+            avatar:
+              type: string
+              example: any_string
+          additionalProperties: false
+          required:
+          - display_name
+          - avatar
+          nullable: true
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -10272,33 +10286,6 @@ paths:
               type: object
               properties: {}
               additionalProperties: false
-  /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/get_author:
-    get:
-      summary: Get the display profile of a visible message's author
-      tags:
-      - WorkspaceUserMessage
-      parameters:
-      - $ref: '#/components/parameters/WorkspaceUserMessageUuid'
-      responses:
-        200:
-          description: Author display profile
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  uuid:
-                    type: string
-                    format: uuid
-                  display_name:
-                    type: string
-                  avatar:
-                    type: string
-        default:
-          $ref: '#/components/responses/Error'
-      operationId: Get_author_v1_messenger_messages_WorkspaceUserMessageUuid_actions_get_author
-      security:
-      - bearerAuth: []
   /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/read/invoke:
     post:
       summary: Read WorkspaceUserMessage

@@ -202,10 +202,6 @@ class PollAction(routes.Action):
         return super().do(resource, **kwargs)
 
 
-class WorkspaceMessageAuthorAction(routes.Action):
-    __controller__ = controllers.WorkspaceMessageAuthorController
-
-
 class WorkspaceMessageRoute(routes.Route):
     __controller__ = controllers.WorkspaceMessageController
     __allow_methods__ = [
@@ -217,7 +213,6 @@ class WorkspaceMessageRoute(routes.Route):
     ]
 
     poll_voters = routes.route(PollVoterRoute, resource_route=True)
-    get_author = routes.action(WorkspaceMessageAuthorAction)
     vote = routes.action(PollAction, invoke=True)
     close_poll = routes.action(PollAction, invoke=True)
     update_settings = routes.action(PollAction, invoke=True)

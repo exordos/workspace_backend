@@ -2076,9 +2076,9 @@ Benutzer durch `/users/{user_uuid}` erstellt oder aktualisiert die Benutzer Work
 Projektion; Auflistung`/users/`Ich habe nicht die nötige Zeit, um zu lernen.IAMEin
 `GET /users/{other_user_uuid}` gibt 404 zurück, wenn das Profil oder die
 Rollenbindung im Projekt fehlt.
-`GET /api/workspace/v1/messenger/messages/{message_uuid}/actions/get_author`
-liefert `uuid`, `display_name` und `avatar` für den Autor einer lesbaren
-Nachricht. Das gilt auch für ehemalige Mitglieder und externe Autoren.
+Lesbare Nachrichten und ihre Ereignisse können `author_profile` mit
+`display_name` und `avatar` enthalten. Das gilt auch für ehemalige Mitglieder
+und externe Autoren.
 
 Wenn der aktuelle IAM Benutzer seine eigene UUID anfordert, wird die API verwirklicht oder
 Die IAM Identitätsprojektion wird vor der Rückgabe aktualisiert.
