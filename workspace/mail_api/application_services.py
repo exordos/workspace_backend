@@ -10,6 +10,7 @@ import uuid as sys_uuid
 from psycopg.types import json as pg_json
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
+from restalchemy.dm import types as dm_types
 from restalchemy.storage import exceptions as storage_exc
 from restalchemy.storage.sql import utils as sql_utils
 
@@ -273,13 +274,31 @@ def create_message(
     return message
 
 
+class MailDraftRevisionConflict(ra_exc.RestAlchemyException):
+    message = "Mail draft changed; reload it before retrying"
+    code = 412
+
+
+def _check_draft_revision(
+    message: models.MailMessage, expected_updated_at: str | None
+) -> None:
+    if expected_updated_at is not None and expected_updated_at != (
+        dm_types.UTCDateTimeZ().dump_value(message.updated_at)
+    ):
+        raise MailDraftRevisionConflict()
+
+
 def update_message(
     session: typing.Any,
     message: models.MailMessage,
     values: dict[str, typing.Any],
+    *,
+    expected_updated_at: str | None = None,
 ) -> models.MailMessage:
+    # The PUT controller reads the owner-scoped row with its lock held.
     if not values or set(values) - MESSAGE_CONTENT_FIELDS or not message.draft:
         raise ra_exc.ValidationErrorException()
+    _check_draft_revision(message, expected_updated_at)
     if "attachment_urns" in values:
         _validate_attachment_urns(
             session,
@@ -437,6 +456,8 @@ def restore_message(
 def send_message(
     session: typing.Any,
     message: models.MailMessage,
+    *,
+    expected_updated_at: str | None = None,
 ) -> models.MailMessage:
     # Use the same lock order as account deletion before its foreign-key checks.
     account = _account(
@@ -455,6 +476,7 @@ def send_message(
     )
     if not message.draft or message.delivery_status not in {"draft", "failed"}:
         raise ra_exc.ValidationErrorException()
+    _check_draft_revision(message, expected_updated_at)
     if (
         not message.to_addresses
         and not message.cc_addresses

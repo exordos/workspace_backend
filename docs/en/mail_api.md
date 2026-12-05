@@ -58,6 +58,16 @@ records one durable send intent in the same transaction. `sent_at` stays empty
 until a mail runtime confirms transport. For `imap_smtp` accounts, the runtime
 uses the SMTP server configured for the sender account.
 
+Clients that edit an existing draft can send its last returned `updated_at`
+verbatim in a quoted `If-Match` header on `PUT`. To queue the specific version
+returned by create, update or get, include
+`{"expected_updated_at": "<updated_at>"}` in the send action body. A version
+mismatch returns HTTP 412 without applying the edit or queuing any mail. Reload
+and show the current draft before asking the user to retry; do not retry an old
+edit against a new version automatically. The opaque value preserves
+microseconds, so do not parse or reformat it. Older requests without a
+precondition remain supported.
+
 Upload files through the existing Workspace file endpoint. The draft stores the
 returned `urn:file:<file_uuid>` references in `attachment_urns`.
 

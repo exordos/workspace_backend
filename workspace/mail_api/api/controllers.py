@@ -202,11 +202,27 @@ class MailDraftController(MailMessageController):
             kwargs,
         )
 
+    @staticmethod
+    def _pop_expected_updated_at(values: dict[str, typing.Any]) -> str | None:
+        if "expected_updated_at" not in values:
+            return None
+        value = values.pop("expected_updated_at")
+        if not isinstance(value, str) or not value:
+            raise ra_exc.ValidationErrorException()
+        return value
+
     def update(self, uuid: object, **kwargs: typing.Any) -> typing.Any:
+        match = self.request.headers.get("If-Match")
+        expected_updated_at = None
+        if match is not None:
+            if len(match) < 3 or match[0] != '"' or match[-1] != '"':
+                raise application_services.MailDraftRevisionConflict()
+            expected_updated_at = match[1:-1]
         return application_services.update_message(
             contexts.Context().get_session(),
             self.get(uuid),
             kwargs,
+            expected_updated_at=expected_updated_at,
         )
 
     @ra_actions.post
@@ -217,11 +233,13 @@ class MailDraftController(MailMessageController):
         **kwargs: typing.Any,
     ) -> typing.Any:
         del args
+        expected_updated_at = self._pop_expected_updated_at(kwargs)
         if kwargs:
             raise ra_exc.ValidationErrorException()
         return application_services.send_message(
             contexts.Context().get_session(),
             resource,
+            expected_updated_at=expected_updated_at,
         )
 
 
@@ -229,6 +247,20 @@ MailDraftController.send.openapi_schema = oa_utils.Schema(
     summary="Queue mail message for delivery",
     parameters=(),
     responses=oa_c.build_openapi_get_update_response("MailMessage_Get"),
+    request_body={
+        **oa_c.build_openapi_req_body(
+            "Optional draft revision precondition",
+            "application/json",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "expected_updated_at": {"type": "string", "format": "date-time"}
+                },
+            },
+        ),
+        "required": False,
+    },
 )
 
 for name in ("read", "unread", "star", "unstar", "trash", "restore"):

@@ -129,9 +129,38 @@ def test_send_creates_one_durable_intent_in_the_request_transaction(
     )
     assert change_folder_account.status_code == 400, change_folder_account.text
 
+    draft_path = MAIL_DRAFTS + message["uuid"]
+    send_path = draft_path + "/actions/send/invoke"
+    initial_revision = message["updated_at"]
+    edited = workspace_api.put(
+        draft_path,
+        json={"subject": "Edit from another window"},
+        headers={"If-Match": f'"{initial_revision}"'},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["updated_at"] != initial_revision
+    stale_update = workspace_api.put(
+        draft_path,
+        json={"subject": "Stale edit"},
+        headers={"If-Match": f'"{initial_revision}"'},
+    )
+    assert stale_update.status_code == 412, stale_update.text
+    stale_send = workspace_api.post(
+        send_path, json={"expected_updated_at": initial_revision}
+    )
+    assert stale_send.status_code == 412, stale_send.text
+    assert workspace_api.get(draft_path).json() == edited.json()
+    assert workspace_api.get(MAIL_MESSAGES + message["uuid"]).status_code == 404
+    with db.cursor() as cursor:
+        cursor.execute(
+            "SELECT count(*) FROM mail_outgoing_intents WHERE message_uuid = %s",
+            (message["uuid"],),
+        )
+        assert cursor.fetchone()[0] == 0
+
     sent = workspace_api.post(
-        MAIL_DRAFTS + message["uuid"] + "/actions/send/invoke",
-        json={},
+        send_path,
+        json={"expected_updated_at": edited.json()["updated_at"]},
     )
     assert sent.status_code == 200, sent.text
     assert sent.json()["draft"] is False
@@ -165,6 +194,7 @@ def test_send_creates_one_durable_intent_in_the_request_transaction(
     assert intent[2] == "new"
     assert intent[3]["message_uuid"] == message["uuid"]
     assert intent[3]["to_addresses"] == ["recipient@example.test"]
+    assert intent[3]["subject"] == "Edit from another window"
     assert intent[3]["payload"] == message["payload"]
 
     account_delete = workspace_api.delete(
@@ -211,6 +241,14 @@ def test_send_creates_one_durable_intent_in_the_request_transaction(
         json={},
     )
     assert senderless_send.status_code == 400, senderless_send.text
+
+    # Legacy clients can still queue an account-bound draft with no revision.
+    legacy = _message(workspace_api, folder["uuid"])
+    legacy_send = workspace_api.post(
+        MAIL_DRAFTS + legacy["uuid"] + "/actions/send/invoke", json={}
+    )
+    assert legacy_send.status_code == 200, legacy_send.text
+    assert legacy_send.json()["delivery_status"] == "queued"
 
 
 def test_owner_file_urn_is_private_and_can_be_attached_to_a_draft(
