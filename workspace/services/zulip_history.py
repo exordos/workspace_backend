@@ -25,21 +25,32 @@ SELECT_JOBS_SQL = """
         SELECT job.*,false AS _recovery FROM zulip_history_accounts job
         UNION ALL
         SELECT job.*,true AS _recovery FROM zulip_history_recovery_accounts job
-    ), candidates AS (
+    ), ready AS (
         SELECT job.*,account.owner_user_uuid,account.external_account_id,account.settings,
-               provider.hostname,account.uuid,
-               row_number() OVER (
+               provider.hostname,account.uuid,eligible.can_import,
+               NOT job._recovery AND job.counter_scopes<>'{}' AND (
+                   NOT eligible.can_import OR (job.finished AND job.registration IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM zulip_history_recovery_accounts recovery
+                           WHERE recovery.external_account_uuid=job.external_account_uuid
+                       ))
+               ) AS _flush_counters
+        FROM work job
+        JOIN m_external_accounts_v2 account ON account.uuid=job.external_account_uuid
+        JOIN messenger_providers provider ON provider.uuid=job.provider_uuid
+        CROSS JOIN LATERAL (
+            SELECT NOT account.disabled AND account.status<>'new'
+               AND COALESCE(account.settings->>'api_key','')<>'' AS can_import
+        ) eligible
+        WHERE job.next_attempt_at<=now()
+    ), candidates AS (
+        SELECT job.*,row_number() OVER (
                    PARTITION BY job.project_id,job.provider_uuid
                    ORDER BY job.last_run_at,(job.registration IS NOT NULL) DESC,
                             job.before_id DESC
                ) AS priority
-        FROM work job
-        JOIN m_external_accounts_v2 account ON account.uuid=job.external_account_uuid
-        JOIN messenger_providers provider ON provider.uuid=job.provider_uuid
-        WHERE NOT account.disabled AND account.status<>'new'
-          AND COALESCE(account.settings->>'api_key','')<>''
-          AND (NOT job.finished OR job.registration IS NOT NULL)
-          AND job.next_attempt_at<=now()
+        FROM ready job
+        WHERE job._flush_counters OR (job.can_import AND (NOT job.finished OR job.registration IS NOT NULL))
     )
     SELECT * FROM candidates WHERE priority=1
       AND NOT((project_id::text||':'||provider_uuid::text)=ANY(%s::text[]))
@@ -54,6 +65,37 @@ BUSY_SQL = """
     ) OR (SELECT count(*) FROM (
         SELECT 1 FROM messenger_publication_outbox WHERE project_id=%s LIMIT %s
     ) pending)>=%s AS busy
+"""
+FINAL_HISTORY_COUNTERS_SQL = """
+    WITH pending AS (
+        SELECT job.external_account_uuid,job.project_id,job.counter_scopes
+        FROM zulip_history_accounts job
+        JOIN m_external_accounts_v2 account ON account.uuid=job.external_account_uuid
+        WHERE job.external_account_uuid=%s AND job.counter_scopes<>'{}'
+          AND (
+              account.disabled OR account.status='new' OR COALESCE(account.settings->>'api_key','')=''
+              OR (job.finished AND job.registration IS NULL AND NOT EXISTS (
+                  SELECT 1 FROM zulip_history_recovery_accounts recovery
+                  WHERE recovery.external_account_uuid=job.external_account_uuid
+              ))
+          )
+        FOR UPDATE OF job
+    ), completed AS (
+        UPDATE zulip_history_accounts job SET counter_scopes='{}'
+        FROM pending WHERE job.external_account_uuid=pending.external_account_uuid
+        RETURNING pending.project_id,pending.counter_scopes
+    )
+    INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates)
+    SELECT project_id,split_part(scope,'/',1)::uuid,stream_uuid::uuid,split_part(scope,'/',2)::uuid,false
+    FROM completed CROSS JOIN LATERAL jsonb_each_text(counter_scopes) AS dirty(scope,stream_uuid)
+    ORDER BY 1,2,4
+    ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
+        SET revision=EXCLUDED.revision,
+            live_revision=CASE WHEN messenger_counter_updates.publish_updates THEN
+                CASE WHEN messenger_counter_updates.live_revision_for=messenger_counter_updates.revision
+                     THEN messenger_counter_updates.live_revision ELSE messenger_counter_updates.revision END END,
+            live_revision_for=CASE WHEN messenger_counter_updates.publish_updates THEN EXCLUDED.revision END,
+            stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
 """
 
 
@@ -157,6 +199,9 @@ class ZulipHistoryService:
     async def step(self, account: dict) -> None:
         started = time.monotonic()
         try:
+            if account.get("_flush_counters"):
+                await self.db.sql(FINAL_HISTORY_COUNTERS_SQL, (account["uuid"],))
+                return
             await self.db.sql(
                 f"UPDATE {history.account_table(account)} SET last_run_at=now() WHERE external_account_uuid=%s AND cutoff_at=%s",
                 (account["uuid"], account["cutoff_at"]),
@@ -272,6 +317,9 @@ class ZulipHistoryService:
                     connection, account, batch["messages"], self.reaction_user_limit
                 ):
                     return
+                await connection.execute(
+                    history.DEFER_COUNTERS_SQL, (str(account["uuid"]),)
+                )
                 if mode == "full":
                     await self.operations.merge_batch(connection, account, normalized)
                 elif mode == "flags":
@@ -327,7 +375,7 @@ class ZulipHistoryService:
     async def advance(
         self, connection: psycopg.AsyncConnection[dict], account: dict, batch: dict
     ) -> None:
-        await connection.execute(
+        updated = await connection.execute(
             f"""
             UPDATE {history.account_table(account)} SET before_id=%s,finished=%s,error=NULL,next_attempt_at=now()
             WHERE external_account_uuid=%s AND cutoff_at=%s
@@ -347,6 +395,9 @@ class ZulipHistoryService:
                 "DELETE FROM zulip_history_recovery_accounts WHERE external_account_uuid=%s AND cutoff_at=%s",
                 (account["uuid"], account["cutoff_at"]),
             )
+        if batch["finished"] and updated.rowcount:
+            await connection.execute("SET LOCAL workspace.zulip_history_account=''")
+            await connection.execute(FINAL_HISTORY_COUNTERS_SQL, (account["uuid"],))
 
     def log_batch(
         self,
@@ -450,6 +501,9 @@ class ZulipHistoryService:
                         if not await self.operations.current(connection, account):
                             return
                         await connection.execute(history.TRANSACTION_SQL)
+                        await connection.execute(
+                            history.DEFER_COUNTERS_SQL, (str(account["uuid"]),)
+                        )
                         await self.operations.apply(connection, account, prepared)
                         position += 1
                         await connection.execute(

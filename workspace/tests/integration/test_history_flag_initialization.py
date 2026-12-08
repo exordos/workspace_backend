@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
+import datetime
 import json
 import os
 import pathlib
@@ -13,11 +14,326 @@ import uuid
 import psycopg.rows
 import psycopg.sql
 import pytest
+from restalchemy.common import contexts
 
 from tools import benchmark_history_merge
+from workspace.bridges.zulip import history
+from workspace.services.messenger_workers import counters
 from workspace.tests.integration import conftest, test_zulip_history
 
 incoming = test_zulip_history.incoming
+
+
+def test_migration_keeps_legacy_job_selection_compatible(db):
+    db.execute("""
+        SELECT job.*,false AS _recovery FROM zulip_history_accounts job
+        UNION ALL
+        SELECT job.*,true AS _recovery FROM zulip_history_recovery_accounts job
+    """).fetchall()
+
+
+def test_legacy_history_transaction_still_queues_recounts(incoming):
+    _, db, account, *_ = incoming
+    test_zulip_history.incoming_tests.apply(
+        incoming, test_zulip_history.incoming_tests.event()
+    )
+    test_zulip_history.incoming_tests.drain()
+    with db.transaction():
+        db.execute(history.TRANSACTION_SQL)
+        db.execute(
+            "INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid) "
+            "SELECT project_id,%s,stream_uuid,uuid FROM messenger_topics "
+            "WHERE project_id=%s AND provider_identity='42:General'",
+            (account["owner_user_uuid"], account["project_id"]),
+        )
+    assert db.execute(
+        "SELECT publish_updates FROM messenger_counter_updates WHERE project_id=%s",
+        (account["project_id"],),
+    ).fetchall() == [(False,)]
+
+
+@pytest.mark.parametrize(
+    "stop_history_sql",
+    [
+        "UPDATE m_external_accounts_v2 SET disabled=true WHERE uuid=%s",
+        "UPDATE zulip_history_accounts SET finished=true WHERE external_account_uuid=%s",
+    ],
+    ids=["account-disabled", "completed-by-legacy-worker"],
+)
+def test_history_releases_pending_recounts_when_import_stops(
+    incoming, stop_history_sql
+):
+    _, db, account, *_ = incoming
+    messages = {
+        identifier: test_zulip_history.message(identifier) for identifier in (101, 102)
+    }
+    test_zulip_history.request(db, account)
+
+    async def import_first_page():
+        async with test_zulip_history.worker(incoming, messages, batch_size=1) as (
+            service,
+            _,
+        ):
+            await service.step(await test_zulip_history.job(service, account))
+            await service.step(await test_zulip_history.job(service, account))
+
+    asyncio.run(import_first_page())
+    assert db.execute(
+        "SELECT count(*) FROM messenger_counter_updates WHERE project_id=%s",
+        (account["project_id"],),
+    ).fetchone() == (0,)
+    db.execute(stop_history_sql, (account["uuid"],))
+
+    async def resume():
+        async with test_zulip_history.worker(incoming, messages, batch_size=1) as (
+            service,
+            calls,
+        ):
+            await test_zulip_history.drain(service, account)
+            assert calls == []
+
+    asyncio.run(resume())
+    test_zulip_history.incoming_tests.drain()
+    assert db.execute(
+        "SELECT unread_count FROM messenger_stream_bindings WHERE project_id=%s AND user_uuid=%s",
+        (account["project_id"], account["owner_user_uuid"]),
+    ).fetchone() == (1,)
+
+
+def test_history_move_recounts_other_members_of_the_old_topic(incoming):
+    _, db, account, *_ = incoming
+    live = test_zulip_history.incoming_tests
+    linked, peer = live.peer_account(incoming)
+    original = live.event(identifier=101)
+    original["message"]["subject"] = "Source"
+    try:
+        live.apply(incoming, original)
+        live.apply(peer, original)
+        live.drain()
+        peer_scope = (account["project_id"], peer[2]["owner_user_uuid"])
+        count = (
+            "SELECT b.unread_count FROM messenger_user_topic_bindings b "
+            "JOIN messenger_topics t ON (t.project_id,t.uuid)=(b.project_id,b.topic_uuid) "
+            "WHERE b.project_id=%s AND b.user_uuid=%s AND t.name='Source'"
+        )
+        assert db.execute(count, peer_scope).fetchone() == (1,)
+
+        test_zulip_history.request(db, account)
+        messages = {
+            101: test_zulip_history.message(101, stream_id=43, subject="Destination")
+        }
+
+        async def import_move():
+            async with test_zulip_history.worker(incoming, messages) as (service, _):
+                await test_zulip_history.drain(service, account)
+
+        asyncio.run(import_move())
+        live.drain()
+        assert db.execute(count, peer_scope).fetchone() == (0,)
+    finally:
+        linked.delete()
+
+
+@pytest.mark.parametrize("later_live_update", [False, True])
+def test_history_completion_keeps_live_queue_order_and_advances_revision(
+    incoming, later_live_update
+):
+    _, db, account, *_ = incoming
+    live = test_zulip_history.incoming_tests
+    old_live = live.event(identifier=201)
+    new_live = live.event(identifier=202)
+    old_live["message"]["subject"] = "First"
+    new_live["message"]["subject"] = "Second"
+    live.apply(incoming, old_live, new_live)
+    live.drain()
+    scope = (account["project_id"], account["owner_user_uuid"])
+    db.execute(
+        "INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates) "
+        "SELECT t.project_id,%s,t.stream_uuid,t.uuid,true FROM messenger_topics t "
+        "WHERE t.project_id=%s AND t.name IN ('First','Second') ORDER BY t.uuid DESC",
+        (scope[1], scope[0]),
+    )
+    revisions = """
+        SELECT t.name,q.revision FROM messenger_counter_updates q
+        JOIN messenger_topics t ON (t.project_id,t.uuid)=(q.project_id,q.topic_uuid)
+        WHERE q.project_id=%s AND q.user_uuid=%s AND t.name IN ('First','Second')
+    """
+    before = dict(db.execute(revisions, scope).fetchall())
+    first, second = sorted(before, key=before.__getitem__)
+
+    test_zulip_history.request(db, account)
+    messages = {101: test_zulip_history.message(101, subject=first)}
+
+    async def import_history():
+        async with test_zulip_history.worker(incoming, messages) as (service, _):
+            await test_zulip_history.drain(service, account)
+
+    asyncio.run(import_history())
+    after = dict(db.execute(revisions, scope).fetchall())
+    assert after[first] > before[second]
+    assert (
+        db.execute(
+            "DELETE FROM messenger_counter_updates WHERE project_id=%s AND revision=%s RETURNING revision",
+            (scope[0], before[first]),
+        ).fetchall()
+        == []
+    )
+    remaining = [(second, before[second])]
+    if later_live_update:
+        message = live.event(identifier=203)
+        message["message"]["subject"] = first
+        live.apply(incoming, message)
+        newest = dict(db.execute(revisions, scope).fetchall())[first]
+        assert newest > after[first]
+        remaining = [(first, newest)]
+    with contexts.Context().session_manager() as session:
+        assert counters.process_pending(session) == 1
+    assert db.execute(revisions, scope).fetchall() == remaining
+
+
+def test_history_page_does_not_replace_an_existing_live_recount(incoming):
+    _, db, account, *_ = incoming
+    live = test_zulip_history.incoming_tests.event(identifier=200)
+    live["message"]["subject"] = "Shared"
+    test_zulip_history.incoming_tests.apply(incoming, live)
+    pending = """
+        SELECT q.revision,q.next_retry_at FROM messenger_counter_updates q
+        JOIN messenger_topics t ON (t.project_id,t.uuid)=(q.project_id,q.topic_uuid)
+        WHERE q.project_id=%s AND q.user_uuid=%s AND q.publish_updates AND t.name='Shared'
+    """
+    scope = (account["project_id"], account["owner_user_uuid"])
+    live_row = db.execute(pending, scope).fetchall()
+    assert len(live_row) == 1
+
+    messages = {
+        101: test_zulip_history.message(101, subject="Shared", flags=[]),
+        102: test_zulip_history.message(102, subject="Shared", flags=[]),
+    }
+    test_zulip_history.request(db, account)
+
+    async def import_first_page():
+        async with test_zulip_history.worker(incoming, messages, batch_size=1) as (
+            service,
+            _,
+        ):
+            await service.step(await test_zulip_history.job(service, account))
+            await service.step(await test_zulip_history.job(service, account))
+            assert not (await test_zulip_history.job(service, account))["finished"]
+
+    asyncio.run(import_first_page())
+    assert db.execute(pending, scope).fetchall() == live_row
+
+    test_zulip_history.incoming_tests.drain()
+    assert db.execute(
+        "SELECT unread_count FROM messenger_stream_bindings WHERE project_id=%s AND user_uuid=%s",
+        scope,
+    ).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_history_defers_recounts_across_pages_while_live_counters_update(
+    incoming, recovery
+):
+    _, db, account, *_ = incoming
+    messages = {
+        101: test_zulip_history.message(101, subject="History", flags=[]),
+        102: test_zulip_history.message(102, subject="History", flags=[]),
+        103: test_zulip_history.message(103, subject="Mixed", flags=[]),
+    }
+    test_zulip_history.request(db, account)
+    if recovery:
+        db.execute(
+            "UPDATE zulip_history_accounts SET finished=true,registration=NULL "
+            "WHERE external_account_uuid=%s",
+            (account["uuid"],),
+        )
+        db.execute(
+            history.RENEW_SQL,
+            (
+                account["uuid"],
+                account["project_id"],
+                account["provider_uuid"],
+                datetime.datetime.now(datetime.timezone.utc),
+                1000000,
+                1000001,
+                "{}",
+                None,
+            ),
+        )
+
+    def counts():
+        return dict(
+            db.execute(
+                "SELECT t.name,b.unread_count FROM messenger_user_topic_bindings b "
+                "JOIN messenger_topics t ON (t.project_id,t.uuid)=(b.project_id,b.topic_uuid) "
+                "WHERE b.project_id=%s AND b.user_uuid=%s AND t.name IN ('History','Live','Mixed')",
+                (account["project_id"], account["owner_user_uuid"]),
+            ).fetchall()
+        )
+
+    async def import_first_page():
+        async with test_zulip_history.worker(incoming, messages, batch_size=2) as (
+            service,
+            _,
+        ):
+            await service.step(await test_zulip_history.job(service, account))
+            await service.step(await test_zulip_history.job(service, account))
+            assert not (await test_zulip_history.job(service, account))["finished"]
+
+    asyncio.run(import_first_page())
+    assert db.execute(
+        "SELECT count(*) FROM messenger_counter_updates q "
+        "JOIN messenger_topics t ON (t.project_id,t.uuid)=(q.project_id,q.topic_uuid) "
+        "WHERE q.project_id=%s AND q.user_uuid=%s AND t.name IN ('History','Mixed')",
+        (account["project_id"], account["owner_user_uuid"]),
+    ).fetchone() == (0,)
+    test_zulip_history.incoming_tests.drain()
+    assert counts() == {"History": 0, "Mixed": 0}
+
+    live = test_zulip_history.incoming_tests.event(identifier=104)
+    live["message"]["subject"] = "Mixed"
+    test_zulip_history.incoming_tests.apply(incoming, live)
+    test_zulip_history.incoming_tests.drain()
+    assert counts() == {"History": 0, "Mixed": 2}
+
+    test_zulip_history.incoming_tests.apply(
+        incoming,
+        {
+            "type": "update_message_flags",
+            "op": "add",
+            "flag": "read",
+            "messages": [103],
+        },
+    )
+    test_zulip_history.incoming_tests.drain()
+    assert counts() == {"History": 0, "Mixed": 1}
+    live_events = test_zulip_history.incoming_tests.client_events(incoming)
+
+    async def finish_after_restart():
+        async with test_zulip_history.worker(incoming, messages, batch_size=2) as (
+            service,
+            _,
+        ):
+            await test_zulip_history.drain(service, account)
+
+    asyncio.run(finish_after_restart())
+    test_zulip_history.incoming_tests.drain()
+    assert counts() == {"History": 2, "Mixed": 1}
+    assert test_zulip_history.incoming_tests.client_events(incoming) == live_events
+
+    # A quiet, ready counter must still yield to a queued live scope.
+    db.execute(
+        "INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates) "
+        "SELECT t.project_id,%s,t.stream_uuid,t.uuid,false FROM messenger_topics t "
+        "WHERE t.project_id=%s AND t.name='History'",
+        (account["owner_user_uuid"], account["project_id"]),
+    )
+    another = test_zulip_history.incoming_tests.event(identifier=105)
+    another["message"]["subject"] = "Live"
+    test_zulip_history.incoming_tests.apply(incoming, another)
+    with contexts.Context().session_manager() as session:
+        assert counters.process_pending(session) == 1
+    assert counts() == {"History": 2, "Live": 1, "Mixed": 1}
 
 
 def test_history_imports_final_flags_without_enqueuing_provider_repairs(incoming):

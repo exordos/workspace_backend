@@ -104,6 +104,11 @@ def test_upgrade_preserves_pending_delete_cursor_and_prunes_orphan_unreads(_data
                 ).fetchone()
                 is None
             )
+            # The current counter worker also needs its queue ordering columns.
+            db.execute(
+                "ALTER TABLE messenger_counter_updates "
+                "ADD COLUMN live_revision bigint, ADD COLUMN live_revision_for bigint"
+            )
             native._drain()
             assert db.execute(
                 "SELECT status FROM messenger_projection_tasks WHERE outbox_event_uuid=%s",

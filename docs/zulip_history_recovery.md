@@ -22,6 +22,15 @@ across accounts and both frontiers. Deferred retries cannot block ready work;
 initial and recovery work both get turns. The existing one-task
 limit per project/provider remains authoritative.
 
+History pages store unread flags and record the affected user and topic scopes
+on the existing history job. A live recount includes stored history in its
+normal calculation. When the initial import and any recovery finish, or the
+account is disabled, Workspace queues a quiet recount for those scopes.
+An existing realtime job keeps its queue position and gets a new revision so
+an in-flight recount cannot acknowledge the newer work. A later realtime
+update moves it to the position of that update. An unchanged rerun leaves the
+queue empty.
+
 A later renewal replaces the recovery snapshot and its fetched recovery page,
 while the initial import stays intact. Generation predicates protect the selected frontier and cursor updates. The
 short batch-reservation transaction locks its frontier while creating the saved

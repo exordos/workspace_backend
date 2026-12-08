@@ -452,6 +452,7 @@ def test_disabling_account_during_preparation_prevents_merge_and_can_resume(inco
             service.operations.prepare_batch = disable
             await service.step(await job(service, account))
             assert not api.get("/v1/messenger/messages/").json()
+            await drain(service, account)
             assert await job(service, account) is None
             assert (
                 await service.db.sql("SELECT before_id FROM zulip_history_accounts")
@@ -1572,7 +1573,8 @@ def test_history_reuses_a_delivered_local_message_before_its_realtime_echo(incom
     assert incoming_tests.client_events(incoming) == before
 
 
-def test_unchanged_blocks_skip_preparation_after_worker_restart(incoming):
+@pytest.mark.parametrize("change_flags", [False, True])
+def test_unchanged_blocks_skip_preparation_after_worker_restart(incoming, change_flags):
     _, db, account, *_ = incoming
     messages = {i: message(i) for i in range(101, 111)}
     request(db, account)
@@ -1583,7 +1585,21 @@ def test_unchanged_blocks_skip_preparation_after_worker_restart(incoming):
 
     asyncio.run(first())
     incoming_tests.drain()
+    if change_flags:
+        messages[110]["flags"] = ["read"]
     request(db, account)
+
+    async def first_page():
+        async with worker(incoming, messages) as (service, _):
+            await service.step(await job(service, account))  # Catalog.
+            await service.step(await job(service, account))
+            assert await job(service, account) is not None
+
+    pending = (
+        "SELECT publish_updates FROM messenger_counter_updates WHERE project_id=%s"
+    )
+    asyncio.run(first_page())
+    assert db.execute(pending, (account["project_id"],)).fetchall() == []
 
     async def repeated():
         async with worker(incoming, messages) as (service, _):
@@ -1600,10 +1616,9 @@ def test_unchanged_blocks_skip_preparation_after_worker_restart(incoming):
         "SELECT count(*) FROM messenger_messages WHERE project_id=%s",
         (account["project_id"],),
     ).fetchone() == (10,)
-    assert db.execute(
-        "SELECT count(*) FROM messenger_counter_updates WHERE project_id=%s",
-        (account["project_id"],),
-    ).fetchone() == (0,)
+    assert db.execute(pending, (account["project_id"],)).fetchall() == (
+        [(False,)] if change_flags else []
+    )
 
 
 def test_partial_import_restart_skips_committed_blocks_and_finishes_older_history(
