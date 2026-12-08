@@ -7,6 +7,8 @@ import re
 import typing
 import uuid
 
+import icalendar
+from restalchemy.common import exceptions
 from restalchemy.dm import filters
 
 from workspace.calendar_api import models as calendar_models
@@ -16,6 +18,7 @@ from workspace.messenger_api import events as workspace_events
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import external_models
 from workspace.messenger_api.dm import helpers
+from workspace.services import calendar_series
 from workspace.services import groupware_caldav_write
 from workspace.services import groupware_calendar
 from workspace.services import groupware_content
@@ -266,8 +269,10 @@ class AccountProjection:
         return urns, inline_images
 
     def calendar(
-        self, incoming: groupware_calendar.Calendar
-    ) -> calendar_models.Calendar:
+        self,
+        incoming: groupware_calendar.Calendar,
+        observed_at: datetime.datetime | None = None,
+    ) -> calendar_models.Calendar | None:
         resource_uuid = uuid.uuid5(
             self._account.uuid, f"caldav:calendar:{incoming.path}"
         )
@@ -277,7 +282,18 @@ class AccountProjection:
                 "external_account_uuid": filters.EQ(self._account.uuid),
             },
             session=self._session,
+            locked=observed_at is not None,
         )
+        if (
+            resource is not None
+            and observed_at is not None
+            and self._session.execute(
+                "SELECT 1 FROM groupware_calendar_bindings WHERE calendar_uuid = %s AND last_write_at >= %s",
+                (resource_uuid, observed_at),
+            ).fetchone()
+        ):
+            # This REPORT predates a Workspace write (possibly a deletion).
+            return None
         managed = self._account.provider == "caldav"
         read_only = not (managed and incoming.can_write)
         if resource is None:
@@ -297,10 +313,12 @@ class AccountProjection:
         if managed:
             self._session.execute(
                 """
-                INSERT INTO groupware_calendar_bindings (calendar_uuid, remote_path)
-                VALUES (%s, %s) ON CONFLICT (calendar_uuid) DO NOTHING
+                INSERT INTO groupware_calendar_bindings (calendar_uuid, remote_path, timezone_data)
+                VALUES (%s, %s, %s) ON CONFLICT (calendar_uuid) DO UPDATE
+                SET timezone_data = excluded.timezone_data
+                WHERE groupware_calendar_bindings.timezone_data IS DISTINCT FROM excluded.timezone_data
                 """,
-                (resource.uuid, incoming.path),
+                (resource.uuid, incoming.path, incoming.timezone_data),
             )
         return resource
 
@@ -313,10 +331,12 @@ class AccountProjection:
     ) -> calendar_models.CalendarEvent | None:
         if calendar.external_account_uuid != self._account.uuid:
             raise ValueError("Calendar belongs to a different external account")
-        payload = groupware_content.parse_event(incoming.data, timezone)
-        if payload is None:
-            return None
-        times = calendar_models.event_times(payload)
+        document = calendar_series.recurring_document(incoming.data)
+        payload = (
+            calendar_series.series_payload(document, timezone)
+            if document is not None
+            else groupware_content.parse_event(incoming.data, timezone)
+        )
         managed = self._account.provider == "caldav"
         remote_binding = None
         if managed:
@@ -336,6 +356,7 @@ class AccountProjection:
             created_uuid = groupware_caldav_write.created_event_uuid(incoming)
             if (
                 created_uuid is not None
+                and not calendar_series.reserved_occurrence_id(created_uuid)
                 and self._session.execute(
                     "SELECT 1 FROM m_workspace_calendar_events WHERE uuid = %s",
                     (created_uuid,),
@@ -351,30 +372,74 @@ class AccountProjection:
             session=self._session,
             locked=managed,
         )
+        if (
+            resource is not None
+            and observed_at is not None
+            and resource.updated_at > observed_at
+        ):
+            return resource
+        if payload is None:
+            parsed = document or icalendar.Calendar.from_ical(incoming.data)
+            if resource is not None and any(
+                event.get("STATUS") == "CANCELLED" and "RECURRENCE-ID" not in event
+                for event in parsed.walk("VEVENT")
+            ):
+                self._delete_calendar_event(resource)
+            return None
+        series_data = incoming.data if document is not None else None
         if resource is None:
             resource = calendar_models.CalendarEvent(
                 **self._values(resource_uuid),
                 calendar_uuid=calendar.uuid,
                 payload=payload,
-                **times,
+                series_data=series_data,
+                **calendar_models.event_times(payload),
             )
             resource.insert(session=self._session)
-            self._calendar_event(resource, "calendar.event.created")
-        elif observed_at is not None and resource.updated_at > observed_at:
-            return resource
-        elif calendar_models.EVENT_PAYLOAD_TYPE.to_simple_type(
-            resource.payload
-        ) != calendar_models.EVENT_PAYLOAD_TYPE.to_simple_type(payload):
-            resource.payload = payload
-            for name, value in times.items():
-                resource.properties[name].set_value_force(value)
-            resource.update(session=self._session)
-            self._calendar_event(resource, "calendar.event.updated")
+            if document is None:
+                self._calendar_event(resource, "calendar.event.created")
+        else:
+            was_series = resource.series_data is not None
+            payload_changed = calendar_series.apply_payload(resource, payload)
+            if payload_changed or resource.series_data != series_data:
+                resource.properties["series_data"].set_value_force(series_data)
+                resource.update(session=self._session)
+                if was_series != (document is not None):
+                    self._calendar_event(
+                        resource,
+                        "calendar.event.created"
+                        if was_series
+                        else "calendar.event.deleted",
+                    )
+                elif document is None:
+                    self._calendar_event(resource, "calendar.event.updated")
+            if was_series and document is None:
+                self._replace_occurrences(resource, None, timezone, observed_at)
+        if document is not None:
+            self._replace_occurrences(resource, document, timezone, observed_at)
         if managed:
             groupware_caldav_write.write_event_binding(
                 self._session, resource, incoming
             )
         return resource
+
+    def _replace_occurrences(
+        self,
+        series: calendar_models.CalendarEvent,
+        document: icalendar.Calendar | None,
+        timezone: datetime.tzinfo,
+        observed_at: datetime.datetime | None,
+    ) -> None:
+        calendar_series.replace_occurrences(
+            self._session,
+            series,
+            document,
+            timezone,
+            lambda event, action: self._calendar_event(
+                event, f"calendar.event.{action}"
+            ),
+            now=observed_at,
+        )
 
     def reconcile_calendar(
         self,
@@ -384,24 +449,44 @@ class AccountProjection:
         end: datetime.datetime,
         timezone: datetime.tzinfo,
         observed_at: datetime.datetime,
-    ) -> None:
+        deleted_series: set[str],
+    ) -> int:
+        skipped = 0
         for event in incoming:
-            self.calendar_event(calendar, event, timezone, observed_at)
+            self._session.execute("SAVEPOINT calendar_resource")
+            try:
+                self.calendar_event(calendar, event, timezone, observed_at)
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                OverflowError,
+                exceptions.ValidationErrorException,
+            ):
+                # An unsupported resource must neither block the collection
+                # nor replace its last successfully imported version.
+                self._session.execute("ROLLBACK TO SAVEPOINT calendar_resource")
+                skipped += 1
+            self._session.execute("RELEASE SAVEPOINT calendar_resource")
         paths = {event.path for event in incoming}
         rows = self._session.execute(
             """
             SELECT events.uuid, bindings.remote_path FROM m_workspace_calendar_events events
             JOIN groupware_calendar_event_bindings bindings ON bindings.event_uuid = events.uuid
             WHERE events.calendar_uuid = %s AND events.project_id = %s AND events.owner_user_uuid = %s
-              AND events.starts_at < %s AND events.ends_at > %s AND events.updated_at <= %s
+              AND events.updated_at <= %s AND (
+                (events.series_data IS NULL AND events.starts_at < %s AND events.ends_at > %s)
+                OR (events.series_data IS NOT NULL AND bindings.remote_path = ANY(%s))
+              )
             """,
             (
                 calendar.uuid,
                 self._account.project_id,
                 self._account.owner_user_uuid,
+                observed_at,
                 end,
                 start,
-                observed_at,
+                list(deleted_series),
             ),
         ).fetchall()
         for row in rows:
@@ -416,8 +501,31 @@ class AccountProjection:
                 locked=True,
             )
             if resource is not None:
-                resource.delete(session=self._session)
-                self._calendar_event(resource, "calendar.event.deleted")
+                self._delete_calendar_event(resource)
+        expired = self._session.execute(
+            """
+            SELECT occurrence.uuid FROM m_workspace_calendar_events occurrence
+            JOIN groupware_calendar_event_bindings binding ON binding.event_uuid = occurrence.series_uuid
+            WHERE binding.calendar_uuid = %s AND (occurrence.ends_at <= %s OR occurrence.starts_at >= %s)
+            """,
+            (calendar.uuid, start, end),
+        ).fetchall()
+        for row in expired:
+            occurrence = calendar_models.CalendarEvent.objects.get_one(
+                filters=self._owned(row["uuid"]), session=self._session
+            )
+            occurrence.delete(session=self._session)
+            self._calendar_event(occurrence, "calendar.event.deleted")
+        return skipped
+
+    def _delete_calendar_event(self, resource: calendar_models.CalendarEvent) -> None:
+        if resource.series_data is not None:
+            for occurrence in calendar_series.children(self._session, resource):
+                self._calendar_event(occurrence, "calendar.event.deleted")
+            resource.delete(session=self._session)
+        else:
+            resource.delete(session=self._session)
+            self._calendar_event(resource, "calendar.event.deleted")
 
     def _calendar_event(
         self,
@@ -429,6 +537,12 @@ class AccountProjection:
             self._account.owner_user_uuid,
             resource,
             kind,
-            hidden_fields=("owner_user_uuid", "starts_at", "ends_at"),
+            hidden_fields=(
+                "owner_user_uuid",
+                "starts_at",
+                "ends_at",
+                "series_data",
+                "series_refresh_at",
+            ),
             session=self._session,
         )

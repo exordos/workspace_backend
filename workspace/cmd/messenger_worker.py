@@ -33,6 +33,7 @@ from workspace.common import messenger_reaction_opts
 from workspace.common import topic_summary_opts
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
+from workspace.services import calendar_series
 from workspace.services import groupware_sync
 from workspace.services.messenger_workers import agents
 
@@ -125,6 +126,11 @@ def build_worker_services() -> tuple[
     counter = agents.MessengerCounterAgent(iter_min_period=0, iter_pause=0)
     counter.add_setup(configure_worker_database)
     services.append(counter)
+    calendar = calendar_series.LocalCalendarSeriesAgent(
+        iter_min_period=10, iter_pause=0
+    )
+    calendar.add_setup(configure_worker_database)
+    services.append(calendar)
     if CONF[groupware_opts.DOMAIN].secret_encryption_key:
         groupware = groupware_sync.GroupwareAgent(iter_min_period=1, iter_pause=0)
         groupware.add_setup(configure_worker_database)

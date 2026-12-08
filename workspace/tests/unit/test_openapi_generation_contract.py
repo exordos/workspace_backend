@@ -701,9 +701,20 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     event = calendar_event["properties"]["payload"]["oneOf"][0]
     assert set(event["properties"]) == {
         "kind", "title", "description", "location", "starts_at", "ends_at",
+        "time_zone", "all_day", "recurrence_rule",
     }
     assert event["required"] == ["kind", "title", "starts_at", "ends_at"]
-    assert "starts_at" not in _component_schema(specification, "CalendarEvent_Get")["properties"]
+    event_fields = _component_schema(specification, "CalendarEvent_Get")["properties"]
+    assert {"series_uuid", "recurrence_id"} <= event_fields.keys()
+    assert not ({"starts_at", "series_data", "series_refresh_at"} & event_fields.keys())
+    for method in ("put", "delete"):
+        operation = paths[f"{calendar_root}/events/{{CalendarEventUuid}}"][method]
+        assert "412" in operation["responses"] or 412 in operation["responses"]
+        assert any(
+            _component_parameter(specification, parameter)["name"] == "If-Match"
+            for parameter in operation["parameters"]
+        )
+
     assert paths["/v1/messenger/external_accounts/"]["get"]["deprecated"] is True
     assert "/v1/external_accounts/" in paths
     capabilities = _component_schema(specification, "ExternalAccount_Get")["properties"]["capabilities"]

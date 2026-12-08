@@ -6,19 +6,25 @@ import datetime
 import email.message
 import smtplib
 import uuid
+import xml.etree.ElementTree as xml
 from unittest import mock
 
+import icalendar
 import pytest
+import requests
 from cryptography import exceptions
 from cryptography.hazmat.primitives.ciphers import aead
 from oslo_config import cfg
 from restalchemy.common import exceptions as ra_exceptions
+from restalchemy.dm import filters
 from restalchemy.storage.sql import engines
 
+from workspace.calendar_api import models as calendar_models
 from workspace.common import groupware_opts
 from workspace.mail_api.dm import models as mail_models
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import external_models
+from workspace.services import calendar_series
 from workspace.services import groupware_caldav_write
 from workspace.services import groupware_calendar
 from workspace.services import groupware_content
@@ -778,3 +784,930 @@ def test_calendar_api_writes_provider_events_and_protects_against_conflicts(
     assert workspace_api.delete(event_path).status_code == 204
     assert workspace_api.get(event_path).status_code == 404
     assert not server
+
+
+def _series_payload():
+    start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=12,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    return {
+        "kind": "event",
+        "title": "Weekly plan",
+        "starts_at": start.isoformat().replace("+00:00", "Z"),
+        "ends_at": (start + datetime.timedelta(hours=1))
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "recurrence_rule": "FREQ=WEEKLY;COUNT=3",
+    }
+
+
+def _revision(event):
+    return {"If-Match": f'"{event["updated_at"]}"'}
+
+
+def test_workspace_series_keeps_a_moved_occurrence_identity(
+    workspace_api, db, monkeypatch
+):
+    client = mock.Mock(
+        side_effect=AssertionError("Local calendars do not connect to CalDAV")
+    )
+    monkeypatch.setattr(groupware_calendar, "Client", client)
+    calendars = "/v1/calendar/calendars/"
+    events = "/v1/calendar/events/"
+    calendar = workspace_api.post(calendars, json={"name": "Local"}).json()
+    payload = _series_payload()
+    created = workspace_api.post(
+        events, json={"calendar_uuid": calendar["uuid"], "payload": payload}
+    )
+    assert created.status_code == 201, created.text
+    root = created.json()
+    occurrences = sorted(
+        workspace_api.get(events).json(), key=lambda event: event["recurrence_id"]
+    )
+    assert len(occurrences) == 3
+    assert {event["series_uuid"] for event in occurrences} == {root["uuid"]}
+    assert "series_data" not in workspace_api.get(events + root["uuid"]).json()
+
+    moved = occurrences[1]
+    moved_payload = {**moved["payload"], "title": "Moved"}
+    for field in ("starts_at", "ends_at"):
+        time = datetime.datetime.fromisoformat(
+            moved_payload[field].replace("Z", "+00:00")
+        )
+        moved_payload[field] = (
+            (time + datetime.timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        )
+    response = workspace_api.put(
+        events + moved["uuid"],
+        json={"payload": moved_payload},
+        headers=_revision(moved),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["uuid"] == moved["uuid"]
+    assert datetime.datetime.fromisoformat(
+        response.json()["payload"]["starts_at"].replace("Z", "+00:00")
+    ) == datetime.datetime.fromisoformat(
+        moved_payload["starts_at"].replace("Z", "+00:00")
+    )
+    assert (
+        workspace_api.delete(
+            events + moved["uuid"], headers=_revision(moved)
+        ).status_code
+        == 412
+    )
+    assert (
+        workspace_api.delete(
+            events + moved["uuid"], headers=_revision(response.json())
+        ).status_code
+        == 204
+    )
+    assert {event["uuid"] for event in workspace_api.get(events).json()} == {
+        occurrences[0]["uuid"],
+        occurrences[2]["uuid"],
+    }
+    # Refresh the local projection without connecting any external account.
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET series_refresh_at=now() WHERE uuid=%s",
+        (root["uuid"],),
+    )
+    calendar_series.LocalCalendarSeriesAgent()._refresh_next()
+    assert db.execute(
+        "SELECT series_refresh_at > now() FROM m_workspace_calendar_events WHERE uuid=%s",
+        (root["uuid"],),
+    ).fetchone()[0]
+    client.assert_not_called()
+
+
+@pytest.fixture
+def caldav_series_account(workspace_api, db, groupware_store, monkeypatch):
+    account = workspace_api.post(
+        "/v1/external_accounts/",
+        permissions=ACCOUNT_PERMISSIONS,
+        json={
+            "provider": "caldav",
+            "settings": {
+                "url": "https://calendar.example.test/dav/",
+                "username": "login",
+                "password": "fixture",
+            },
+        },
+    ).json()
+    client = mock.Mock()
+    source = groupware_calendar.Calendar("/dav/personal/", "Personal", True)
+    provider = {}
+
+    def put(path, data, *, etag):
+        existing = provider.get(path)
+        if etag != (existing.etag if existing is not None else None):
+            raise groupware_calendar.CalendarHTTPError(412)
+        tag = f'"{uuid.uuid4()}"'
+        provider[path] = groupware_calendar.Event(path, tag, data)
+        return tag
+
+    def delete(path, *, etag):
+        assert provider[path].etag == etag
+        del provider[path]
+
+    client.put.side_effect = put
+    client.delete.side_effect = delete
+    client.calendars.return_value = [source]
+    client.events.side_effect = lambda *args: list(provider.values())
+
+    def retained_series(calendar, known):
+        return (
+            [
+                provider[path]
+                for path, etag in known.items()
+                if path in provider and provider[path].etag != etag
+            ],
+            set(known) - set(provider),
+        )
+
+    client.retained_series.side_effect = retained_series
+    client.get.side_effect = provider.__getitem__
+    monkeypatch.setattr(groupware_calendar, "Client", mock.Mock(return_value=client))
+    synchronizer = groupware_sync.Synchronizer(
+        engines.engine_factory.get_engine(),
+        groupware_store,
+        interval=300,
+    )
+
+    def sync():
+        db.execute(
+            "UPDATE groupware_account_credentials SET next_sync_at = now() WHERE external_account_uuid = %s",
+            (account["uuid"],),
+        )
+        assert synchronizer.sync_next()
+
+    sync()
+    return account, client, provider, put, sync
+
+
+def test_caldav_series_round_trips_without_overwriting_provider_changes(
+    workspace_api, db, caldav_series_account, monkeypatch
+):
+    account, client, provider, put, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    input_payload = _series_payload()
+    initial_request = {
+        "uuid": str(uuid.uuid4()),
+        "calendar_uuid": calendar["uuid"],
+        "payload": input_payload,
+    }
+    created = workspace_api.post(events, json=initial_request)
+    assert created.status_code == 201, created.text
+    assert workspace_api.post(events, json=initial_request).status_code == 201
+    root = created.json()
+    (path,) = provider
+    original = provider[path]
+    original_occurrences = {event["uuid"] for event in workspace_api.get(events).json()}
+    assert len(original_occurrences) == 3
+    provider[path] = groupware_calendar.Event(
+        path,
+        '"provider-change"',
+        original.data.replace("Weekly plan", "Provider change"),
+    )
+    edit = {"payload": {**input_payload, "title": "Workspace change"}}
+    assert (
+        workspace_api.put(
+            events + root["uuid"], headers=_revision(root), json=edit
+        ).status_code
+        == 412
+    )
+    sync()
+    fresh = workspace_api.get(events + root["uuid"]).json()
+    assert fresh["payload"]["title"] == "Provider change"
+    assert (
+        workspace_api.put(
+            events + root["uuid"], headers=_revision(root), json=edit
+        ).status_code
+        == 412
+    )
+
+    def commit_with_lost_reply(path, data, *, etag):
+        put(path, data, etag=etag)
+        raise requests.Timeout("Lost acknowledgement")
+
+    client.put.side_effect = commit_with_lost_reply
+    updated = workspace_api.put(
+        events + root["uuid"], headers=_revision(fresh), json=edit
+    )
+    assert updated.status_code == 200, updated.text
+
+    # The provider acknowledges the PUT but omits an ETag, then the
+    # immediate read fails. The next edit must work before another sync.
+    def acknowledge_without_tag(path, data, *, etag):
+        put(path, data, etag=etag)
+        return None
+
+    client.put.side_effect = acknowledge_without_tag
+    client.get.side_effect = groupware_calendar.CalendarError(
+        "Read temporarily unavailable"
+    )
+    acknowledged = workspace_api.put(
+        events + root["uuid"],
+        headers=_revision(updated.json()),
+        json={"payload": dict(input_payload, title="Acknowledged")},
+    )
+    assert acknowledged.status_code == 200
+    assert "SUMMARY:Acknowledged" in provider[path].data
+    saved_revision = provider[path]
+    provider[path] = groupware_calendar.Event(
+        path,
+        '"concurrent"',
+        saved_revision.data.replace("SUMMARY:Acknowledged", "SUMMARY:Provider edit"),
+    )
+    client.get.side_effect = provider.__getitem__
+    assert (
+        workspace_api.delete(
+            events + root["uuid"], headers=_revision(acknowledged.json())
+        ).status_code
+        == 412
+    )
+    assert (
+        workspace_api.put(
+            events + root["uuid"], headers=_revision(acknowledged.json()), json=edit
+        ).status_code
+        == 412
+    )
+    assert "SUMMARY:Provider edit" in provider[path].data
+    provider[path] = saved_revision
+    # The read before retry sees the acknowledged body. The follow-up
+    # after PUT already sees another provider edit and cannot supply its ETag.
+    client.get.side_effect = [
+        saved_revision,
+        groupware_calendar.Event(
+            path,
+            '"another-edit"',
+            saved_revision.data.replace("SUMMARY:Acknowledged", "SUMMARY:Remote edit"),
+        ),
+    ]
+    updated = workspace_api.put(
+        events + root["uuid"], headers=_revision(acknowledged.json()), json=edit
+    )
+    assert updated.status_code == 200
+    assert "SUMMARY:Workspace change" in provider[path].data
+    assert (
+        db.execute(
+            "SELECT etag FROM groupware_calendar_event_bindings WHERE event_uuid = %s",
+            (root["uuid"],),
+        ).fetchone()[0]
+        == ""
+    )
+    client.get.side_effect = provider.__getitem__
+    sync()
+    assert {
+        event["uuid"] for event in workspace_api.get(events).json()
+    } == original_occurrences
+    # Cancelling a resource at the provider must remove all visible rows,
+    # even when calendar-query still returns the path.
+    saved = provider[path]
+    provider[path] = groupware_calendar.Event(
+        path,
+        '"cancelled"',
+        saved.data.replace("BEGIN:VEVENT", "BEGIN:VEVENT\r\nSTATUS:CANCELLED"),
+    )
+    sync()
+    assert workspace_api.get(events).json() == []
+    assert workspace_api.get(events + root["uuid"]).status_code == 404
+    provider[path] = saved
+    # One malformed resource must not undo the valid imports beside it.
+    provider["/dav/personal/unsupported.ics"] = groupware_calendar.Event(
+        "/dav/personal/unsupported.ics",
+        '"invalid"',
+        saved.data.replace("FREQ=WEEKLY", "FREQ=SECONDLY"),
+    )
+    sync()
+    assert {
+        event["uuid"] for event in workspace_api.get(events).json()
+    } == original_occurrences
+    assert (
+        "1 unsupported"
+        in db.execute(
+            "SELECT error_description FROM m_external_accounts_v2 WHERE uuid=%s",
+            (account["uuid"],),
+        ).fetchone()[0]
+    )
+    # A provider edit that exceeds the byte limit must preserve both the
+    # last imported series and the ETag that protects subsequent writes.
+    with monkeypatch.context() as limited:
+        limited.setattr(calendar_series, "MAX_PROJECTION_BYTES", 800)
+        provider[path] = groupware_calendar.Event(
+            path,
+            '"over-limit"',
+            saved.data.replace(
+                "BEGIN:VEVENT", "BEGIN:VEVENT\r\nDESCRIPTION:" + "Calendar note " * 16
+            ),
+        )
+        expected = workspace_api.get(events + root["uuid"]).json()
+        sync()
+        assert workspace_api.get(events + root["uuid"]).json() == expected
+        assert {
+            event["uuid"] for event in workspace_api.get(events).json()
+        } == original_occurrences
+        assert (
+            db.execute(
+                "SELECT etag FROM groupware_calendar_event_bindings WHERE event_uuid = %s",
+                (root["uuid"],),
+            ).fetchone()[0]
+            == saved.etag
+        )
+    provider[path] = saved
+    del provider["/dav/personal/unsupported.ics"]
+    # When a finite series falls outside calendar-query, remove expired
+    # tiles while retaining the series for direct reads and later edits.
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET starts_at = now() - interval '367 days', "
+        "ends_at = now() - interval '366 days' WHERE series_uuid = %s",
+        (root["uuid"],),
+    )
+    client.events.side_effect = lambda *args: []
+    sync()
+    assert workspace_api.get(events).json() == []
+    assert workspace_api.get(events + root["uuid"]).status_code == 200
+    removed = provider.pop(path)
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(
+            client.retained_series,
+            "side_effect",
+            groupware_calendar.CalendarHTTPError(503),
+        )
+        sync()
+        assert workspace_api.get(events + root["uuid"]).status_code == 200
+    sync()
+    assert workspace_api.get(events + root["uuid"]).status_code == 404
+    provider[path] = removed
+    client.events.side_effect = lambda *args: list(provider.values())
+    sync()
+    current = workspace_api.get(events + root["uuid"]).json()
+
+    def stale_report(*args):
+        snapshot = list(provider.values())
+        assert (
+            workspace_api.delete(
+                events + root["uuid"], headers=_revision(current)
+            ).status_code
+            == 204
+        )
+        return snapshot
+
+    client.events.side_effect = stale_report
+    sync()
+    assert provider == {}
+    assert workspace_api.get(events).json() == []
+
+
+def test_local_refresh_advances_past_invalid_series(workspace_api, db):
+    calendar = workspace_api.post(
+        "/v1/calendar/calendars/", json={"name": "Local"}
+    ).json()
+    events = "/v1/calendar/events/"
+    roots = [
+        workspace_api.post(
+            events,
+            json={"calendar_uuid": calendar["uuid"], "payload": _series_payload()},
+        ).json()["uuid"]
+        for _ in range(2)
+    ]
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET series_data = 'invalid', series_refresh_at = now() - interval '1 day' WHERE uuid = %s",
+        (roots[0],),
+    )
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET series_refresh_at = now() WHERE uuid = %s",
+        (roots[1],),
+    )
+    before = workspace_api.get(events).json()
+    agent = calendar_series.LocalCalendarSeriesAgent()
+    agent._iteration()
+    agent._iteration()
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM m_workspace_calendar_events WHERE calendar_uuid = %s AND series_refresh_at > now()",
+            (calendar["uuid"],),
+        ).fetchone()[0]
+        == 2
+    )
+    assert sorted(
+        workspace_api.get(events).json(), key=lambda event: event["uuid"]
+    ) == sorted(before, key=lambda event: event["uuid"])
+
+
+def test_series_projection_byte_limit_is_atomic(workspace_api, db, monkeypatch):
+    calendar = workspace_api.post(
+        "/v1/calendar/calendars/", json={"name": "Local"}
+    ).json()
+    monkeypatch.setattr(calendar_series, "MAX_PROJECTION_BYTES", 800)
+    payload = dict(_series_payload(), description="Calendar note " * 16)
+    response = workspace_api.post(
+        "/v1/calendar/events/",
+        json={"calendar_uuid": calendar["uuid"], "payload": payload},
+    )
+    assert response.status_code == 400
+    assert (
+        db.execute(
+            "SELECT count(*) FROM m_workspace_calendar_events WHERE calendar_uuid = %s",
+            (calendar["uuid"],),
+        ).fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("all_day", [False, True])
+def test_custom_collection_zone_survives_series_edits(
+    workspace_api, db, groupware_store, monkeypatch, all_day
+):
+    account = workspace_api.post(
+        "/v1/external_accounts/",
+        permissions=ACCOUNT_PERMISSIONS,
+        json={
+            "provider": "caldav",
+            "settings": {
+                "url": "https://calendar.example.test/dav/",
+                "username": "login",
+                "password": "fixture",
+            },
+        },
+    ).json()
+    zone_data = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VTIMEZONE
+TZID:Custom/Office
+BEGIN:STANDARD
+DTSTART:19700101T000000
+TZOFFSETFROM:+0330
+TZOFFSETTO:+0330
+END:STANDARD
+END:VTIMEZONE
+END:VCALENDAR
+"""
+    client = groupware_calendar.Client(
+        mock.Mock(), "https://calendar.example.test/dav/", "login", "fixture"
+    )
+    monkeypatch.setattr(client, "_property_hrefs", lambda *args: ["/dav/"])
+
+    def properties(*args):
+        ns = groupware_calendar.CALDAV
+        dav = groupware_calendar.DAV
+        zone = xml.Element(ns + "calendar-timezone")
+        zone.text = zone_data
+        resource = xml.Element(dav + "resourcetype")
+        xml.SubElement(resource, ns + "calendar")
+        privileges = xml.Element(dav + "current-user-privilege-set")
+        xml.SubElement(xml.SubElement(privileges, dav + "privilege"), dav + "all")
+        return {
+            "/dav/personal/": {
+                ns + "calendar-timezone": zone,
+                dav + "resourcetype": resource,
+                dav + "current-user-privilege-set": privileges,
+            }
+        }
+
+    monkeypatch.setattr(client, "_propfind", properties)
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    local_start = today.strftime("%Y%m%d")
+    tomorrow = (today + datetime.timedelta(days=1)).strftime("%Y%m%d")
+    bounds = (
+        f"DTSTART;VALUE=DATE:{local_start}\nDTEND;VALUE=DATE:{tomorrow}"
+        if all_day
+        else f"DTSTART:{local_start}T090000\nDURATION:PT1H"
+    )
+    original = f"BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:custom\n{bounds}\nRRULE:FREQ=DAILY;COUNT=2\nSUMMARY:Original\nEND:VEVENT\nEND:VCALENDAR"
+    remote = groupware_calendar.Event("/dav/personal/custom.ics", '"1"', original)
+
+    def put(path, data, *, etag):
+        nonlocal remote
+        assert etag == remote.etag
+        remote = groupware_calendar.Event(path, '"2"', data)
+        return remote.etag
+
+    monkeypatch.setattr(client, "put", put)
+    monkeypatch.setattr(client, "events", lambda *args: [remote])
+    monkeypatch.setattr(groupware_calendar, "Client", lambda *args: client)
+    synchronizer = groupware_sync.Synchronizer(
+        engines.engine_factory.get_engine(), groupware_store, interval=300
+    )
+
+    def sync():
+        db.execute(
+            "UPDATE groupware_account_credentials SET next_sync_at = now() WHERE external_account_uuid = %s",
+            (account["uuid"],),
+        )
+        assert synchronizer.sync_next()
+
+    sync()
+    events = "/v1/calendar/events/"
+    rows = sorted(
+        workspace_api.get(events).json(), key=lambda event: event["recurrence_id"]
+    )
+    assert len(rows) == 2
+    first = rows[0]
+    with monkeypatch.context() as limited:
+        limited.setattr(
+            calendar_series, "MAX_DOCUMENT_BYTES", len(original.encode()) + 64
+        )
+        rejected = workspace_api.put(
+            events + first["uuid"],
+            headers=_revision(first),
+            json={"payload": dict(first["payload"], title="Updated")},
+        )
+        assert rejected.status_code == 400
+        assert workspace_api.get(events + first["uuid"]).json() == first
+        assert remote.data == original
+    response = workspace_api.put(
+        events + first["uuid"],
+        headers=_revision(first),
+        json={"payload": dict(first["payload"], title="Updated")},
+    )
+    assert response.status_code == 200, response.text
+    sync()
+    after = workspace_api.get(events + first["uuid"]).json()
+    assert after["payload"] == dict(first["payload"], title="Updated")
+    components = icalendar.Calendar.from_ical(remote.data).walk("VEVENT")
+    override = next(item for item in components if "RECURRENCE-ID" in item)
+    assert override.decoded("DTSTART") == (
+        today if all_day else datetime.datetime.combine(today, datetime.time(9))
+    )
+
+
+def test_local_all_day_series_accepts_new_time_zone(workspace_api):
+    calendar = workspace_api.post(
+        "/v1/calendar/calendars/", json={"name": "Local"}
+    ).json()
+    events = "/v1/calendar/events/"
+    start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    payload = dict(
+        _series_payload(),
+        time_zone="UTC",
+        all_day=True,
+        starts_at=start.isoformat().replace("+00:00", "Z"),
+        ends_at=(start + datetime.timedelta(days=1)).isoformat().replace("+00:00", "Z"),
+    )
+    root = workspace_api.post(
+        events, json={"calendar_uuid": calendar["uuid"], "payload": payload}
+    ).json()
+    local_midnight = start - datetime.timedelta(hours=9)
+    updated = dict(
+        payload,
+        time_zone="Asia/Tokyo",
+        starts_at=local_midnight.isoformat().replace("+00:00", "Z"),
+        ends_at=(local_midnight + datetime.timedelta(days=1))
+        .isoformat()
+        .replace("+00:00", "Z"),
+    )
+    response = workspace_api.put(
+        events + root["uuid"], headers=_revision(root), json={"payload": updated}
+    )
+    assert response.status_code == 200
+    assert response.json()["payload"]["time_zone"] == "Asia/Tokyo"
+    rows = sorted(
+        workspace_api.get(events).json(), key=lambda event: event["recurrence_id"]
+    )
+    assert len(rows) == 3
+    assert (
+        datetime.datetime.fromisoformat(
+            rows[0]["payload"]["starts_at"].replace("Z", "+00:00")
+        )
+        == local_midnight
+    )
+
+
+def test_all_day_zones_round_trip_on_a_different_caldav_collection(
+    workspace_api, caldav_series_account
+):
+    _, _, provider, _, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    today = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    def payload(zone, offset):
+        start = today - datetime.timedelta(hours=offset)
+        return {
+            "kind": "event",
+            "title": "Day",
+            "all_day": True,
+            "time_zone": zone,
+            "starts_at": start.isoformat().replace("+00:00", "Z"),
+            "ends_at": (start + datetime.timedelta(days=1))
+            .isoformat()
+            .replace("+00:00", "Z"),
+        }
+
+    tokyo = payload("Asia/Tokyo", 9)
+    for rule in ({}, {"recurrence_rule": "FREQ=DAILY;COUNT=2"}):
+        created = workspace_api.post(
+            events,
+            json={"calendar_uuid": calendar["uuid"], "payload": dict(tokyo, **rule)},
+        )
+        assert created.status_code == 201, created.text
+        root = created.json()
+        sync()
+        fresh = workspace_api.get(events + root["uuid"]).json()
+        assert fresh["payload"]["time_zone"] == "Asia/Tokyo"
+        assert datetime.datetime.fromisoformat(
+            fresh["payload"]["starts_at"].replace("Z", "+00:00")
+        ) == today - datetime.timedelta(hours=9)
+        path = next(path for path in provider if root["uuid"] in path)
+        document = icalendar.Calendar.from_ical(provider[path].data)
+        assert document.walk("VEVENT")[0].decoded("DTSTART") == today.date()
+    first = min(
+        (
+            row
+            for row in workspace_api.get(events).json()
+            if row.get("series_uuid") == root["uuid"]
+        ),
+        key=lambda row: row["recurrence_id"],
+    )
+    changed = workspace_api.put(
+        events + first["uuid"],
+        json={"payload": payload("Pacific/Honolulu", -10)},
+        headers=_revision(first),
+    )
+    assert changed.status_code == 200
+    sync()
+    fresh = workspace_api.get(events + first["uuid"]).json()
+    assert fresh["payload"]["time_zone"] == "Pacific/Honolulu"
+    assert datetime.datetime.fromisoformat(
+        fresh["payload"]["starts_at"].replace("Z", "+00:00")
+    ) == today + datetime.timedelta(hours=10)
+
+
+def test_local_refresh_skips_calendar_locked_by_an_editor(workspace_api, db):
+    roots = []
+    for name in ("Editing", "Available"):
+        calendar = workspace_api.post(
+            "/v1/calendar/calendars/", json={"name": name}
+        ).json()
+        event = workspace_api.post(
+            "/v1/calendar/events/",
+            json={"calendar_uuid": calendar["uuid"], "payload": _series_payload()},
+        ).json()
+        roots.append((calendar["uuid"], event["uuid"]))
+
+    def pending(event_uuid):
+        return db.execute(
+            "SELECT series_refresh_at <= now() FROM m_workspace_calendar_events WHERE uuid=%s",
+            (event_uuid,),
+        ).fetchone()[0]
+
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET series_refresh_at=now() - interval '1 day' WHERE uuid=%s",
+        (roots[0][1],),
+    )
+    db.execute(
+        "UPDATE m_workspace_calendar_events SET series_refresh_at=now() WHERE uuid=%s",
+        (roots[1][1],),
+    )
+    worker = calendar_series.LocalCalendarSeriesAgent()
+    with engines.engine_factory.get_engine().session_manager() as editor:
+        calendar_models.Calendar.objects.get_one(
+            filters={"uuid": filters.EQ(uuid.UUID(roots[0][0]))},
+            session=editor,
+            locked=True,
+        )
+        assert not db.execute(
+            "SELECT 1 FROM m_workspace_calendars WHERE uuid=%s FOR KEY SHARE SKIP LOCKED",
+            (roots[0][0],),
+        ).fetchone()
+        worker._refresh_next()
+        assert pending(roots[0][1])
+        assert not pending(roots[1][1])
+    worker._refresh_next()
+    assert not pending(roots[0][1])
+
+
+def test_occurrence_ids_remain_reserved_when_a_series_is_hidden(
+    workspace_api, caldav_series_account
+):
+    _, _, provider, _, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    root = workspace_api.post(
+        events, json={"calendar_uuid": calendar["uuid"], "payload": _series_payload()}
+    ).json()
+    before = {
+        item["recurrence_id"]: item["uuid"] for item in workspace_api.get(events).json()
+    }
+    assert len(before) == 3 and all(
+        uuid.UUID(value).version == 8 for value in before.values()
+    )
+    (path,) = provider
+    original = provider[path]
+    provider[path] = groupware_calendar.Event(
+        path,
+        '"cancelled"',
+        original.data.replace("BEGIN:VEVENT", "BEGIN:VEVENT\r\nSTATUS:CANCELLED"),
+    )
+    sync()
+    assert workspace_api.get(events).json() == []
+    old_id = next(iter(before.values()))
+    payload = _series_payload()
+    payload.pop("recurrence_rule")
+    assert (
+        workspace_api.post(
+            events,
+            json={
+                "uuid": old_id,
+                "calendar_uuid": calendar["uuid"],
+                "payload": payload,
+            },
+        ).status_code
+        == 400
+    )
+    assert len(provider) == 1
+    provider[path] = original
+    sync()
+    assert {
+        item["recurrence_id"]: item["uuid"] for item in workspace_api.get(events).json()
+    } == before
+    assert workspace_api.get(events + root["uuid"]).status_code == 200
+
+
+def test_retried_create_preserves_new_provider_exceptions(
+    workspace_api, caldav_series_account, monkeypatch
+):
+    _, _, provider, _, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    payload = _series_payload()
+    request = {
+        "uuid": str(uuid.uuid4()),
+        "calendar_uuid": calendar["uuid"],
+        "payload": payload,
+    }
+    with monkeypatch.context() as failed:
+        failed.setattr(
+            groupware_caldav_write,
+            "write_event_binding",
+            mock.Mock(side_effect=ra_exceptions.ValidationErrorException),
+        )
+        assert workspace_api.post(events, json=request).status_code == 400
+    (path,) = provider
+    original = provider[path]
+    excluded = datetime.datetime.fromisoformat(
+        payload["starts_at"].replace("Z", "+00:00")
+    ).strftime("%Y%m%dT%H%M%SZ")
+    edited = groupware_calendar.Event(
+        path,
+        '"excepted"',
+        original.data.replace("BEGIN:VEVENT", "BEGIN:VEVENT\r\nEXDATE:" + excluded),
+    )
+    provider[path] = edited
+    assert workspace_api.post(events, json=request).status_code == 412
+    assert provider[path] == edited
+    assert workspace_api.get(events).json() == []
+    sync()
+    assert len(workspace_api.get(events).json()) == 2
+
+
+def test_local_series_ids_can_be_restored_from_the_calendar_seed(workspace_api, db):
+    calendar = workspace_api.post(
+        "/v1/calendar/calendars/", json={"name": "Local"}
+    ).json()
+    assert "occurrence_seed" not in calendar
+    seed = db.execute(
+        "SELECT occurrence_seed FROM m_workspace_calendars WHERE uuid=%s",
+        (calendar["uuid"],),
+    ).fetchone()[0]
+    # Other application-defined UUIDv8 subtypes remain available to clients.
+    root_id = uuid.UUID("abcd0000-0000-8000-8000-000000000001")
+    events = "/v1/calendar/events/"
+    request = {
+        "uuid": str(root_id),
+        "calendar_uuid": calendar["uuid"],
+        "payload": _series_payload(),
+    }
+    for _ in range(2):
+        response = workspace_api.post(events, json=request)
+        assert response.status_code == 201
+        rows = workspace_api.get(events).json()
+        assert len(rows) == 3
+        assert all(
+            uuid.UUID(row["uuid"])
+            == calendar_series._occurrence_id(seed, root_id, row["recurrence_id"])
+            for row in rows
+        )
+        assert (
+            workspace_api.delete(
+                events + str(root_id), headers=_revision(response.json())
+            ).status_code
+            == 204
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM m_workspace_calendar_events WHERE calendar_uuid=%s",
+                (calendar["uuid"],),
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_moving_occurrence_beyond_window_commits_provider_override(
+    workspace_api, caldav_series_account
+):
+    _, _, provider, _, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    root = workspace_api.post(
+        events, json={"calendar_uuid": calendar["uuid"], "payload": _series_payload()}
+    ).json()
+    original = min(
+        workspace_api.get(events).json(), key=lambda event: event["recurrence_id"]
+    )
+    moved = dict(original["payload"], title="Next year")
+    for field in ("starts_at", "ends_at"):
+        time = datetime.datetime.fromisoformat(moved[field].replace("Z", "+00:00"))
+        moved[field] = (
+            (time + datetime.timedelta(days=400))
+            .isoformat(timespec="microseconds")
+            .replace("+00:00", "Z")
+        )
+    response = workspace_api.put(
+        events + original["uuid"], headers=_revision(original), json={"payload": moved}
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["uuid"] == original["uuid"] and result["series_uuid"] == root["uuid"]
+    assert result["recurrence_id"] == original["recurrence_id"]
+    assert result["payload"] == moved
+    assert result["updated_at"] != original["updated_at"]
+    sync()
+    assert len(workspace_api.get(events).json()) == 2
+    assert workspace_api.get(events + original["uuid"]).status_code == 404
+    (remote,) = provider.values()
+    override = next(
+        item
+        for item in icalendar.Calendar.from_ical(remote.data).walk("VEVENT")
+        if "RECURRENCE-ID" in item
+    )
+    assert override.decoded("DTSTART") == datetime.datetime.fromisoformat(
+        moved["starts_at"].replace("Z", "+00:00")
+    )
+
+
+@pytest.mark.parametrize("series", [False, True])
+def test_inherited_all_day_edit_rejects_non_midnight_bounds(
+    workspace_api, caldav_series_account, series
+):
+    _, _, provider, _, sync = caldav_series_account
+    calendar = workspace_api.get("/v1/calendar/calendars/").json()[0]
+    events = "/v1/calendar/events/"
+    start = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=15, minute=0, second=0, microsecond=0
+    )
+    payload = {
+        "kind": "event",
+        "title": "Tokyo day",
+        "time_zone": "Asia/Tokyo",
+        "all_day": True,
+        "starts_at": start.isoformat().replace("+00:00", "Z"),
+        "ends_at": (start + datetime.timedelta(days=1))
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+    if series:
+        payload["recurrence_rule"] = "FREQ=DAILY;COUNT=2"
+    root = workspace_api.post(
+        events, json={"calendar_uuid": calendar["uuid"], "payload": payload}
+    ).json()
+    sync()
+    before = workspace_api.get(events + root["uuid"]).json()
+    source = dict(provider)
+    edit = dict(payload)
+    del edit["all_day"]
+    del edit["time_zone"]
+    edit["title"] = "Edited"
+    invalid = dict(
+        edit,
+        starts_at=(start + datetime.timedelta(hours=2))
+        .isoformat()
+        .replace("+00:00", "Z"),
+    )
+    response = workspace_api.put(
+        events + root["uuid"], headers=_revision(before), json={"payload": invalid}
+    )
+    assert response.status_code == 400
+    assert provider == source
+    assert workspace_api.get(events + root["uuid"]).json() == before
+    response = workspace_api.put(
+        events + root["uuid"], headers=_revision(before), json={"payload": edit}
+    )
+    assert response.status_code == 200
+    assert response.json()["payload"]["all_day"] is True
+    assert response.json()["payload"]["time_zone"] == "Asia/Tokyo"
+    sync()
+    current = workspace_api.get(events + root["uuid"]).json()
+    assert current["payload"]["title"] == "Edited"
+    assert (
+        current["payload"]["time_zone"] == "Asia/Tokyo"
+        and current["payload"]["all_day"]
+    )
+    assert current["payload"]["starts_at"] == before["payload"]["starts_at"]

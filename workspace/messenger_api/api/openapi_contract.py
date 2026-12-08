@@ -1135,6 +1135,18 @@ def add_calendar_contract(
             ("ends_after", "Return events ending strictly after this UTC time."),
         )
     )
+    event = specification["paths"]["/v1/calendar/events/{CalendarEventUuid}"]
+    for method in ("put", "delete"):
+        event[method].setdefault("parameters", []).append({
+            "name": "If-Match",
+            "in": "header",
+            "required": False,
+            "description": "Quoted updated_at of this event. Required for a series or occurrence.",
+            "schema": {"type": "string"},
+        })
+        event[method]["responses"][412] = _restalchemy_error_response(
+            "Reload the event and retry with its current revision."
+        )
     return specification
 
 

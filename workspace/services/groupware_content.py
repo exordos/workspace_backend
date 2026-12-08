@@ -11,11 +11,15 @@ import email.policy
 import email.utils
 import typing
 import uuid
+import zoneinfo
 
 import icalendar
 
 from workspace.calendar_api import models as calendar_models
 from workspace.mail_api.dm import payloads as mail_payloads
+
+
+ALL_DAY_ZONE = "X-EXORDOS-ALL-DAY-TZID"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,7 +96,9 @@ def _related_body_images(
                     continue
                 # An ambiguous ID must not resolve to a different image.
                 images[cid] = None if cid in images else id(item)
-            return {part_id: cid for cid, part_id in images.items() if part_id is not None}
+            return {
+                part_id: cid for cid, part_id in images.items() if part_id is not None
+            }
         if part.get_content_maintype() == "multipart":
             if part.get_content_subtype() == "related":
                 related = part
@@ -211,6 +217,22 @@ def parse_event(
     event = events[0]
     if event.keys() & {"RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID"}:
         return None
+    return event_payload(event, calendar_zone)
+
+
+def event_timezone(
+    component: icalendar.Component, fallback: datetime.tzinfo
+) -> str | None:
+    start = component.decoded("DTSTART")
+    zone = (start.tzinfo if isinstance(start, datetime.datetime) else None) or fallback
+    if zone == datetime.timezone.utc:
+        return "UTC"
+    return getattr(zone, "key", None)
+
+
+def event_payload(
+    event: icalendar.Component, calendar_zone: datetime.tzinfo
+) -> calendar_models.EventPayload | None:
     if event.get("STATUS") == "CANCELLED" or "DTSTART" not in event:
         return None
     raw_start = event.decoded("DTSTART")
@@ -222,6 +244,8 @@ def parse_event(
         raw_end = raw_start + datetime.timedelta(days=1)
     else:
         return None
+    if not isinstance(raw_start, datetime.datetime) and ALL_DAY_ZONE in event:
+        calendar_zone = zoneinfo.ZoneInfo(str(event[ALL_DAY_ZONE]))
     start = _utc(raw_start, calendar_zone)
     end = _utc(raw_end, calendar_zone)
     if start >= end:
@@ -232,13 +256,99 @@ def parse_event(
         location=str(event["LOCATION"])[:2048] if "LOCATION" in event else None,
         starts_at=start,
         ends_at=end,
+        all_day=True if not isinstance(raw_start, datetime.datetime) else None,
+        time_zone=event_timezone(event, calendar_zone)
+        if (
+            not isinstance(raw_start, datetime.datetime)
+            or raw_start.tzinfo is None
+            or event["DTSTART"].params.get("TZID")
+        )
+        else None,
     )
+
+
+def write_event_payload(
+    component: icalendar.Component,
+    payload: calendar_models.EventPayload,
+    zone: datetime.tzinfo,
+) -> None:
+    all_day = payload.all_day
+    if all_day is None and "DTSTART" in component:
+        all_day = not isinstance(component.decoded("DTSTART"), datetime.datetime)
+    original_start = component.get("DTSTART")
+    floating_zone = getattr(zone, "key", None) or (
+        "UTC" if zone == datetime.timezone.utc else None
+    )
+    day_zone = payload.time_zone
+    if (
+        all_day
+        and payload.all_day is None
+        and not day_zone
+        and ALL_DAY_ZONE in component
+    ):
+        day_zone = str(component[ALL_DAY_ZONE])
+    if day_zone:
+        zone = zoneinfo.ZoneInfo(day_zone)
+    elif original_start is not None and original_start.params.get("TZID"):
+        zone = original_start.dt.tzinfo
+    elif not all_day and (
+        original_start is None or getattr(original_start.dt, "tzinfo", None) is not None
+    ):
+        zone = datetime.timezone.utc
+    start, end = payload.starts_at.astimezone(zone), payload.ends_at.astimezone(zone)
+    previous_zone = component.pop(ALL_DAY_ZONE, None)
+    if all_day:
+        # DATE has no TZID parameter. Keep its civil date interoperable
+        # and retain a distinct Workspace interpretation on this VEVENT.
+        if start.time() != datetime.time() or end.time() != datetime.time():
+            raise ValueError("All-day bounds must be local midnight")
+        if day_zone and (day_zone != floating_zone or previous_zone):
+            component.add(ALL_DAY_ZONE, day_zone)
+        start, end = start.date(), end.date()
+        if start >= end:
+            raise ValueError("All-day events require an exclusive end date")
+    elif (
+        original_start is not None
+        and (not payload.time_zone or payload.time_zone == floating_zone)
+        and (
+            isinstance(original_start.dt, datetime.datetime)
+            and original_start.dt.tzinfo is None
+        )
+    ):
+        start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+
+    for name, value in (
+        ("DTSTAMP", datetime.datetime.now(datetime.timezone.utc)),
+        ("DTSTART", start),
+        ("DTEND", end),
+        ("SUMMARY", payload.title),
+        ("DESCRIPTION", payload.description),
+        ("LOCATION", payload.location),
+    ):
+        component.pop(name, None)
+        if value is not None:
+            component.add(name, value)
+    component.pop("DURATION", None)
+    sequence = int(component.pop("SEQUENCE", -1))
+    component.add("SEQUENCE", sequence + 1)
+
+
+def add_timezone(document: icalendar.Calendar, event: icalendar.Component) -> None:
+    tzid = event["DTSTART"].params.get("TZID")
+    if tzid and not any(
+        item.get("TZID") == tzid for item in document.walk("VTIMEZONE")
+    ):
+        document.add_component(
+            icalendar.Timezone.from_tzinfo(event.decoded("DTSTART").tzinfo, tzid=tzid)
+        )
 
 
 def compose_event(
     event_uuid: uuid.UUID,
     payload: calendar_models.EventPayload,
     original: str | None = None,
+    *,
+    zone: datetime.tzinfo = datetime.timezone.utc,
 ) -> str:
     event: icalendar.Component
     if original is None:
@@ -250,20 +360,8 @@ def compose_event(
         document.add_component(event)
     else:
         document, event = editable_event(original)
-        sequence = int(event.pop("SEQUENCE", 0))
-        event.add("SEQUENCE", sequence + 1)
-    for name, value in (
-        ("DTSTAMP", datetime.datetime.now(datetime.timezone.utc)),
-        ("DTSTART", payload.starts_at),
-        ("DTEND", payload.ends_at),
-        ("SUMMARY", payload.title),
-        ("DESCRIPTION", payload.description),
-        ("LOCATION", payload.location),
-    ):
-        event.pop(name, None)
-        if value is not None:
-            event.add(name, value)
-    event.pop("DURATION", None)
+    write_event_payload(event, payload, zone)
+    add_timezone(document, event)
     return document.to_ical().decode("utf-8")
 
 
