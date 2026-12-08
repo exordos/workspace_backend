@@ -24,6 +24,45 @@ from workspace.tests.integration import conftest, test_zulip_history
 incoming = test_zulip_history.incoming
 
 
+def test_history_page_does_not_replace_an_existing_live_recount(incoming):
+    _, db, account, *_ = incoming
+    live = test_zulip_history.incoming_tests.event(identifier=200)
+    live["message"]["subject"] = "Shared"
+    test_zulip_history.incoming_tests.apply(incoming, live)
+    pending = """
+        SELECT q.revision,q.next_retry_at FROM messenger_counter_updates q
+        JOIN messenger_topics t ON (t.project_id,t.uuid)=(q.project_id,q.topic_uuid)
+        WHERE q.project_id=%s AND q.user_uuid=%s AND q.publish_updates AND t.name='Shared'
+    """
+    scope = (account["project_id"], account["owner_user_uuid"])
+    live_row = db.execute(pending, scope).fetchall()
+    assert len(live_row) == 1
+
+    messages = {
+        101: test_zulip_history.message(101, subject="Shared", flags=[]),
+        102: test_zulip_history.message(102, subject="Shared", flags=[]),
+    }
+    test_zulip_history.request(db, account)
+
+    async def import_first_page():
+        async with test_zulip_history.worker(incoming, messages, batch_size=1) as (
+            service,
+            _,
+        ):
+            await service.step(await test_zulip_history.job(service, account))
+            await service.step(await test_zulip_history.job(service, account))
+            assert not (await test_zulip_history.job(service, account))["finished"]
+
+    asyncio.run(import_first_page())
+    assert db.execute(pending, scope).fetchall() == live_row
+
+    test_zulip_history.incoming_tests.drain()
+    assert db.execute(
+        "SELECT unread_count FROM messenger_stream_bindings WHERE project_id=%s AND user_uuid=%s",
+        scope,
+    ).fetchone() == (2,)
+
+
 @pytest.mark.parametrize("recovery", [False, True])
 def test_history_defers_recounts_across_pages_while_live_counters_update(
     incoming, recovery

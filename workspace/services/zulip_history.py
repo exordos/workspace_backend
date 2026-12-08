@@ -56,19 +56,36 @@ BUSY_SQL = """
     ) pending)>=%s AS busy
 """
 RELEASE_HISTORY_COUNTERS_SQL = """
-    UPDATE messenger_counter_updates pending SET deferred_for_history=NULL
-    WHERE pending.deferred_for_history=%s
-      AND NOT EXISTS (
-          SELECT 1 FROM zulip_history_accounts job
-          WHERE job.external_account_uuid=pending.deferred_for_history
-            AND (NOT job.finished OR job.registration IS NOT NULL)
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM zulip_history_recovery_accounts job
-          WHERE job.external_account_uuid=pending.deferred_for_history
-            AND (NOT job.finished OR job.registration IS NOT NULL)
-      )
+    WITH ready AS (
+        DELETE FROM zulip_history_counter_updates pending
+        WHERE pending.external_account_uuid=%s
+          AND NOT EXISTS (
+              SELECT 1 FROM zulip_history_accounts job
+              WHERE job.external_account_uuid=pending.external_account_uuid
+                AND (NOT job.finished OR job.registration IS NOT NULL)
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM zulip_history_recovery_accounts job
+              WHERE job.external_account_uuid=pending.external_account_uuid
+                AND (NOT job.finished OR job.registration IS NOT NULL)
+          )
+        RETURNING pending.project_id,pending.user_uuid,pending.topic_uuid
+    )
+    INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates)
+    SELECT ready.project_id,ready.user_uuid,topic.stream_uuid,ready.topic_uuid,false
+    FROM ready JOIN messenger_topics topic ON (topic.project_id,topic.uuid)=(ready.project_id,ready.topic_uuid)
+    ORDER BY 1,2,4
+    ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
+        SET revision=EXCLUDED.revision,stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
 """
+
+
+async def release_history_counters(
+    connection: psycopg.AsyncConnection[dict], account_uuid: object
+) -> None:
+    # Enqueue final scopes without redirecting the inserts back to history.
+    await connection.execute(history.COUNTER_ACCOUNT_SQL, ("",))
+    await connection.execute(RELEASE_HISTORY_COUNTERS_SQL, (account_uuid,))
 
 
 class ZulipHistoryService:
@@ -365,7 +382,7 @@ class ZulipHistoryService:
                 (account["uuid"], account["cutoff_at"]),
             )
         if batch["finished"] and updated.rowcount:
-            await connection.execute(RELEASE_HISTORY_COUNTERS_SQL, (account["uuid"],))
+            await release_history_counters(connection, account["uuid"])
 
     def log_batch(
         self,
@@ -488,6 +505,4 @@ class ZulipHistoryService:
                     (account["uuid"], account["cutoff_at"]),
                 )
                 if updated.rowcount and account["finished"]:
-                    await connection.execute(
-                        RELEASE_HISTORY_COUNTERS_SQL, (account["uuid"],)
-                    )
+                    await release_history_counters(connection, account["uuid"])

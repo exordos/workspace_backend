@@ -13,7 +13,6 @@ from gcl_sdk.events.dm import models as sdk_models
 
 from workspace.common import mutation_journal_opts
 from workspace.messenger_api import push_events, push_notifications
-from workspace.messenger_api.dm import external_models
 from workspace.services import push_notifications as push_handler
 from workspace.services.messenger_workers import mutation_runtime
 from workspace.tests.integration import (
@@ -518,39 +517,6 @@ def test_handler_waits_for_pending_counter_before_reading_preview(
     drain(db)
     contents = expand()
     assert contents and all(c["unread_count"] == 0 for c in contents)
-
-
-def test_handler_does_not_wait_for_history_after_realtime_snapshot(
-    api, workspace_api, db
-):
-    _, user, _, message = prepared_message(api, workspace_api, db)
-    account = external_models.ExternalAccount(
-        project_id=uuid.UUID(api.project_id),
-        owner_user_uuid=user,
-        provider="zulip",
-        settings={
-            "server_url": "https://zulip.example.com",
-            "email": "user@example.com",
-            "api_key": "test-key",
-        },
-    )
-    account.insert()
-    db.execute(
-        "INSERT INTO messenger_counter_updates"
-        "(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates,deferred_for_history) "
-        "VALUES (%s,%s,%s,%s,false,%s)",
-        (
-            api.project_id,
-            user,
-            message["stream_uuid"],
-            message["topic_uuid"],
-            account.uuid,
-        ),
-    )
-    contents = expand()
-    assert len(contents) == 1
-    assert contents[0]["unread_count"] == 1
-    assert queued(db, user)
 
 
 def test_current_state_uses_current_topic_epoch_not_the_signal_epoch(

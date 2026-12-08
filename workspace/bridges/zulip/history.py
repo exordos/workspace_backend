@@ -1127,9 +1127,6 @@ class Operations(incoming_operations.Operations):
                 SET revision=EXCLUDED.revision,next_retry_at=NULL
         """,
         )
-        await execute(
-            connection, "notify.counters", "SELECT pg_notify('workspace_counters','')"
-        )
 
     async def prepare_flags(self, account: dict, messages: list[dict]) -> dict | None:
         records = await self.db.sql(
