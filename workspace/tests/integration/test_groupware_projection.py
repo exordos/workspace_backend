@@ -61,7 +61,7 @@ def _event(calendar, title):
 
 
 def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
-    workspace_api, tmp_path, monkeypatch
+    workspace_api, db, tmp_path, monkeypatch
 ):
     monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
     work = _account(workspace_api, "first@example.test")
@@ -144,7 +144,16 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
             ).status_code
             == 404
         )
-        assert file_storage.read_workspace_file(uuid.UUID(attachment)) == expected_bytes
+        download = workspace_api.get(
+            f"/v1/messenger/files/{attachment}/actions/download"
+        )
+        assert download.status_code == 200, download.text
+        assert download.content == expected_bytes
+    assert db.execute(
+        "SELECT count(*) FROM m_workspace_events "
+        "WHERE project_id=%s AND object_type='file' AND payload->>'uuid'=ANY(%s)",
+        (workspace_api.project_id, list(attachments)),
+    ).fetchone() == (0,)
     calendars = workspace_api.get("/v1/calendar/calendars/").json()
     assert len(calendars) == 3
     assert sum(item["external_account_uuid"] == str(work) for item in calendars) == 2

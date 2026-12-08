@@ -441,6 +441,7 @@ def test_user_presence_action_updates_current_user_presence(api, workspace_api, 
     assert resp.status_code == 404, resp.text
 
 
+@pytest.mark.isolated_schema
 def test_avatar_upload_is_public_to_authenticated_users_and_reset_removes_it(
     api, db, tmp_path, monkeypatch
 ):
@@ -535,29 +536,13 @@ def test_avatar_upload_is_public_to_authenticated_users_and_reset_removes_it(
         assert cur.fetchone()[0] == 0
         cur.execute(
             """
-            SELECT user_uuid, payload
+            SELECT COUNT(*)
             FROM m_workspace_events
-            WHERE payload->>'kind' = 'file.deleted'
-                AND payload->>'uuid' = %s
-            ORDER BY user_uuid
+            WHERE object_type = 'file' AND payload->>'uuid' = %s
             """,
             (file_uuid,),
         )
-        event_rows = cur.fetchall()
-        # Public download ACL is global for authenticated users, while realtime
-        # file invalidations stay scoped to identities participating in the
-        # file's project.
-        assert str(api.user_uuid) in {str(row[0]) for row in event_rows}
-        assert str(other_user_uuid) not in {str(row[0]) for row in event_rows}
-    assert all(
-        row[1]
-        == {
-            "kind": "file.deleted",
-            "uuid": file_uuid,
-            "stream_uuid": None,
-        }
-        for row in event_rows
-    )
+        assert cur.fetchone() == (0,)
 
 
 def test_avatar_actions_reject_another_user_uuid(api, db, tmp_path, monkeypatch):
@@ -1288,6 +1273,18 @@ def test_file_json_crud_scopes_access_and_deletes_access_rows(api, db):
 
     assert file_count == 0
     assert access_count == 0
+    expected_recipients = {str(api.user_uuid), str(stream_user)}
+    events = db.execute(
+        "SELECT action, array_agg(user_uuid::text) FROM m_workspace_events "
+        "WHERE project_id=%s AND object_type='file' AND payload->>'uuid'=%s "
+        "GROUP BY action",
+        (api.project_id, file_uuid),
+    ).fetchall()
+    assert {action: set(recipients) for action, recipients in events} == {
+        "created": expected_recipients,
+        "updated": expected_recipients,
+        "deleted": expected_recipients,
+    }
 
 
 def test_non_public_files_are_scoped_to_the_request_project(api, db):
@@ -1393,9 +1390,43 @@ def test_file_multipart_upload_writes_local_file(api, db, tmp_path, monkeypatch)
     assert not path.exists()
 
 
-def test_public_file_multipart_upload_is_visible_to_authenticated_user(
-    api, db, tmp_path, monkeypatch
-):
+@pytest.mark.isolated_schema
+def test_detaching_file_notifies_previous_stream_members(api, db):
+    stream_uuid = conftest.seed_user_stream(
+        db, api.project_id, api.user_uuid, "cassi-file-detach"
+    )
+    member = sys_uuid.uuid4()
+    conftest.seed_user_stream_binding(db, api.project_id, stream_uuid, member)
+    created = api.post(
+        FILES,
+        json={
+            "stream_uuid": stream_uuid,
+            "name": "detached.txt",
+            "content_type": "text/plain",
+            "size_bytes": 4,
+            "hash": "test",
+        },
+    )
+    assert created.status_code == 201, created.text
+    file_uuid = created.json()["uuid"]
+    detached = api.put(f"{FILES}{file_uuid}", json={"stream_uuid": None})
+    assert detached.status_code == 200, detached.text
+    assert detached.json().get("stream_uuid") is None
+    assert api.get(f"{FILES}{file_uuid}", user=member).status_code == 404
+    events = db.execute(
+        "SELECT user_uuid::text,payload->>'stream_uuid' FROM m_workspace_events "
+        "WHERE project_id=%s AND object_type='file' AND action='deleted' "
+        "AND payload->>'uuid'=%s",
+        (api.project_id, file_uuid),
+    ).fetchall()
+    assert set(events) == {
+        (str(api.user_uuid), stream_uuid),
+        (str(member), stream_uuid),
+    }
+
+
+@pytest.mark.isolated_schema
+def test_public_file_lifecycle_has_no_file_events(api, db, tmp_path, monkeypatch):
     monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
     other_user_uuid = sys_uuid.uuid4()
     other_project_uuid = sys_uuid.uuid4()
@@ -1441,6 +1472,17 @@ def test_public_file_multipart_upload_is_visible_to_authenticated_user(
     )
     assert resp.status_code == 200, resp.text
     assert resp.content == data
+
+    resp = api.put(f"{FILES}{file['uuid']}", json={"name": "updated.txt"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "updated.txt"
+    resp = api.delete(f"{FILES}{file['uuid']}")
+    assert resp.status_code in (200, 204), resp.text
+    assert db.execute(
+        "SELECT count(*) FROM m_workspace_events "
+        "WHERE project_id=%s AND object_type='file' AND payload->>'uuid'=%s",
+        (api.project_id, file["uuid"]),
+    ).fetchone() == (0,)
 
 
 # --------------------------------------------------------------------------- #

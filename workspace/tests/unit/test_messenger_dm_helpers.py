@@ -512,6 +512,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                 updated_file["update_session"] = session
 
         existing_file = ExistingFile()
+        existing_file.stream_uuid = sys_uuid.uuid4()
         recipients = [user_uuid]
 
         with (
@@ -552,31 +553,17 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
             session=session,
         )
 
-    def test_public_file_event_recipients_are_project_scoped(self):
+    def test_file_without_stream_has_no_event_recipients(self):
         project_id = sys_uuid.uuid4()
-        first = sys_uuid.uuid4()
-        second = sys_uuid.uuid4()
-        statements = []
-        result = mock.Mock()
-        result.fetchall.return_value = [
-            {"user_uuid": first},
-            {"user_uuid": second},
-        ]
         session = mock.Mock()
-        session.execute.side_effect = lambda statement, params: (
-            statements.append((statement, params)) or result
-        )
-        file = mock.Mock(stream_uuid=None, user_uuid=first)
+        file = mock.Mock(stream_uuid=None)
 
         recipients = dm_helpers._get_workspace_file_event_recipients(
             project_id, file, session=session
         )
 
-        self.assertEqual(sorted([first, second], key=str), recipients)
-        self.assertEqual((project_id,), statements[0][1])
-        self.assertIn("messenger_project_users", statements[0][0])
-        self.assertNotIn("m_folders", statements[0][0])
-        self.assertNotIn("m_workspace_users", statements[0][0])
+        self.assertEqual([], recipients)
+        session.execute.assert_not_called()
 
     def test_delete_workspace_file_deletes_owned_file(self):
         project_id = sys_uuid.uuid4()
@@ -632,8 +619,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
             session=session,
         )
 
-    def test_delete_workspace_avatar_file_emits_public_file_event(self):
-        project_id = sys_uuid.uuid4()
+    def test_delete_workspace_avatar_file_skips_file_event(self):
         user_uuid = sys_uuid.uuid4()
         file_uuid = sys_uuid.uuid4()
         session = object()
@@ -644,10 +630,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                 deleted_file["delete_session"] = session
 
         existing_file = ExistingFile()
-        existing_file.uuid = file_uuid
-        existing_file.project_id = project_id
         existing_file.stream_uuid = None
-        recipients = [user_uuid, sys_uuid.uuid4()]
 
         class FakeWorkspaceFile:
             class objects:
@@ -662,11 +645,6 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                 dm_helpers.models,
                 "WorkspaceFile",
                 FakeWorkspaceFile,
-            ),
-            mock.patch.object(
-                dm_helpers,
-                "_get_workspace_file_event_recipients",
-                return_value=recipients,
             ),
             mock.patch.object(
                 dm_helpers.messenger_events,
@@ -689,13 +667,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
         )
         self.assertIs(session, get_file.call_args.kwargs["session"])
         self.assertIs(session, deleted_file["delete_session"])
-        create_events.assert_called_once_with(
-            project_id,
-            None,
-            file_uuid,
-            recipients,
-            session=session,
-        )
+        create_events.assert_not_called()
 
 
 if __name__ == "__main__":
