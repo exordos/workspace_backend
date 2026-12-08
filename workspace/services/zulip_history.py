@@ -55,37 +55,37 @@ BUSY_SQL = """
         SELECT 1 FROM messenger_publication_outbox WHERE project_id=%s LIMIT %s
     ) pending)>=%s AS busy
 """
-RELEASE_HISTORY_COUNTERS_SQL = """
-    WITH ready AS (
-        DELETE FROM zulip_history_counter_updates pending
-        WHERE pending.external_account_uuid=%s
-          AND NOT EXISTS (
-              SELECT 1 FROM zulip_history_accounts job
-              WHERE job.external_account_uuid=pending.external_account_uuid
-                AND (NOT job.finished OR job.registration IS NOT NULL)
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM zulip_history_recovery_accounts job
-              WHERE job.external_account_uuid=pending.external_account_uuid
-                AND (NOT job.finished OR job.registration IS NOT NULL)
-          )
-        RETURNING pending.project_id,pending.user_uuid,pending.topic_uuid
-    )
+FINAL_HISTORY_COUNTERS_SQL = """
     INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates)
-    SELECT ready.project_id,ready.user_uuid,topic.stream_uuid,ready.topic_uuid,false
-    FROM ready JOIN messenger_topics topic ON (topic.project_id,topic.uuid)=(ready.project_id,ready.topic_uuid)
+    SELECT personal.project_id,personal.user_uuid,topic.stream_uuid,personal.topic_uuid,false
+    FROM m_external_accounts_v2 account
+    JOIN messenger_user_topic_bindings personal ON
+        (personal.project_id,personal.user_uuid)=(account.project_id,account.owner_user_uuid)
+    JOIN messenger_topics topic ON (topic.project_id,topic.uuid)=(personal.project_id,personal.topic_uuid)
+    JOIN messenger_streams stream ON (stream.project_id,stream.uuid)=(topic.project_id,topic.stream_uuid)
+    WHERE account.uuid=%s AND stream.source_name='zulip' AND stream.provider_uuid=account.provider_uuid
+      AND NOT EXISTS (
+          SELECT 1 FROM zulip_history_accounts job
+          WHERE job.external_account_uuid=account.uuid
+            AND (NOT job.finished OR job.registration IS NOT NULL)
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM zulip_history_recovery_accounts job
+          WHERE job.external_account_uuid=account.uuid
+            AND (NOT job.finished OR job.registration IS NOT NULL)
+      )
     ORDER BY 1,2,4
     ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
         SET revision=EXCLUDED.revision,stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
 """
 
 
-async def release_history_counters(
+async def finalize_history_counters(
     connection: psycopg.AsyncConnection[dict], account_uuid: object
 ) -> None:
-    # Enqueue final scopes without redirecting the inserts back to history.
-    await connection.execute(history.COUNTER_ACCOUNT_SQL, ("",))
-    await connection.execute(RELEASE_HISTORY_COUNTERS_SQL, (account_uuid,))
+    # The account-wide recount is queued once, after page writes are complete.
+    await connection.execute("SELECT set_config('workspace.zulip_history','off',true)")
+    await connection.execute(FINAL_HISTORY_COUNTERS_SQL, (account_uuid,))
 
 
 class ZulipHistoryService:
@@ -303,9 +303,6 @@ class ZulipHistoryService:
                     connection, account, batch["messages"], self.reaction_user_limit
                 ):
                     return
-                await connection.execute(
-                    history.COUNTER_ACCOUNT_SQL, (account["uuid"],)
-                )
                 if mode == "full":
                     await self.operations.merge_batch(connection, account, normalized)
                 elif mode == "flags":
@@ -382,7 +379,7 @@ class ZulipHistoryService:
                 (account["uuid"], account["cutoff_at"]),
             )
         if batch["finished"] and updated.rowcount:
-            await release_history_counters(connection, account["uuid"])
+            await finalize_history_counters(connection, account["uuid"])
 
     def log_batch(
         self,
@@ -485,9 +482,6 @@ class ZulipHistoryService:
                     async with self.db.transaction() as connection:
                         if not await self.operations.current(connection, account):
                             return
-                        await connection.execute(
-                            history.COUNTER_ACCOUNT_SQL, (account["uuid"],)
-                        )
                         await connection.execute(history.TRANSACTION_SQL)
                         await self.operations.apply(connection, account, prepared)
                         position += 1
@@ -505,4 +499,4 @@ class ZulipHistoryService:
                     (account["uuid"], account["cutoff_at"]),
                 )
                 if updated.rowcount and account["finished"]:
-                    await release_history_counters(connection, account["uuid"])
+                    await finalize_history_counters(connection, account["uuid"])

@@ -87,9 +87,6 @@ TRANSACTION_SQL = """
            set_config('workspace.zulip_history','on',true),
            set_config('workspace.batch_flags','on',true)
 """
-COUNTER_ACCOUNT_SQL = (
-    "SELECT set_config('workspace.zulip_history_account',%s::text,true)"
-)
 PEOPLE_SQL = """
     SELECT account.external_account_id,account.owner_user_uuid,users.first_name
     FROM m_external_accounts_v2 account
@@ -302,7 +299,6 @@ class Operations(incoming_operations.Operations):
         async with self.db.transaction() as connection:
             if not await self.current(connection, account):
                 raise asyncio.CancelledError
-            await connection.execute(COUNTER_ACCOUNT_SQL, (account["uuid"],))
             await connection.execute(TRANSACTION_SQL)
             await self.ensure_dependency(connection, account, prepared)
 
@@ -1077,7 +1073,6 @@ class Operations(incoming_operations.Operations):
                     account["project_id"],
                 ),
             )
-        await self.queue_counters(connection)
 
     async def merge_flags(
         self,
@@ -1110,23 +1105,6 @@ class Operations(incoming_operations.Operations):
                 ],
                 key=("project_id", "user_uuid", "placement_uuid"),
             )
-
-    async def queue_counters(self, connection: typing.Any) -> None:
-        # Keep one dirty scope per topic until the account's history completes.
-        await execute(
-            connection,
-            "queue.counters",
-            """
-            INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates)
-            SELECT DISTINCT access.project_id,access.user_uuid,placement.stream_uuid,placement.topic_uuid,false
-            FROM history_messenger_user_message_bindings access
-            JOIN history_messenger_message_placements placement ON placement.project_id=access.project_id
-                AND placement.uuid=access.placement_uuid
-            ORDER BY 1,2,4
-            ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
-                SET revision=EXCLUDED.revision,next_retry_at=NULL
-        """,
-        )
 
     async def prepare_flags(self, account: dict, messages: list[dict]) -> dict | None:
         records = await self.db.sql(
@@ -1255,4 +1233,3 @@ class Operations(incoming_operations.Operations):
             if table != "_context":
                 await stage(connection, table, values)
         await self.merge_flags(connection, ("unreads", "stars"))
-        await self.queue_counters(connection)

@@ -114,6 +114,12 @@ def test_history_defers_recounts_across_pages_while_live_counters_update(
             assert not (await test_zulip_history.job(service, account))["finished"]
 
     asyncio.run(import_first_page())
+    assert db.execute(
+        "SELECT count(*) FROM messenger_counter_updates q "
+        "JOIN messenger_topics t ON (t.project_id,t.uuid)=(q.project_id,q.topic_uuid) "
+        "WHERE q.project_id=%s AND q.user_uuid=%s AND t.name IN ('History','Mixed')",
+        (account["project_id"], account["owner_user_uuid"]),
+    ).fetchone() == (0,)
     test_zulip_history.incoming_tests.drain()
     assert counts() == {"History": 0, "Mixed": 0}
 
