@@ -10,6 +10,7 @@ import pytest
 from psycopg.types import json as pg_json
 from restalchemy.common import contexts
 from restalchemy.dm import filters
+from restalchemy.storage.sql import migrations
 
 from workspace.messenger_api.dm import v2_models
 from workspace.services.messenger_workers import counters
@@ -128,7 +129,6 @@ def test_sparse_migration_normalizes_the_legacy_members_role_before_recount(db):
     project, user = uuid.uuid4(), uuid.uuid4()
     stream = conftest.seed_user_stream(db, project, user, "Legacy role")
     topic = conftest.seed_stream_topic(db, project, stream, user, "Unread", True)
-    conftest.add_key_sharing_to_historical_stream_view(db)
     db.execute(
         "UPDATE messenger_stream_bindings SET role='members' "
         "WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
@@ -139,23 +139,28 @@ def test_sparse_migration_normalizes_the_legacy_members_role_before_recount(db):
         "uuid": filters.EQ(uuid.UUID(stream)),
         "user_uuid": filters.EQ(user),
     }
-    # The copied pre-upgrade row already fails typed API/snapshot reads.
+    binding_filters = {
+        "project_id": filters.EQ(project),
+        "stream_uuid": filters.EQ(uuid.UUID(stream)),
+        "user_uuid": filters.EQ(user),
+    }
+    # The historical binding contains a role the typed model cannot read.
     with pytest.raises(TypeError, match="members"):
         with contexts.Context().session_manager() as session:
-            v2_models.WorkspaceUserStream.objects.get_all(
-                filters=stream_filters, session=session
+            v2_models.WorkspaceStreamBinding.objects.get_all(
+                filters=binding_filters, session=session
             )
-    filename = next(conftest.MIGRATIONS_DIR.glob("0285-Replace-message-states-*.py"))
-    spec = importlib.util.spec_from_file_location("sparse_role_migration", filename)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    engine = migrations.MigrationEngine(migrations_path=str(conftest.MIGRATIONS_DIR))
+    sparse = next(conftest.MIGRATIONS_DIR.glob("0285-Replace-message-states-*.py"))
+    engine.apply_migration(sparse.name)
     with contexts.Context().session_manager() as session:
-        migration.migration_step.upgrade(session)
-    # The current counter worker also needs its queue ordering columns.
-    db.execute(
-        "ALTER TABLE messenger_counter_updates "
-        "ADD COLUMN live_revision bigint, ADD COLUMN live_revision_for bigint"
-    )
+        bindings = v2_models.WorkspaceStreamBinding.objects.get_all(
+            filters=binding_filters, session=session
+        )
+        assert len(bindings) == 1
+        assert bindings[0].role == "member"
+    # Run the current worker on the deployed schema with the original queued work.
+    engine.apply_migration(engine.get_latest_migration())
     with contexts.Context().session_manager() as session:
         assert counters.process_pending(session, 10) == 1
     assert (

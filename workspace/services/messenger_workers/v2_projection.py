@@ -1994,71 +1994,45 @@ def _process_folder_projection(
         return
     rule = binding["rule"]
     if rule != "custom":
-        session.execute(
-            """
-            DELETE FROM messenger_folder_items AS item
-            WHERE item.project_id = %s AND item.user_uuid = %s
-              AND item.folder_uuid = %s AND item.automatic
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM messenger_stream_bindings AS membership
-                  JOIN messenger_streams AS stream
-                    ON stream.project_id = membership.project_id
-                   AND stream.uuid = membership.stream_uuid
-                  WHERE membership.project_id = item.project_id
-                    AND membership.user_uuid = item.user_uuid
-                    AND membership.stream_uuid = item.stream_uuid
-                    AND membership.active AND NOT stream.is_archived
-
-                    AND (
-                        %s = 'all_chats'
-                        OR (%s = 'personal' AND stream.private)
-                        OR (%s = 'channels' AND NOT stream.private)
-                    )
-              )
-            """,
-            (project_id, user_uuid, folder_uuid, rule, rule, rule),
-        )
         prefix = {"all_chats": "00", "personal": "11", "channels": "22"}[rule]
         session.execute(
             """
-            INSERT INTO messenger_folder_items (
-                uuid, project_id, user_uuid, folder_uuid, stream_uuid,
-                chat_type, automatic, created_at, updated_at
+            WITH scope(project_id, user_uuid, folder_uuid) AS (
+                VALUES (%s::uuid, %s::uuid, %s::uuid)
+            ), desired AS MATERIALIZED (
+                SELECT stream.uuid AS stream_uuid,
+                       CASE WHEN stream.private THEN 'private' ELSE 'stream' END AS chat_type
+                FROM scope
+                JOIN messenger_stream_bindings AS membership USING (project_id, user_uuid)
+                JOIN messenger_streams AS stream
+                  ON stream.project_id = membership.project_id AND stream.uuid = membership.stream_uuid
+                WHERE membership.active AND NOT stream.is_archived
+                  AND (%s = 'all_chats' OR stream.private = (%s = 'personal'))
+            ), removed AS (
+                DELETE FROM messenger_folder_items AS item USING scope
+                WHERE (item.project_id, item.user_uuid, item.folder_uuid) =
+                      (scope.project_id, scope.user_uuid, scope.folder_uuid)
+                  AND item.automatic AND item.stream_uuid NOT IN (SELECT stream_uuid FROM desired)
+            ), missing AS (
+                SELECT stream_uuid, chat_type FROM desired
+                EXCEPT
+                SELECT item.stream_uuid, item.chat_type
+                FROM messenger_folder_items AS item JOIN scope USING (project_id, user_uuid, folder_uuid)
+                WHERE item.automatic AND item.uses_folder_timestamp
             )
-            SELECT (%s || substr(stream.uuid::text, 3))::uuid,
-                   membership.project_id, membership.user_uuid, %s,
-                   stream.uuid,
-                   CASE WHEN %s = 'personal' OR stream.private
-                        THEN 'private' ELSE 'stream' END,
-                   true, NOW(), NOW()
-            FROM messenger_stream_bindings AS membership
-            JOIN messenger_streams AS stream
-              ON stream.project_id = membership.project_id
-             AND stream.uuid = membership.stream_uuid
-            WHERE membership.project_id = %s AND membership.user_uuid = %s
-              AND membership.active AND NOT stream.is_archived
-
-              AND (
-                  %s = 'all_chats'
-                  OR (%s = 'personal' AND stream.private)
-                  OR (%s = 'channels' AND NOT stream.private)
-              )
+            INSERT INTO messenger_folder_items (
+                uuid, project_id, user_uuid, folder_uuid, stream_uuid, chat_type,
+                automatic, uses_folder_timestamp, created_at, updated_at
+            )
+            SELECT (%s || substr(missing.stream_uuid::text, 3))::uuid,
+                   scope.project_id, scope.user_uuid, scope.folder_uuid,
+                   missing.stream_uuid, missing.chat_type, true, true, NOW(), NOW()
+            FROM scope CROSS JOIN missing
             ON CONFLICT (project_id, user_uuid, folder_uuid, stream_uuid)
-            DO UPDATE SET chat_type = EXCLUDED.chat_type,
-                          automatic = true,
-                          updated_at = NOW()
+            DO UPDATE SET chat_type = EXCLUDED.chat_type, automatic = true,
+                          uses_folder_timestamp = true, updated_at = NOW()
             """,
-            (
-                prefix,
-                folder_uuid,
-                rule,
-                project_id,
-                user_uuid,
-                rule,
-                rule,
-                rule,
-            ),
+            (project_id, user_uuid, folder_uuid, rule, rule, prefix),
         )
     session.execute(
         """
@@ -2083,7 +2057,8 @@ def _process_folder_projection(
                             'passive_unread_count',
                                 stream_binding.passive_unread_count,
                             'created_at', item.created_at,
-                            'updated_at', item.updated_at
+                            'updated_at', CASE WHEN item.uses_folder_timestamp
+                                               THEN LOCALTIMESTAMP ELSE item.updated_at END
                         ) ORDER BY item.pinned_at DESC NULLS LAST,
                                    item.order_index ASC NULLS LAST,
                                    item.created_at, item.uuid
@@ -2119,6 +2094,9 @@ def _process_folder_projection(
             snapshot_updated_at = NOW(), updated_at = NOW()
         FROM snapshot
         WHERE project_id = %s AND user_uuid = %s AND folder_uuid = %s
+          AND (%s <> 'counters.updated' OR rule <> 'custom'
+               OR (messenger_user_folder_bindings.unread_count, messenger_user_folder_bindings.folder_items_snapshot)
+                  IS DISTINCT FROM (snapshot.unread_count, snapshot.folder_items_snapshot))
         """,
         (
             project_id,
@@ -2127,6 +2105,7 @@ def _process_folder_projection(
             project_id,
             user_uuid,
             folder_uuid,
+            source_kind,
         ),
     )
     if not payload.get("emit_public_event", True):
