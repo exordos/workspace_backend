@@ -452,6 +452,7 @@ def test_disabling_account_during_preparation_prevents_merge_and_can_resume(inco
             service.operations.prepare_batch = disable
             await service.step(await job(service, account))
             assert not api.get("/v1/messenger/messages/").json()
+            await drain(service, account)
             assert await job(service, account) is None
             assert (
                 await service.db.sql("SELECT before_id FROM zulip_history_accounts")
@@ -1616,7 +1617,7 @@ def test_unchanged_blocks_skip_preparation_after_worker_restart(incoming, change
         (account["project_id"],),
     ).fetchone() == (10,)
     assert db.execute(pending, (account["project_id"],)).fetchall() == (
-        [(False,), (False,)] if change_flags else []
+        [(False,)] if change_flags else []
     )
 
 

@@ -31,24 +31,29 @@ class MigrationStep(migrations.AbstractMigrationStep):
 
     def upgrade(self, session):
         session.execute("""
-            ALTER TABLE zulip_history_accounts ADD COLUMN counters_dirty boolean NOT NULL DEFAULT false;
-            UPDATE zulip_history_accounts SET counters_dirty=true
-            WHERE NOT finished OR external_account_uuid IN (
-                SELECT external_account_uuid FROM zulip_history_recovery_accounts
-            );
+            ALTER TABLE zulip_history_accounts
+                ADD COLUMN counter_scopes jsonb NOT NULL DEFAULT '{}';
+            ALTER TABLE zulip_history_recovery_accounts
+                ADD COLUMN counter_scopes jsonb NOT NULL DEFAULT '{}';
+            ALTER TABLE messenger_counter_updates ADD COLUMN live_revision bigint;
 
             CREATE FUNCTION messenger_skip_history_counter_update() RETURNS trigger
             LANGUAGE plpgsql AS $$
+            DECLARE scope text := NEW.user_uuid::text || '/' || NEW.topic_uuid::text;
             BEGIN
+                UPDATE zulip_history_accounts
+                SET counter_scopes=counter_scopes || jsonb_build_object(scope,NEW.stream_uuid)
+                WHERE external_account_uuid=current_setting('workspace.zulip_history_account')::uuid
+                  AND project_id=NEW.project_id AND NOT counter_scopes ? scope;
                 RETURN NULL;
             END $$;
             CREATE TRIGGER messenger_skip_history_counter_update
                 BEFORE INSERT ON messenger_counter_updates
-                FOR EACH ROW WHEN (current_setting('workspace.zulip_history',true)='on')
+                FOR EACH ROW WHEN (NULLIF(current_setting('workspace.zulip_history_account',true),'') IS NOT NULL)
                 EXECUTE FUNCTION messenger_skip_history_counter_update();
 
             CREATE INDEX messenger_counter_updates_ready
-                ON messenger_counter_updates(publish_updates DESC, revision);
+                ON messenger_counter_updates(publish_updates DESC, COALESCE(live_revision,revision));
         """)
 
     def downgrade(self, session):
@@ -56,7 +61,9 @@ class MigrationStep(migrations.AbstractMigrationStep):
             DROP INDEX messenger_counter_updates_ready;
             DROP TRIGGER messenger_skip_history_counter_update ON messenger_counter_updates;
             DROP FUNCTION messenger_skip_history_counter_update();
-            ALTER TABLE zulip_history_accounts DROP COLUMN counters_dirty;
+            ALTER TABLE messenger_counter_updates DROP COLUMN live_revision;
+            ALTER TABLE zulip_history_recovery_accounts DROP COLUMN counter_scopes;
+            ALTER TABLE zulip_history_accounts DROP COLUMN counter_scopes;
         """)
 
 

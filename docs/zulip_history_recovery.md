@@ -22,13 +22,13 @@ across accounts and both frontiers. Deferred retries cannot block ready work;
 initial and recovery work both get turns. The existing one-task
 limit per project/provider remains authoritative.
 
-History pages store unread flags without queuing recounts. A live recount
-includes stored history in its normal calculation. When an account's initial
-import and any recovery finish, Workspace queues a single pass over that
-account's Zulip topics behind realtime work if it processed messages or
-preferences. An unchanged rerun with no catalog work leaves the queue empty.
-The final recount updates stored totals without emitting realtime notifications
-for imported messages.
+History pages store unread flags and record the affected user and topic scopes
+on the existing history job. A live recount includes stored history in its
+normal calculation. When the initial import and any recovery finish, or the
+account is disabled, Workspace queues a quiet recount for those scopes.
+An existing realtime job keeps its queue position and gets a new revision so
+an in-flight recount cannot acknowledge the newer work. An unchanged rerun
+leaves the queue empty.
 
 A later renewal replaces the recovery snapshot and its fetched recovery page,
 while the initial import stays intact. Generation predicates protect the selected frontier and cursor updates. The

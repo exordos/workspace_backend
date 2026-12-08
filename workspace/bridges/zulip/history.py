@@ -87,6 +87,7 @@ TRANSACTION_SQL = """
            set_config('workspace.zulip_history','on',true),
            set_config('workspace.batch_flags','on',true)
 """
+DEFER_COUNTERS_SQL = "SELECT set_config('workspace.zulip_history_account',%s,true)"
 PEOPLE_SQL = """
     SELECT account.external_account_id,account.owner_user_uuid,users.first_name
     FROM m_external_accounts_v2 account
@@ -300,6 +301,7 @@ class Operations(incoming_operations.Operations):
             if not await self.current(connection, account):
                 raise asyncio.CancelledError
             await connection.execute(TRANSACTION_SQL)
+            await connection.execute(DEFER_COUNTERS_SQL, (str(account["uuid"]),))
             await self.ensure_dependency(connection, account, prepared)
 
     async def prepare_batch(self, account: dict, messages: list[dict]) -> dict:
