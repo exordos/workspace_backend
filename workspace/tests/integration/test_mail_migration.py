@@ -3,6 +3,8 @@
 
 import importlib.util
 
+import pytest
+
 from workspace.tests.integration import conftest
 
 
@@ -14,6 +16,7 @@ def _load_migration(pattern):
     return migration.migration_step
 
 
+@pytest.mark.isolated_schema("0312-Track-omitted-mail-attachments-d0befb.py")
 def test_mail_schema_migration_round_trip(db):
     migration = _load_migration("0309-Add-canonical-Mail-API-*.py")
     successor = _load_migration("0310-Add-personal-Calendar-*.py")
