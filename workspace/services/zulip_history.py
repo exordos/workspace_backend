@@ -24,7 +24,7 @@ SELECT_JOBS_SQL = """
     WITH work AS (
         SELECT job.*,false AS _recovery FROM zulip_history_accounts job
         UNION ALL
-        SELECT job.*,true AS _recovery FROM zulip_history_recovery_accounts job
+        SELECT job.*,false AS counters_dirty,true AS _recovery FROM zulip_history_recovery_accounts job
     ), candidates AS (
         SELECT job.*,account.owner_user_uuid,account.external_account_id,account.settings,
                provider.hostname,account.uuid,
@@ -55,25 +55,30 @@ BUSY_SQL = """
         SELECT 1 FROM messenger_publication_outbox WHERE project_id=%s LIMIT %s
     ) pending)>=%s AS busy
 """
+MARK_HISTORY_COUNTERS_SQL = """
+    UPDATE zulip_history_accounts SET counters_dirty=true
+    WHERE external_account_uuid=%s AND NOT counters_dirty
+"""
 FINAL_HISTORY_COUNTERS_SQL = """
+    WITH completed AS (
+        UPDATE zulip_history_accounts job SET counters_dirty=false
+        WHERE job.external_account_uuid=%s AND job.counters_dirty
+          AND job.finished AND job.registration IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM zulip_history_recovery_accounts recovery
+              WHERE recovery.external_account_uuid=job.external_account_uuid
+                AND (NOT recovery.finished OR recovery.registration IS NOT NULL)
+          )
+        RETURNING job.external_account_uuid
+    )
     INSERT INTO messenger_counter_updates(project_id,user_uuid,stream_uuid,topic_uuid,publish_updates)
     SELECT personal.project_id,personal.user_uuid,topic.stream_uuid,personal.topic_uuid,false
-    FROM m_external_accounts_v2 account
+    FROM completed JOIN m_external_accounts_v2 account ON account.uuid=completed.external_account_uuid
     JOIN messenger_user_topic_bindings personal ON
         (personal.project_id,personal.user_uuid)=(account.project_id,account.owner_user_uuid)
     JOIN messenger_topics topic ON (topic.project_id,topic.uuid)=(personal.project_id,personal.topic_uuid)
     JOIN messenger_streams stream ON (stream.project_id,stream.uuid)=(topic.project_id,topic.stream_uuid)
-    WHERE account.uuid=%s AND stream.source_name='zulip' AND stream.provider_uuid=account.provider_uuid
-      AND NOT EXISTS (
-          SELECT 1 FROM zulip_history_accounts job
-          WHERE job.external_account_uuid=account.uuid
-            AND (NOT job.finished OR job.registration IS NOT NULL)
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM zulip_history_recovery_accounts job
-          WHERE job.external_account_uuid=account.uuid
-            AND (NOT job.finished OR job.registration IS NOT NULL)
-      )
+    WHERE stream.source_name='zulip' AND stream.provider_uuid=account.provider_uuid
     ORDER BY 1,2,4
     ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
         SET revision=EXCLUDED.revision,stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
@@ -307,6 +312,10 @@ class ZulipHistoryService:
                     await self.operations.merge_batch(connection, account, normalized)
                 elif mode == "flags":
                     await self.operations.merge_personal_flags(connection, normalized)
+                if normalized.get("messenger_message_placements"):
+                    await connection.execute(
+                        MARK_HISTORY_COUNTERS_SQL, (account["uuid"],)
+                    )
                 # A temporary missing attachment must be retried on the next scan.
                 cacheable = mode != "full" or history_blocks.cacheable(
                     batch["messages"], normalized
@@ -484,6 +493,10 @@ class ZulipHistoryService:
                             return
                         await connection.execute(history.TRANSACTION_SQL)
                         await self.operations.apply(connection, account, prepared)
+                        if event["type"] in ("subscription", "user_topic"):
+                            await connection.execute(
+                                MARK_HISTORY_COUNTERS_SQL, (account["uuid"],)
+                            )
                         position += 1
                         await connection.execute(
                             f"UPDATE {history.account_table(account)} SET catalog_position=%s WHERE external_account_uuid=%s AND cutoff_at=%s",

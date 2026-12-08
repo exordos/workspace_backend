@@ -31,6 +31,14 @@ class MigrationStep(migrations.AbstractMigrationStep):
 
     def upgrade(self, session):
         session.execute("""
+            ALTER TABLE zulip_history_accounts ADD COLUMN counters_dirty boolean NOT NULL DEFAULT false;
+            UPDATE zulip_history_accounts job SET counters_dirty=true
+            WHERE NOT job.finished OR job.registration IS NOT NULL OR EXISTS (
+                SELECT 1 FROM zulip_history_recovery_accounts recovery
+                WHERE recovery.external_account_uuid=job.external_account_uuid
+                  AND (NOT recovery.finished OR recovery.registration IS NOT NULL)
+            );
+
             CREATE FUNCTION messenger_skip_history_counter_update() RETURNS trigger
             LANGUAGE plpgsql AS $$
             BEGIN
@@ -50,6 +58,7 @@ class MigrationStep(migrations.AbstractMigrationStep):
             DROP INDEX messenger_counter_updates_ready;
             DROP TRIGGER messenger_skip_history_counter_update ON messenger_counter_updates;
             DROP FUNCTION messenger_skip_history_counter_update();
+            ALTER TABLE zulip_history_accounts DROP COLUMN counters_dirty;
         """)
 
 

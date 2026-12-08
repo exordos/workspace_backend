@@ -25,8 +25,10 @@ limit per project/provider remains authoritative.
 History pages store unread flags without queuing recounts. A live recount
 includes stored history in its normal calculation. When an account's initial
 import and any recovery finish, Workspace queues a single pass over that
-account's Zulip topics behind realtime work. The final recount updates stored
-totals without emitting realtime notifications for imported messages.
+account's Zulip topics behind realtime work if it processed messages or
+preferences. An unchanged rerun with no catalog work leaves the queue empty.
+The final recount updates stored totals without emitting realtime notifications
+for imported messages.
 
 A later renewal replaces the recovery snapshot and its fetched recovery page,
 while the initial import stays intact. Generation predicates protect the selected frontier and cursor updates. The
