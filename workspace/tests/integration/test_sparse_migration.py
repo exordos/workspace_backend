@@ -151,8 +151,11 @@ def test_sparse_migration_normalizes_the_legacy_members_role_before_recount(db):
     spec.loader.exec_module(migration)
     with contexts.Context().session_manager() as session:
         migration.migration_step.upgrade(session)
-    # The current counter worker also needs its queue ordering column.
-    db.execute("ALTER TABLE messenger_counter_updates ADD COLUMN live_revision bigint")
+    # The current counter worker also needs its queue ordering columns.
+    db.execute(
+        "ALTER TABLE messenger_counter_updates "
+        "ADD COLUMN live_revision bigint, ADD COLUMN live_revision_for bigint"
+    )
     with contexts.Context().session_manager() as session:
         assert counters.process_pending(session, 10) == 1
     assert (

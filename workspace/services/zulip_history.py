@@ -92,7 +92,9 @@ FINAL_HISTORY_COUNTERS_SQL = """
     ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
         SET revision=EXCLUDED.revision,
             live_revision=CASE WHEN messenger_counter_updates.publish_updates THEN
-                COALESCE(messenger_counter_updates.live_revision,messenger_counter_updates.revision) END,
+                CASE WHEN messenger_counter_updates.live_revision_for=messenger_counter_updates.revision
+                     THEN messenger_counter_updates.live_revision ELSE messenger_counter_updates.revision END END,
+            live_revision_for=CASE WHEN messenger_counter_updates.publish_updates THEN EXCLUDED.revision END,
             stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
 """
 

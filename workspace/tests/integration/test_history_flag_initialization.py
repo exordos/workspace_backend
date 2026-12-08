@@ -134,7 +134,10 @@ def test_history_move_recounts_other_members_of_the_old_topic(incoming):
         linked.delete()
 
 
-def test_history_completion_keeps_live_queue_order_and_advances_revision(incoming):
+@pytest.mark.parametrize("later_live_update", [False, True])
+def test_history_completion_keeps_live_queue_order_and_advances_revision(
+    incoming, later_live_update
+):
     _, db, account, *_ = incoming
     live = test_zulip_history.incoming_tests
     old_live = live.event(identifier=201)
@@ -175,9 +178,17 @@ def test_history_completion_keeps_live_queue_order_and_advances_revision(incomin
         ).fetchall()
         == []
     )
+    remaining = [(second, before[second])]
+    if later_live_update:
+        message = live.event(identifier=203)
+        message["message"]["subject"] = first
+        live.apply(incoming, message)
+        newest = dict(db.execute(revisions, scope).fetchall())[first]
+        assert newest > after[first]
+        remaining = [(first, newest)]
     with contexts.Context().session_manager() as session:
         assert counters.process_pending(session) == 1
-    assert db.execute(revisions, scope).fetchall() == [(second, before[second])]
+    assert db.execute(revisions, scope).fetchall() == remaining
 
 
 def test_history_page_does_not_replace_an_existing_live_recount(incoming):

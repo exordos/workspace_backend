@@ -27,8 +27,9 @@ on the existing history job. A live recount includes stored history in its
 normal calculation. When the initial import and any recovery finish, or the
 account is disabled, Workspace queues a quiet recount for those scopes.
 An existing realtime job keeps its queue position and gets a new revision so
-an in-flight recount cannot acknowledge the newer work. An unchanged rerun
-leaves the queue empty.
+an in-flight recount cannot acknowledge the newer work. A later realtime
+update moves it to the position of that update. An unchanged rerun leaves the
+queue empty.
 
 A later renewal replaces the recovery snapshot and its fetched recovery page,
 while the initial import stays intact. Generation predicates protect the selected frontier and cursor updates. The

@@ -35,7 +35,9 @@ class MigrationStep(migrations.AbstractMigrationStep):
                 ADD COLUMN counter_scopes jsonb NOT NULL DEFAULT '{}';
             ALTER TABLE zulip_history_recovery_accounts
                 ADD COLUMN counter_scopes jsonb NOT NULL DEFAULT '{}';
-            ALTER TABLE messenger_counter_updates ADD COLUMN live_revision bigint;
+            ALTER TABLE messenger_counter_updates
+                ADD COLUMN live_revision bigint,
+                ADD COLUMN live_revision_for bigint;
 
             CREATE FUNCTION messenger_skip_history_counter_update() RETURNS trigger
             LANGUAGE plpgsql AS $$
@@ -53,7 +55,8 @@ class MigrationStep(migrations.AbstractMigrationStep):
                 EXECUTE FUNCTION messenger_skip_history_counter_update();
 
             CREATE INDEX messenger_counter_updates_ready
-                ON messenger_counter_updates(publish_updates DESC, COALESCE(live_revision,revision));
+                ON messenger_counter_updates(publish_updates DESC,
+                    (CASE WHEN live_revision_for=revision THEN live_revision ELSE revision END));
         """)
 
     def downgrade(self, session):
@@ -61,7 +64,7 @@ class MigrationStep(migrations.AbstractMigrationStep):
             DROP INDEX messenger_counter_updates_ready;
             DROP TRIGGER messenger_skip_history_counter_update ON messenger_counter_updates;
             DROP FUNCTION messenger_skip_history_counter_update();
-            ALTER TABLE messenger_counter_updates DROP COLUMN live_revision;
+            ALTER TABLE messenger_counter_updates DROP COLUMN live_revision, DROP COLUMN live_revision_for;
             ALTER TABLE zulip_history_recovery_accounts DROP COLUMN counter_scopes;
             ALTER TABLE zulip_history_accounts DROP COLUMN counter_scopes;
         """)

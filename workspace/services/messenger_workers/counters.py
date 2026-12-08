@@ -65,7 +65,8 @@ def _process_pending(session: typing.Any, limit: int) -> int:
     pending = session.execute(
         "SELECT * FROM messenger_counter_updates "
         "WHERE next_retry_at IS NULL OR next_retry_at<=NOW() "
-        "ORDER BY publish_updates DESC,COALESCE(live_revision,revision) LIMIT %s",
+        "ORDER BY publish_updates DESC,"
+        "CASE WHEN live_revision_for=revision THEN live_revision ELSE revision END LIMIT %s",
         (limit,),
     ).fetchall()
     for update in pending:
