@@ -107,9 +107,10 @@ Both `unread_count` and `active_unread_count` use that same bounded input and
 the existing notification rules; `passive_unread_count` remains their difference.
 Above the limit, category counts describe the selected subset, whose order is
 unspecified, and may omit mentions outside it. The UI displays unread values
-above 1000 in whole-thousand buckets (`1k+`, `2k+`, and so on). Stream, folder and project counters retain their existing
-summation rules and may exceed 1001. No API fields or unread facts are changed;
-existing cached topics adopt the limit on their next recount.
+above 1000 in whole-thousand buckets (`1k+`, `2k+`, and so on). A stream sums
+the cached counters of its topics for the user. A folder's badge sums
+`active_unread_count` from its member streams. The project sums the user's
+active, non-archived stream bindings. These totals may exceed 1001.
 
 `FOLDER_ITEM` links a canonical `FOLDER` with one supported canonical object, for example `STREAM`, strictly in the form of the current public contract folders/folder_items. It does not copy the object and does not introduce new public actions. Folder and item views use only simple indexed joins; `COUNT` and message traversal in the request path are prohibited.
 
@@ -129,6 +130,15 @@ predicate is an active `USER_STREAM_BINDING` + a canonical
 - `Personal` includes available non-archived streams with a canonical
   `private = true` — this is exactly the criterion used by the active contract;
 - `Channels` includes available non-archived streams with `private = false`.
+
+When a worker refreshes a system folder, its automatic items share the
+refresh timestamp stored on the user's folder binding. A direct pin or unpin
+has its own edit timestamp until the next refresh. An unread recount rewrites
+automatic item rows only when their membership, type, or timestamp source
+changes. It still publishes the usual folder events, including for custom
+folders whose snapshot already matches the counters. Apply migration `0317`
+before starting the updated worker. To roll back, restore the previous worker
+first. Downgrading the migration copies each shared timestamp back to its item.
 
 Every change to items/pin or automatic composition writes an immutable
 transactional outbox event. From it, a single immutable typed task

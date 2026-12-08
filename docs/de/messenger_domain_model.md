@@ -150,9 +150,10 @@ Benachrichtigungsregeln; `passive_unread_count` bleibt ihre Differenz.
 Oberhalb der Grenze beschreiben die Kategorien die ausgewählte Teilmenge mit
 unbestimmter Reihenfolge; Erwähnungen außerhalb können fehlen. Die UI zeigt
 Werte über 1000 in ganzen Tausenderstufen (`1k+`, `2k+` und so weiter).
-Stream-, Ordner- und Projektzähler behalten ihre Summierungsregeln und können
-1001 überschreiten. API-Felder und Ungelesen-Fakten bleiben unverändert;
-bestehende Themen-Caches übernehmen die Grenze bei der nächsten Neuberechnung.
+Ein Stream summiert die gespeicherten Zähler seiner Themen für den jeweiligen
+Benutzer. Der Ordner summiert `active_unread_count` über die enthaltenen Streams.
+Das Projekt summiert die Zähler aller nicht archivierten Streams mit aktiver
+Mitgliedschaft des Benutzers. Diese Summen können 1001 überschreiten.
 
 `FOLDER_ITEM` verbindet die kanonische `FOLDER` mit einem unterstützten
 kannonisches Objekt, z.B. `STREAM`, streng in Form eines wirksamen
@@ -181,6 +182,16 @@ Zusammensetzung  aktive `USER_STREAM_BINDING` + kanonische
 - `Personal` enthält alle nicht archivierbaren Streams mit der
   `private = true` — Genau dieses Kriterium nutzt der gültige Vertrag.;
 - `Channels` enthält alle nicht archivierten Streams `private = false`.
+
+Beim Aktualisieren eines Systemordners erhalten seine automatischen Einträge
+den gemeinsamen Zeitstempel aus der Ordnerbindung des Benutzers. Beim Anheften
+oder Lösen erhält der Eintrag bis zur nächsten Aktualisierung einen eigenen
+Zeitstempel. Eine Neuberechnung schreibt automatische Einträge nur bei einer
+Änderung der Zugehörigkeit, des Typs oder der Zeitstempelquelle. Der Worker
+veröffentlicht weiterhin Ereignisse für benutzerdefinierte Ordner mit aktuellem
+Snapshot. Migration `0317` muss vor dem Start des neuen Workers angewendet
+werden. Für ein Rollback zuerst die vorherige Worker-Version wiederherstellen.
+Die Rückmigration schreibt den gemeinsamen Zeitstempel in jeden betroffenen Eintrag.
 
 Jede Änderung von items/pin oder automatischer Zusammensetzung schreibt immutable
 transactional outbox event. Es wird eine immutable typed task
