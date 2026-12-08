@@ -32,11 +32,9 @@ class MigrationStep(migrations.AbstractMigrationStep):
     def upgrade(self, session):
         session.execute("""
             ALTER TABLE zulip_history_accounts ADD COLUMN counters_dirty boolean NOT NULL DEFAULT false;
-            UPDATE zulip_history_accounts job SET counters_dirty=true
-            WHERE NOT job.finished OR job.registration IS NOT NULL OR EXISTS (
-                SELECT 1 FROM zulip_history_recovery_accounts recovery
-                WHERE recovery.external_account_uuid=job.external_account_uuid
-                  AND (NOT recovery.finished OR recovery.registration IS NOT NULL)
+            UPDATE zulip_history_accounts SET counters_dirty=true
+            WHERE NOT finished OR external_account_uuid IN (
+                SELECT external_account_uuid FROM zulip_history_recovery_accounts
             );
 
             CREATE FUNCTION messenger_skip_history_counter_update() RETURNS trigger

@@ -62,12 +62,10 @@ MARK_HISTORY_COUNTERS_SQL = """
 FINAL_HISTORY_COUNTERS_SQL = """
     WITH completed AS (
         UPDATE zulip_history_accounts job SET counters_dirty=false
-        WHERE job.external_account_uuid=%s AND job.counters_dirty
-          AND job.finished AND job.registration IS NULL
+        WHERE job.external_account_uuid=%s AND job.counters_dirty AND job.finished
           AND NOT EXISTS (
               SELECT 1 FROM zulip_history_recovery_accounts recovery
               WHERE recovery.external_account_uuid=job.external_account_uuid
-                AND (NOT recovery.finished OR recovery.registration IS NOT NULL)
           )
         RETURNING job.external_account_uuid
     )
@@ -83,14 +81,6 @@ FINAL_HISTORY_COUNTERS_SQL = """
     ON CONFLICT(project_id,user_uuid,topic_uuid) DO UPDATE
         SET revision=EXCLUDED.revision,stream_uuid=EXCLUDED.stream_uuid,next_retry_at=NULL
 """
-
-
-async def finalize_history_counters(
-    connection: psycopg.AsyncConnection[dict], account_uuid: object
-) -> None:
-    # The account-wide recount is queued once, after page writes are complete.
-    await connection.execute("SELECT set_config('workspace.zulip_history','off',true)")
-    await connection.execute(FINAL_HISTORY_COUNTERS_SQL, (account_uuid,))
 
 
 class ZulipHistoryService:
@@ -388,7 +378,8 @@ class ZulipHistoryService:
                 (account["uuid"], account["cutoff_at"]),
             )
         if batch["finished"] and updated.rowcount:
-            await finalize_history_counters(connection, account["uuid"])
+            await connection.execute("SET LOCAL workspace.zulip_history='off'")
+            await connection.execute(FINAL_HISTORY_COUNTERS_SQL, (account["uuid"],))
 
     def log_batch(
         self,
@@ -506,10 +497,7 @@ class ZulipHistoryService:
                 except incoming_operations.MissingDependency as missing:
                     await self.operations.ensure(account, missing.spec)
         if position == len(events):
-            async with self.db.transaction() as connection:
-                updated = await connection.execute(
-                    f"UPDATE {history.account_table(account)} SET registration=NULL WHERE external_account_uuid=%s AND cutoff_at=%s",
-                    (account["uuid"], account["cutoff_at"]),
-                )
-                if updated.rowcount and account["finished"]:
-                    await finalize_history_counters(connection, account["uuid"])
+            await self.db.sql(
+                f"UPDATE {history.account_table(account)} SET registration=NULL WHERE external_account_uuid=%s AND cutoff_at=%s",
+                (account["uuid"], account["cutoff_at"]),
+            )
