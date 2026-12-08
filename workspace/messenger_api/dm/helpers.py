@@ -844,8 +844,19 @@ def update_workspace_file(
         user_uuid=user_uuid,
         file_uuid=file_uuid,
     )
+    previous_stream_uuid = file.stream_uuid
     file.update_dm(values=values)
     file.update(session=session)
+    if previous_stream_uuid is not None and previous_stream_uuid != file.stream_uuid:
+        messenger_events.create_file_deleted_events(
+            project_id,
+            previous_stream_uuid,
+            file.uuid,
+            models.get_stream_recipients(
+                project_id=project_id, stream_uuid=previous_stream_uuid, session=session
+            ),
+            session=session,
+        )
     recipient_user_uuids = _get_workspace_file_event_recipients(
         project_id,
         file,

@@ -1391,6 +1391,41 @@ def test_file_multipart_upload_writes_local_file(api, db, tmp_path, monkeypatch)
 
 
 @pytest.mark.isolated_schema
+def test_detaching_file_notifies_previous_stream_members(api, db):
+    stream_uuid = conftest.seed_user_stream(
+        db, api.project_id, api.user_uuid, "cassi-file-detach"
+    )
+    member = sys_uuid.uuid4()
+    conftest.seed_user_stream_binding(db, api.project_id, stream_uuid, member)
+    created = api.post(
+        FILES,
+        json={
+            "stream_uuid": stream_uuid,
+            "name": "detached.txt",
+            "content_type": "text/plain",
+            "size_bytes": 4,
+            "hash": "test",
+        },
+    )
+    assert created.status_code == 201, created.text
+    file_uuid = created.json()["uuid"]
+    detached = api.put(f"{FILES}{file_uuid}", json={"stream_uuid": None})
+    assert detached.status_code == 200, detached.text
+    assert detached.json().get("stream_uuid") is None
+    assert api.get(f"{FILES}{file_uuid}", user=member).status_code == 404
+    events = db.execute(
+        "SELECT user_uuid::text,payload->>'stream_uuid' FROM m_workspace_events "
+        "WHERE project_id=%s AND object_type='file' AND action='deleted' "
+        "AND payload->>'uuid'=%s",
+        (api.project_id, file_uuid),
+    ).fetchall()
+    assert set(events) == {
+        (str(api.user_uuid), stream_uuid),
+        (str(member), stream_uuid),
+    }
+
+
+@pytest.mark.isolated_schema
 def test_public_file_lifecycle_has_no_file_events(api, db, tmp_path, monkeypatch):
     monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
     other_user_uuid = sys_uuid.uuid4()

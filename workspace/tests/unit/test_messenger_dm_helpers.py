@@ -512,6 +512,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                 updated_file["update_session"] = session
 
         existing_file = ExistingFile()
+        existing_file.stream_uuid = sys_uuid.uuid4()
         recipients = [user_uuid]
 
         with (

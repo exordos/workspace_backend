@@ -1876,7 +1876,8 @@ the same `urn:file`, `urn:image`, or `urn:video` client contract.
 `ETag` equal to the quoted SHA-256 `hash` exposed by file metadata. The binary
 is immutable for its file UUID. File creation, metadata changes, and deletion
 emit `file.created`, `file.updated`, and `file.deleted` only for files associated
-with a stream. Deleting an owned file removes both its binary object and JSON
+with a stream. Detaching a file sends a removal event to members of its former
+stream. Deleting an owned file removes both its binary object and JSON
 sidecar after the canonical file deletion is committed.
 
 
