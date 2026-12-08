@@ -803,16 +803,6 @@ def create_workspace_avatar_file(
         **values,
     )
     file.insert(session=session)
-    recipient_user_uuids = _get_workspace_file_event_recipients(
-        project_id,
-        file,
-        session=session,
-    )
-    messenger_events.create_file_created_events(
-        file,
-        recipient_user_uuids,
-        session=session,
-    )
     return file
 
 
@@ -821,16 +811,11 @@ def _get_workspace_file_event_recipients(
     file: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
-    if file.stream_uuid is not None:
-        return models.get_stream_recipients(
-            project_id=project_id, stream_uuid=file.stream_uuid, session=session
-        )
-    with _workspace_session(session) as current_session:
-        rows = current_session.execute(
-            "SELECT user_uuid FROM messenger_project_users WHERE project_id=%s ORDER BY user_uuid",
-            (project_id,),
-        ).fetchall()
-    return sorted({file.user_uuid, *(row["user_uuid"] for row in rows)}, key=str)
+    if file.stream_uuid is None:
+        return []
+    return models.get_stream_recipients(
+        project_id=project_id, stream_uuid=file.stream_uuid, session=session
+    )
 
 
 def delete_workspace_avatar_file(
@@ -844,18 +829,6 @@ def delete_workspace_avatar_file(
         session=session,
     )
     if file is not None and file.stream_uuid is None:
-        recipient_user_uuids = _get_workspace_file_event_recipients(
-            file.project_id,
-            file,
-            session=session,
-        )
-        messenger_events.create_file_deleted_events(
-            file.project_id,
-            file.stream_uuid,
-            file.uuid,
-            recipient_user_uuids,
-            session=session,
-        )
         file.delete(session=session)
 
 

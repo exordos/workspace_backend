@@ -1874,9 +1874,10 @@ the same `urn:file`, `urn:image`, or `urn:video` client contract.
 `DELETE` require file ownership. Downloads return raw bytes with the stored
 `Content-Type`, a `Content-Disposition` attachment filename, and a strong
 `ETag` equal to the quoted SHA-256 `hash` exposed by file metadata. The binary
-is immutable for its file UUID; metadata changes emit `file.updated`. Deleting an
-owned file removes both its binary object and JSON sidecar after the canonical
-file deletion is committed.
+is immutable for its file UUID. File creation, metadata changes, and deletion
+emit `file.created`, `file.updated`, and `file.deleted` only for files associated
+with a stream. Deleting an owned file removes both its binary object and JSON
+sidecar after the canonical file deletion is committed.
 
 
 ## Services {#services}
