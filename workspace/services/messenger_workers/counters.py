@@ -64,8 +64,9 @@ def _process_pending(session: typing.Any, limit: int) -> int:
     # One process owns counts; producers only advance a dirty scope revision.
     pending = session.execute(
         "SELECT * FROM messenger_counter_updates "
-        "WHERE next_retry_at IS NULL OR next_retry_at<=NOW() "
-        "ORDER BY revision LIMIT %s",
+        "WHERE deferred_for_history IS NULL "
+        "AND (next_retry_at IS NULL OR next_retry_at<=NOW()) "
+        "ORDER BY publish_updates DESC,revision LIMIT %s",
         (limit,),
     ).fetchall()
     for update in pending:

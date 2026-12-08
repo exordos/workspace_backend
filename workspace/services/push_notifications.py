@@ -64,6 +64,7 @@ TOPIC_SNAPSHOT_SQL = """
               SELECT 1 FROM messenger_counter_updates dirty
               WHERE (dirty.project_id, dirty.user_uuid, dirty.topic_uuid) =
                     (state.project_id, state.user_uuid, state.topic_uuid)
+                AND dirty.deferred_for_history IS NULL
           )
           AND NOT EXISTS (
               SELECT 1 FROM messenger_publication_outbox pending

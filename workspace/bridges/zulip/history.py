@@ -87,6 +87,9 @@ TRANSACTION_SQL = """
            set_config('workspace.zulip_history','on',true),
            set_config('workspace.batch_flags','on',true)
 """
+COUNTER_ACCOUNT_SQL = (
+    "SELECT set_config('workspace.zulip_history_account',%s::text,true)"
+)
 PEOPLE_SQL = """
     SELECT account.external_account_id,account.owner_user_uuid,users.first_name
     FROM m_external_accounts_v2 account
@@ -299,6 +302,7 @@ class Operations(incoming_operations.Operations):
         async with self.db.transaction() as connection:
             if not await self.current(connection, account):
                 raise asyncio.CancelledError
+            await connection.execute(COUNTER_ACCOUNT_SQL, (account["uuid"],))
             await connection.execute(TRANSACTION_SQL)
             await self.ensure_dependency(connection, account, prepared)
 
@@ -1108,8 +1112,7 @@ class Operations(incoming_operations.Operations):
             )
 
     async def queue_counters(self, connection: typing.Any) -> None:
-        # One dirty scope per affected topic; the existing independent counter
-        # process derives topic/stream/folder totals, without history WS events.
+        # Keep one dirty scope per topic until the account's history completes.
         await execute(
             connection,
             "queue.counters",

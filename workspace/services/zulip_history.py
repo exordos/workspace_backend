@@ -55,6 +55,20 @@ BUSY_SQL = """
         SELECT 1 FROM messenger_publication_outbox WHERE project_id=%s LIMIT %s
     ) pending)>=%s AS busy
 """
+RELEASE_HISTORY_COUNTERS_SQL = """
+    UPDATE messenger_counter_updates pending SET deferred_for_history=NULL
+    WHERE pending.deferred_for_history=%s
+      AND NOT EXISTS (
+          SELECT 1 FROM zulip_history_accounts job
+          WHERE job.external_account_uuid=pending.deferred_for_history
+            AND (NOT job.finished OR job.registration IS NOT NULL)
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM zulip_history_recovery_accounts job
+          WHERE job.external_account_uuid=pending.deferred_for_history
+            AND (NOT job.finished OR job.registration IS NOT NULL)
+      )
+"""
 
 
 class ZulipHistoryService:
@@ -272,6 +286,9 @@ class ZulipHistoryService:
                     connection, account, batch["messages"], self.reaction_user_limit
                 ):
                     return
+                await connection.execute(
+                    history.COUNTER_ACCOUNT_SQL, (account["uuid"],)
+                )
                 if mode == "full":
                     await self.operations.merge_batch(connection, account, normalized)
                 elif mode == "flags":
@@ -327,7 +344,7 @@ class ZulipHistoryService:
     async def advance(
         self, connection: psycopg.AsyncConnection[dict], account: dict, batch: dict
     ) -> None:
-        await connection.execute(
+        updated = await connection.execute(
             f"""
             UPDATE {history.account_table(account)} SET before_id=%s,finished=%s,error=NULL,next_attempt_at=now()
             WHERE external_account_uuid=%s AND cutoff_at=%s
@@ -347,6 +364,8 @@ class ZulipHistoryService:
                 "DELETE FROM zulip_history_recovery_accounts WHERE external_account_uuid=%s AND cutoff_at=%s",
                 (account["uuid"], account["cutoff_at"]),
             )
+        if batch["finished"] and updated.rowcount:
+            await connection.execute(RELEASE_HISTORY_COUNTERS_SQL, (account["uuid"],))
 
     def log_batch(
         self,
@@ -449,6 +468,9 @@ class ZulipHistoryService:
                     async with self.db.transaction() as connection:
                         if not await self.operations.current(connection, account):
                             return
+                        await connection.execute(
+                            history.COUNTER_ACCOUNT_SQL, (account["uuid"],)
+                        )
                         await connection.execute(history.TRANSACTION_SQL)
                         await self.operations.apply(connection, account, prepared)
                         position += 1
@@ -460,7 +482,12 @@ class ZulipHistoryService:
                 except incoming_operations.MissingDependency as missing:
                     await self.operations.ensure(account, missing.spec)
         if position == len(events):
-            await self.db.sql(
-                f"UPDATE {history.account_table(account)} SET registration=NULL WHERE external_account_uuid=%s AND cutoff_at=%s",
-                (account["uuid"], account["cutoff_at"]),
-            )
+            async with self.db.transaction() as connection:
+                updated = await connection.execute(
+                    f"UPDATE {history.account_table(account)} SET registration=NULL WHERE external_account_uuid=%s AND cutoff_at=%s",
+                    (account["uuid"], account["cutoff_at"]),
+                )
+                if updated.rowcount and account["finished"]:
+                    await connection.execute(
+                        RELEASE_HISTORY_COUNTERS_SQL, (account["uuid"],)
+                    )
