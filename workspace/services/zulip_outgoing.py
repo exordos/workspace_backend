@@ -9,6 +9,7 @@ import functools
 import json
 import logging
 import math
+import re
 import signal
 import socket
 import typing
@@ -317,6 +318,9 @@ class Http:
             key: json.dumps(value) if not isinstance(value, str) else value
             for key, value in (data or {}).items()
         }
+        if method == "GET" and re.fullmatch(r"/messages(?:/[0-9]+)?", path):
+            # Match the subject returned by the event queue.
+            values["allow_empty_topic_name"] = "true"
         kwargs: dict[str, typing.Any] = {
             "params" if method == "GET" else "data": values
         }

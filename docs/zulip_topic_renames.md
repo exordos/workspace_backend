@@ -133,6 +133,9 @@ does not make a channel a private direct conversation. Explicit provider topic
 names, including `General` and `zulip`, remain separate and unchanged.
 The empty provider subject and its identity remain unchanged. A checkmarked
 empty subject uses the same fallback with `is_done=true`.
+HTTP message reads request empty subjects in the same form as the event queue.
+This keeps Zulip's compatibility label `general chat` from creating a second
+topic for the same empty subject. Explicit provider subjects are preserved.
 Realtime and historical import use the same naming rule. Historical name-based
 reconciliation only adopts a topic without an existing provider identity.
 Migration 0296 originally changed imported empty/default labels to `zulip`.
