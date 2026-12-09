@@ -249,7 +249,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                     objects=mock.Mock(
                         get_one=mock.Mock(
                             return_value=types.SimpleNamespace(
-                                source_name="native", provider_uuid=None
+                                source_name="native", provider_uuid=None, private=False
                             )
                         )
                     )
@@ -347,7 +347,7 @@ class MessengerDMHelpersTestCase(unittest.TestCase):
                     objects=mock.Mock(
                         get_one=mock.Mock(
                             return_value=types.SimpleNamespace(
-                                source_name="native", provider_uuid=None
+                                source_name="native", provider_uuid=None, private=False
                             )
                         )
                     )

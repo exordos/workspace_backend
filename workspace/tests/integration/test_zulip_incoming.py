@@ -21,6 +21,7 @@ import pytest
 from oslo_config import cfg
 from psycopg import rows
 from restalchemy.common import contexts
+from restalchemy.storage.sql import migrations
 from restalchemy.storage.sql import sessions
 
 from workspace.bridges.zulip import (
@@ -32,6 +33,7 @@ from workspace.cmd import messenger_worker
 from workspace.common import mutation_journal_opts
 from workspace.messenger_api import file_storage, publication, websocket_service
 from workspace.messenger_api.dm import external_models
+from workspace.messenger_api.dm import helpers
 from workspace.services import zulip_history, zulip_incoming, zulip_outgoing
 from workspace.services.messenger_workers import (
     counters,
@@ -87,6 +89,23 @@ def event(content="Hello", identifier=101):
             "timestamp": int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
         },
     }
+
+
+def direct_event(content="Hello", identifier=101, *, sender=7, peer=8):
+    value = event(content, identifier)
+    message = value["message"]
+    message.update(
+        type="private",
+        sender_id=sender,
+        recipient_id=1,
+        display_recipient=[
+            {"id": sender, "full_name": "Sender"},
+            {"id": peer, "full_name": "Peer"},
+        ],
+    )
+    message.pop("stream_id")
+    message.pop("subject")
+    return value
 
 
 def test_poll_import_is_interactive_without_reusing_another_messages_votes(incoming):
@@ -1875,6 +1894,659 @@ def test_direct_messages_share_one_conversation_in_both_directions(incoming):
             len(api.get("/v1/messenger/messages/", user=linked.owner_user_uuid).json())
             == 2
         )
+    finally:
+        linked.delete()
+
+
+@pytest.mark.parametrize("order", ["zulip-first", "workspace-first", "concurrent"])
+def test_workspace_and_zulip_share_one_direct_stream(incoming, order):
+    api, db, account, _http, _url = incoming
+    linked, peer = peer_account(incoming)
+    streams_url = "/v1/messenger/streams/"
+    topics_url = "/v1/messenger/stream_topics/"
+    first = direct_event()
+    request = {"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)}
+    try:
+        if order == "zulip-first":
+            apply(incoming, first)
+            drain()
+        if order == "concurrent":
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                importing = pool.submit(apply, incoming, first)
+                created = api.post(streams_url, json=request)
+                importing.result(timeout=15)
+        else:
+            created = api.post(streams_url, json=request)
+        assert created.status_code in (200, 201), created.text
+        direct_uuid = created.json()["uuid"]
+        topic = api.post(
+            topics_url, json={"stream_uuid": direct_uuid, "name": "Workspace topic"}
+        )
+        assert topic.status_code == 201, topic.text
+        assert topic.json()["source_name"] == "native"
+        if order == "workspace-first":
+            apply(incoming, first)
+        apply(peer, first)
+        drain()
+        reopened = api.post(
+            streams_url,
+            user=linked.owner_user_uuid,
+            json={**request, "direct_user_uuid": str(account["owner_user_uuid"])},
+        )
+        assert reopened.status_code in (200, 201), reopened.text
+        assert reopened.json()["uuid"] == direct_uuid
+
+        stream_origins = db.execute(
+            """
+            SELECT source_name FROM messenger_streams
+            WHERE project_id=%s AND private AND deleted_at IS NULL
+            ORDER BY source_name
+            """,
+            (account["project_id"],),
+        ).fetchall()
+        assert len(stream_origins) == 1, stream_origins
+
+        for user in (account["owner_user_uuid"], linked.owner_user_uuid):
+            streams = api.get(streams_url, user=user).json()
+            private_streams = [
+                stream["uuid"] for stream in streams if stream["private"]
+            ]
+            assert private_streams == [direct_uuid]
+            topics = api.get(topics_url, user=user).json()
+            assert any(row["uuid"] == topic.json()["uuid"] for row in topics)
+            messages = api.get("/v1/messenger/messages/", user=user).json()
+            assert len(messages) == 1
+            assert messages[0]["stream_uuid"] == direct_uuid
+            assert messages[0]["topic_uuid"] != topic.json()["uuid"]
+
+        zulip_topic = next(row for row in topics if row["source_name"] == "zulip")
+        selected = api.post(
+            f"{topics_url}{zulip_topic['uuid']}/actions/set_default/invoke"
+        )
+        assert selected.status_code == 200, selected.text
+        topics_before_reopen = {row["uuid"] for row in api.get(topics_url).json()}
+        reopened = api.post(streams_url, json=request)
+        assert reopened.status_code in (200, 201), reopened.text
+        assert reopened.json()["default_topic_uuid"] == zulip_topic["uuid"]
+        assert {row["uuid"] for row in api.get(topics_url).json()} == topics_before_reopen
+    finally:
+        linked.delete()
+
+
+@pytest.mark.isolated_schema
+@pytest.mark.parametrize("scenario", ["plain", "has-key", "unlinked"])
+def test_merge_direct_stream_migration_keeps_history_and_topic_sources(
+    incoming, tmp_path, monkeypatch, scenario
+):
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    api, db, account, _http, _url = incoming
+    linked, peer = peer_account(incoming)
+    streams_url = "/v1/messenger/streams/"
+    messages_url = "/v1/messenger/messages/"
+    incoming_dm = direct_event()
+    try:
+        apply(incoming, incoming_dm)
+        apply(peer, incoming_dm)
+        drain()
+        zulip_stream = api.get(streams_url).json()[0]
+        imported = api.get(messages_url).json()[0]
+        with mock.patch.object(
+            helpers,
+            "SELECT_DIRECT_STREAMS_SQL",
+            helpers.SELECT_DIRECT_STREAMS_SQL + " AND false",
+        ):
+            response = api.post(
+                streams_url,
+                json={
+                    "name": "Direct",
+                    "direct_user_uuid": str(linked.owner_user_uuid),
+                },
+            )
+        assert response.status_code == 201, response.text
+        native_stream = response.json()
+        assert native_stream["uuid"] != zulip_stream["uuid"]
+        native_scope = {
+            "stream_uuid": native_stream["uuid"],
+            "topic_uuid": native_stream["default_topic_uuid"],
+        }
+        attachment = api.post(
+            "/v1/messenger/files/",
+            data={"stream_uuid": native_stream["uuid"]},
+            files={"file": ("workspace.txt", b"cassi migration fixture", "text/plain")},
+        )
+        assert attachment.status_code == 201, attachment.text
+        file_uuid = attachment.json()["uuid"]
+        local = api.post(
+            messages_url,
+            json={
+                **native_scope,
+                "payload": {"kind": "markdown", "content": "Local message"},
+            },
+        )
+        assert local.status_code == 201, local.text
+        draft = api.post(
+            "/v1/messenger/drafts/",
+            json={
+                **native_scope,
+                "uuid": str(uuid.uuid4()),
+                "payload": {"kind": "markdown", "content": "Local draft"},
+            },
+        )
+        assert draft.status_code == 201, draft.text
+        drain()
+        before = db.execute(
+            "SELECT count(*) FROM messenger_user_message_unreads WHERE placement_uuid=%s",
+            (local.json()["uuid"],),
+        ).fetchone()[0]
+        assert before > 0
+        engine = migrations.MigrationEngine(str(conftest.MIGRATIONS_DIR))
+        migration = next(
+            conftest.MIGRATIONS_DIR.glob(
+                "*-Unify-Workspace-and-Zulip-direct-chats-*.py"
+            )
+        )
+        key = uuid.uuid4()
+        if scenario == "has-key":
+            db.execute(
+                "UPDATE messenger_streams SET current_encryption_key_uuid=%s WHERE uuid=%s",
+                (key, native_stream["uuid"]),
+            )
+        if scenario == "unlinked":
+            unlinked = api.delete(
+                f"/v1/messenger/external_accounts/{account['uuid']}",
+                permissions=("workspace.external_account.delete",),
+            )
+            assert unlinked.status_code == 204, unlinked.text
+            # Keep a historical access row that is hidden by the inactive membership.
+            db.execute(
+                """
+                INSERT INTO messenger_user_message_bindings (uuid,project_id,placement_uuid,user_uuid)
+                VALUES (%s,%s,%s,%s)
+                """,
+                (
+                    uuid.uuid4(),
+                    account["project_id"],
+                    imported["uuid"],
+                    account["owner_user_uuid"],
+                ),
+            )
+            assert {row["uuid"] for row in api.get(messages_url).json()} == {
+                local.json()["uuid"]
+            }
+        engine.rollback_migration(migration.name)
+        engine.apply_migration(migration.name)
+        if scenario == "has-key":
+            assert {row["uuid"] for row in api.get(streams_url).json()} == {
+                native_stream["uuid"],
+                zulip_stream["uuid"],
+            }
+            assert db.execute(
+                "SELECT current_encryption_key_uuid FROM messenger_streams WHERE uuid=%s",
+                (native_stream["uuid"],),
+            ).fetchone() == (key,)
+            return
+
+        for user in (account["owner_user_uuid"], linked.owner_user_uuid):
+            streams = api.get(streams_url, user=user).json()
+            assert [row["uuid"] for row in streams] == [zulip_stream["uuid"]]
+            assert streams[0]["default_topic_uuid"] == native_scope["topic_uuid"]
+            topics = api.get("/v1/messenger/stream_topics/", user=user).json()
+            expected_topics = {native_scope["topic_uuid"]: "native"}
+            expected_messages = {local.json()["uuid"]}
+            if scenario != "unlinked" or user != account["owner_user_uuid"]:
+                expected_topics[imported["topic_uuid"]] = "zulip"
+                expected_messages.add(imported["uuid"])
+            assert {
+                row["uuid"]: row["source_name"] for row in topics
+            } == expected_topics
+            messages = api.get(messages_url, user=user).json()
+            assert {row["uuid"] for row in messages} == expected_messages
+            assert {row["stream_uuid"] for row in messages} == {zulip_stream["uuid"]}
+            download = api.get(
+                f"/v1/messenger/files/{file_uuid}/actions/download", user=user
+            )
+            assert download.status_code == 200, download.text
+            assert download.content == b"cassi migration fixture"
+        old_link = api.get(streams_url + native_stream["uuid"])
+        assert old_link.json()["uuid"] == zulip_stream["uuid"]
+        assert (
+            api.get("/v1/messenger/drafts/" + draft.json()["uuid"]).json()[
+                "stream_uuid"
+            ]
+            == zulip_stream["uuid"]
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM messenger_user_message_unreads WHERE placement_uuid=%s",
+                (local.json()["uuid"],),
+            ).fetchone()[0]
+            == before
+        )
+    finally:
+        linked.delete()
+
+
+@pytest.mark.isolated_schema
+def test_merge_keeps_queued_workspace_message_audience(incoming):
+    api, db, account, _, _ = incoming
+    linked, peer = peer_account(incoming)
+    streams_url = "/v1/messenger/streams/"
+    messages_url = "/v1/messenger/messages/"
+    try:
+        opened = api.post(
+            streams_url,
+            json={"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)},
+        )
+        assert opened.status_code == 201, opened.text
+        native = opened.json()
+        queued = api.post(
+            messages_url,
+            json={
+                "stream_uuid": native["uuid"],
+                "topic_uuid": native["default_topic_uuid"],
+                "payload": {"kind": "markdown", "content": "Queued Workspace message"},
+            },
+        )
+        assert queued.status_code == 201, queued.text
+        placement_uuid = queued.json()["uuid"]
+        with mock.patch.object(
+            helpers,
+            "SELECT_DIRECT_STREAMS_SQL",
+            helpers.SELECT_DIRECT_STREAMS_SQL + " AND false",
+        ):
+            apply(incoming, direct_event())
+            apply(peer, direct_event())
+        streams = api.get(streams_url).json()
+        zulip = next(row for row in streams if row["source_name"] == "zulip")
+        assert zulip["uuid"] != native["uuid"]
+        assert (
+            api.get(
+                messages_url + placement_uuid, user=linked.owner_user_uuid
+            ).status_code
+            == 404
+        )
+        assert db.execute(
+            """
+            SELECT member.membership_started_at > placement.created_at
+            FROM messenger_stream_bindings member
+            JOIN messenger_message_placements placement ON placement.project_id=member.project_id
+            WHERE member.project_id=%s AND member.stream_uuid=%s AND member.user_uuid=%s
+              AND placement.uuid=%s
+            """,
+            (
+                account["project_id"],
+                zulip["uuid"],
+                linked.owner_user_uuid,
+                placement_uuid,
+            ),
+        ).fetchone() == (True,)
+
+        engine = migrations.MigrationEngine(str(conftest.MIGRATIONS_DIR))
+        migration = next(
+            conftest.MIGRATIONS_DIR.glob(
+                "*-Unify-Workspace-and-Zulip-direct-chats-*.py"
+            )
+        )
+        engine.rollback_migration(migration.name)
+        engine.apply_migration(migration.name)
+        drain()
+        delivered = api.get(messages_url + placement_uuid, user=linked.owner_user_uuid)
+        assert delivered.status_code == 200, delivered.text
+        assert delivered.json()["stream_uuid"] == zulip["uuid"]
+    finally:
+        linked.delete()
+
+
+@pytest.mark.isolated_schema
+@pytest.mark.parametrize("upgrade", [False, True], ids=["live", "migration"])
+def test_two_zulip_providers_share_a_direct_chat_and_keep_separate_routes(
+    incoming, upgrade
+):
+    from workspace.tests.integration import test_zulip_history as history_tests
+
+    api, db, account, http, url = incoming
+    linked, peer = peer_account(incoming)
+    second_realm = []
+    for user, remote in (
+        (account["owner_user_uuid"], 17),
+        (linked.owner_user_uuid, 18),
+    ):
+        external = external_models.ExternalAccount(
+            project_id=account["project_id"],
+            owner_user_uuid=user,
+            provider="zulip",
+            external_account_id=str(remote),
+            status="active",
+            settings={
+                "server_url": "https://other-zulip.example.test",
+                "email": f"member-{remote}@example.test",
+                "api_key": "test-key",
+            },
+        )
+        external.insert()
+        with db.cursor(row_factory=rows.dict_row) as cursor:
+            cursor.execute(zulip_incoming.SELECT_ACCOUNT_SQL, (external.uuid,))
+            second_realm.append((external, (api, db, cursor.fetchone(), http, url)))
+    streams_url = "/v1/messenger/streams/"
+    messages_url = "/v1/messenger/messages/"
+    opened = api.post(
+        streams_url,
+        json={"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)},
+    )
+    assert opened.status_code == 201, opened.text
+    native = opened.json()
+
+    try:
+        fallback = (
+            mock.patch.object(
+                helpers,
+                "SELECT_DIRECT_STREAMS_SQL",
+                helpers.SELECT_DIRECT_STREAMS_SQL + " AND false",
+            )
+            if upgrade
+            else contextlib.nullcontext()
+        )
+        with fallback:
+            apply(incoming, direct_event())
+            apply(peer, direct_event())
+            apply(
+                second_realm[0][1],
+                direct_event("Message from the other provider", sender=17, peer=18),
+            )
+            apply(
+                second_realm[1][1],
+                direct_event("Message from the other provider", sender=17, peer=18),
+            )
+        drain()
+        original_streams = [row["uuid"] for row in api.get(streams_url).json()]
+        if upgrade:
+            assert len(original_streams) == 3
+            engine = migrations.MigrationEngine(str(conftest.MIGRATIONS_DIR))
+            migration = next(
+                conftest.MIGRATIONS_DIR.glob(
+                    "*-Unify-Workspace-and-Zulip-direct-chats-*.py"
+                )
+            )
+            engine.rollback_migration(migration.name)
+            engine.apply_migration(migration.name)
+            merged = api.get(streams_url).json()
+            assert len(merged) == 1
+            canonical_url = streams_url + merged[0]["uuid"]
+            merged_messages = {row["uuid"] for row in api.get(messages_url).json()}
+            assert len(merged_messages) == 2
+            engine.rollback_migration(migration.name)
+            assert api.get(canonical_url).status_code == 200
+            assert {
+                row["uuid"] for row in api.get(messages_url).json()
+            } == merged_messages
+            engine.apply_migration(migration.name)
+
+        streams = api.get(streams_url).json()
+        assert len(streams) == 1, streams
+        stream = streams[0]["uuid"]
+        assert api.get(streams_url + native["uuid"]).json()["uuid"] == stream
+        for original_uuid in original_streams:
+            response = api.get(streams_url + original_uuid)
+            assert response.status_code == 200, response.text
+            assert response.json()["uuid"] == stream
+        topics = api.get("/v1/messenger/stream_topics/").json()
+        assert sum(topic["source_name"] == "native" for topic in topics) == 1
+        assert sum(topic["source_name"] == "zulip" for topic in topics) == 2
+        imported = api.get(messages_url).json()
+        assert len(imported) == 2
+        assert {message["stream_uuid"] for message in imported} == {stream}
+        for message in imported:
+            response = api.post(
+                messages_url,
+                json={
+                    "stream_uuid": stream,
+                    "topic_uuid": message["topic_uuid"],
+                    "payload": {"kind": "markdown", "content": "Reply"},
+                },
+            )
+            assert response.status_code == 201, response.text
+
+        assert dict(
+            db.execute(
+                """
+            SELECT external_account_uuid,data->'recipient_ids' FROM zulip_outgoing_intents
+            WHERE project_id=%s AND entity_type='message' AND operation='insert'
+            """,
+                (account["project_id"],),
+            ).fetchall()
+        ) == {account["uuid"]: [8], second_realm[0][0].uuid: [18]}
+
+        secondary = second_realm[0][1]
+        historical = {
+            **direct_event(identifier=100, sender=18, peer=17)["message"],
+            "reactions": [],
+        }
+
+        async def import_history():
+            async with history_tests.worker(secondary, {100: historical}) as (
+                service,
+                _,
+            ):
+                await history_tests.drain(service, secondary[2])
+
+        history_tests.request(db, secondary[2])
+        asyncio.run(import_history())
+        from_history = next(
+            row
+            for row in api.get(messages_url).json()
+            if row["provider_identity"] == "100"
+        )
+        secondary_topic = next(
+            topic["uuid"]
+            for topic in topics
+            if topic["provider_uuid"] == str(second_realm[0][0].provider_uuid)
+        )
+        assert (from_history["stream_uuid"], from_history["topic_uuid"]) == (
+            stream,
+            secondary_topic,
+        )
+
+        removed = api.delete(
+            f"/v1/messenger/external_accounts/{account['uuid']}",
+            permissions=("workspace.external_account.delete",),
+        )
+        assert removed.status_code == 204, removed.text
+        assert [row["uuid"] for row in api.get(streams_url).json()] == [stream]
+        assert {
+            topic["provider_uuid"]
+            for topic in api.get("/v1/messenger/stream_topics/").json()
+        } == {
+            None,
+            str(second_realm[0][0].provider_uuid),
+        }
+        assert {
+            message["provider_uuid"] for message in api.get(messages_url).json()
+        } == {
+            str(second_realm[0][0].provider_uuid),
+        }
+        assert (
+            len(
+                api.get(
+                    "/v1/messenger/stream_topics/", user=linked.owner_user_uuid
+                ).json()
+            )
+            == 3
+        )
+        apply(peer, direct_event(identifier=102, sender=8, peer=7))
+        drain()
+        assert {
+            message["provider_uuid"] for message in api.get(messages_url).json()
+        } == {
+            str(second_realm[0][0].provider_uuid),
+        }
+        assert any(
+            message["provider_identity"] == "102"
+            for message in api.get(messages_url, user=linked.owner_user_uuid).json()
+        )
+
+        old_secondary = second_realm[0][0]
+        disconnected = api.delete(
+            f"/v1/messenger/external_accounts/{old_secondary.uuid}",
+            permissions=("workspace.external_account.delete",),
+        )
+        assert disconnected.status_code == 204, disconnected.text
+        replacement = external_models.ExternalAccount(
+            project_id=account["project_id"],
+            owner_user_uuid=account["owner_user_uuid"],
+            provider="zulip",
+            external_account_id="19",
+            status="active",
+            settings=old_secondary.settings,
+        )
+        replacement.insert()
+        try:
+            with db.cursor(row_factory=rows.dict_row) as cursor:
+                cursor.execute(zulip_incoming.SELECT_ACCOUNT_SQL, (replacement.uuid,))
+                new_account = cursor.fetchone()
+            apply(
+                (api, db, new_account, http, url),
+                direct_event(identifier=103, sender=19, peer=18),
+            )
+            visible = api.get(messages_url).json()
+            assert [message["provider_identity"] for message in visible] == ["103"]
+            assert visible[0]["stream_uuid"] != stream
+        finally:
+            replacement.delete()
+    finally:
+        for external, _ in reversed(second_realm):
+            external.delete()
+        linked.delete()
+
+
+def test_incoming_direct_message_and_unlink_finish_without_restoring_access(
+    incoming, monkeypatch
+):
+    api, db, account, _, _ = incoming
+    linked, peer = peer_account(incoming)
+    messages_url = "/v1/messenger/messages/"
+    entered, release = threading.Event(), threading.Event()
+    query_rows = incoming_operations.rows
+
+    async def pause_after_audience(connection, sql, parameters=()):
+        selected = await query_rows(connection, sql, parameters)
+        if sql == incoming_operations.SELECT_MESSAGE_AUDIENCE_SQL:
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 10)
+        return selected
+
+    try:
+        opened = api.post(
+            "/v1/messenger/streams/",
+            json={"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)},
+        )
+        assert opened.status_code == 201, opened.text
+        apply(peer, direct_event())
+        drain()
+        monkeypatch.setattr(incoming_operations, "rows", pause_after_audience)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            delivery = pool.submit(apply, peer, direct_event(identifier=102))
+            try:
+                assert entered.wait(5)
+                unlink = pool.submit(
+                    api.delete,
+                    f"/v1/messenger/external_accounts/{account['uuid']}",
+                    permissions=("workspace.external_account.delete",),
+                )
+                deadline = time.monotonic() + 5
+                while not unlink.done():
+                    if db.execute(
+                        """
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE datname=current_database() AND wait_event_type='Lock'
+                        """
+                    ).fetchone():
+                        break
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            finally:
+                release.set()
+            delivery.result(timeout=10)
+            removed = unlink.result(timeout=10)
+        assert removed.status_code == 204, removed.text
+        assert api.get(messages_url).json() == []
+        assert any(
+            message["provider_identity"] == "102"
+            for message in api.get(messages_url, user=linked.owner_user_uuid).json()
+        )
+    finally:
+        linked.delete()
+
+
+@pytest.mark.parametrize(
+    "pending",
+    ["history-rebuild", "fanout-after-default-change", "fanout-after-native-deletion"],
+)
+def test_unlinked_zulip_topic_stays_hidden_when_projection_runs(incoming, pending):
+    api, db, account, _, _ = incoming
+    linked, peer = peer_account(incoming)
+    streams_url = "/v1/messenger/streams/"
+    messages_url = "/v1/messenger/messages/"
+    request = {"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)}
+    imported = direct_event("Before disconnecting")
+    try:
+        opened = api.post(streams_url, json=request)
+        assert opened.status_code == 201, opened.text
+        stream_uuid = opened.json()["uuid"]
+        apply(incoming, imported)
+        apply(peer, imported)
+        drain()
+        topic_uuid = api.get(messages_url).json()[0]["topic_uuid"]
+
+        if pending == "history-rebuild":
+            db.execute(
+                "UPDATE messenger_stream_bindings SET active=false WHERE stream_uuid=%s AND user_uuid=%s",
+                (stream_uuid, account["owner_user_uuid"]),
+            )
+            reopened = api.post(streams_url, json=request)
+            assert reopened.status_code in (200, 201), reopened.text
+            assert reopened.json()["uuid"] == stream_uuid
+            assert db.execute(
+                """
+                SELECT 1 FROM messenger_domain_outbox_events
+                WHERE project_id=%s AND event_kind='topic_membership_policy_rebuild'
+                  AND payload->>'topic_uuid'=%s AND payload->>'user_uuid'=%s
+                """,
+                (account["project_id"], topic_uuid, api.user_uuid),
+            ).fetchone()
+        else:
+            changed = api.post(
+                f"/v1/messenger/stream_topics/{topic_uuid}/actions/set_default/invoke"
+            )
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["is_default"]
+            sent = api.post(
+                messages_url,
+                user=linked.owner_user_uuid,
+                json={
+                    "stream_uuid": stream_uuid,
+                    "topic_uuid": topic_uuid,
+                    "payload": {
+                        "kind": "markdown",
+                        "content": "Queued before unlinking",
+                    },
+                },
+            )
+            assert sent.status_code == 201, sent.text
+
+        removed = api.delete(
+            f"/v1/messenger/external_accounts/{account['uuid']}",
+            permissions=("workspace.external_account.delete",),
+        )
+        assert removed.status_code == 204, removed.text
+        assert [row["uuid"] for row in api.get(streams_url).json()] == [stream_uuid]
+        assert api.get(messages_url).json() == []
+        if pending == "fanout-after-native-deletion":
+            native_topic = opened.json()["default_topic_uuid"]
+            deleted = api.delete(f"/v1/messenger/stream_topics/{native_topic}")
+            assert deleted.status_code == 204, deleted.text
+        drain()
+        assert api.get(messages_url).json() == []
+        assert api.get(messages_url, user=linked.owner_user_uuid).json()
     finally:
         linked.delete()
 

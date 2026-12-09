@@ -54,6 +54,15 @@ DIRECT_STREAM_NAMESPACE = sys_uuid.UUID("26f42131-4503-5f59-8aa6-32b20f551751")
 STREAM_SOURCE_IDENTITY_FIELDS = frozenset(
     {"source_name", "provider_uuid", "provider_identity", "status"}
 )
+SELECT_DIRECT_STREAMS_SQL = """
+    SELECT * FROM messenger_streams
+    WHERE project_id=%s AND private AND NOT encryption AND deleted_at IS NULL
+      AND current_encryption_key_uuid IS NULL
+      AND LEAST(owner_uuid,direct_user_uuid)=%s
+      AND GREATEST(owner_uuid,direct_user_uuid)=%s
+      AND direct_user_uuid IS NOT NULL
+"""
+LOCK_DIRECT_STREAM_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))"
 DIRECT_STREAM_IDENTITY_FIELDS = frozenset(
     {"direct_user_uuid", "private_index", "private"}
 )
@@ -756,7 +765,10 @@ def create_workspace_file(
             },
             session=session,
         )
-        values.update(base.WorkspaceProviderBase.creation_from(stream))
+        # A direct stream can contain both Workspace and Zulip topics. The
+        # upload API has only the stream, so choose the provider on message send.
+        if not stream.private:
+            values.update(base.WorkspaceProviderBase.creation_from(stream))
 
     file = models.WorkspaceFile(
         uuid=uuid,

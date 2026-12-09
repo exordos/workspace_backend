@@ -20,7 +20,10 @@ from psycopg.types import json as pg_json
 from restalchemy.common import contexts
 from restalchemy.dm import filters
 
-from workspace.bridges.zulip import message_conversion, outgoing_operations
+from workspace.bridges.zulip import incoming_operations
+from workspace.bridges.zulip import message_conversion
+from workspace.bridges.zulip import outgoing_operations
+from workspace.messenger_api import file_storage
 from workspace.messenger_api import sticker_storage
 from workspace.messenger_api.dm import external_models, v2_models
 from workspace.services import zulip_outgoing
@@ -173,6 +176,7 @@ class Server:
         self.messages = {}
         self.attachments = []
         self.uploaded = {}
+        self.reject_upload = False
         self.lose_upload_response = False
         self.events = []
         self.next_id = 100
@@ -208,6 +212,10 @@ class Server:
                 self.uploaded.clear()
                 return web.json_response({"result": "success"})
             if path == "/user_uploads":
+                if self.reject_upload:
+                    return web.json_response(
+                        {"result": "error", "msg": "Upload rejected"}, status=400
+                    )
                 upload = data["file"]
                 attachment = {
                     "id": len(self.attachments) + 1,
@@ -338,7 +346,7 @@ async def sender(account, db_url, **options):
         await runner.cleanup()
 
 
-async def drain(service):
+async def drain(service, *, allow_errors=False):
     for _ in range(100):
         await service.dispatch()
         if service.tasks:
@@ -347,6 +355,8 @@ async def drain(service):
         rows = await service.db.sql(
             "SELECT status,error FROM zulip_outgoing_intents WHERE status<>'done'"
         )
+        if allow_errors:
+            rows = [row for row in rows if row["status"] != "error"]
         if not rows:
             return
         assert not any(row["status"] == "error" for row in rows), rows
@@ -1639,6 +1649,329 @@ def test_private_send_captures_imported_peer_without_local_binding(
             assert json.loads(sent[0]["to"]) == [9]
 
     asyncio.run(run())
+
+
+def test_reopening_zulip_direct_stream_reactivates_only_the_requesting_participant(
+    direct_outgoing, db
+):
+    outgoing, peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    streams_url = "/v1/messenger/streams/"
+    original = api.get(streams_url + str(channel.stream_uuid)).json()
+    permissions = ("workspace.external_account.delete",)
+    disconnected = api.delete(
+        f"/v1/messenger/external_accounts/{account.uuid}", permissions=permissions
+    )
+    assert disconnected.status_code == 204, disconnected.text
+    before = db.execute(
+        """
+        SELECT active,membership_generation FROM messenger_stream_bindings
+        WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s
+        """,
+        (api.project_id, channel.stream_uuid, account.owner_user_uuid),
+    ).fetchone()
+    assert before[0] is False
+    conftest.seed_user_stream_binding(
+        db, api.project_id, channel.stream_uuid, peer.owner_user_uuid
+    )
+    db.execute(
+        "UPDATE messenger_stream_bindings SET active=false WHERE stream_uuid=%s AND user_uuid=%s",
+        (channel.stream_uuid, peer.owner_user_uuid),
+    )
+
+    opened = api.post(
+        streams_url,
+        json={"name": "Direct", "direct_user_uuid": str(peer.owner_user_uuid)},
+    )
+    assert opened.status_code in (200, 201), opened.text
+    assert opened.json()["uuid"] == original["uuid"]
+    reopened = db.execute(
+        """
+        SELECT user_uuid,active,membership_generation FROM messenger_stream_bindings
+        WHERE project_id=%s AND stream_uuid=%s
+        """,
+        (api.project_id, channel.stream_uuid),
+    ).fetchall()
+    active = {user for user, is_active, _ in reopened if is_active}
+    assert active == {account.owner_user_uuid}
+    assert (account.owner_user_uuid, True, before[1] + 1) in reopened
+
+    repeated = api.post(
+        streams_url,
+        json={"name": "Direct", "direct_user_uuid": str(peer.owner_user_uuid)},
+    )
+    assert repeated.json()["default_topic_uuid"] == opened.json()["default_topic_uuid"]
+    assert db.execute(
+        "SELECT membership_generation FROM messenger_stream_bindings "
+        "WHERE stream_uuid=%s AND user_uuid=%s",
+        (channel.stream_uuid, account.owner_user_uuid),
+    ).fetchone() == (before[1] + 1,)
+
+
+def test_new_direct_chat_participant_can_read_existing_zulip_topic(direct_outgoing, db):
+    outgoing, peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    streams_url = "/v1/messenger/streams/"
+    original = api.get(streams_url + str(channel.stream_uuid)).json()
+    identity = incoming_operations.stream_identity(
+        {"provider_uuid": account.provider_uuid},
+        {"type": "private", "display_recipient": [{"id": 7}, {"id": 9}]},
+    )
+    db.execute(
+        "UPDATE messenger_streams SET provider_identity=%s WHERE project_id=%s AND uuid=%s",
+        (identity, api.project_id, channel.stream_uuid),
+    )
+    db.execute(
+        "UPDATE messenger_topics SET provider_identity=%s WHERE project_id=%s AND uuid=%s",
+        (identity + ":", api.project_id, original["default_topic_uuid"]),
+    )
+    topic_url = f"/v1/messenger/stream_topics/{original['default_topic_uuid']}"
+    assert api.get(topic_url, user=peer.owner_user_uuid).status_code == 404
+
+    opened = api.post(
+        streams_url,
+        json={"name": "Direct", "direct_user_uuid": str(peer.owner_user_uuid)},
+    )
+    assert opened.status_code in (200, 201), opened.text
+    assert opened.json()["uuid"] == original["uuid"]
+    topic = api.get(topic_url, user=peer.owner_user_uuid)
+    assert topic.status_code == 200, topic.text
+    assert topic.json()["source_name"] == "zulip"
+
+    assert (
+        db.execute(
+            """
+        SELECT 1 FROM messenger_domain_outbox_events
+        WHERE project_id=%s AND event_kind='topic_membership_policy_rebuild'
+          AND payload->>'topic_uuid'=%s AND payload->>'user_uuid'=%s
+        """,
+            (api.project_id, original["default_topic_uuid"], str(peer.owner_user_uuid)),
+        ).fetchone()
+        is not None
+    )
+
+
+@pytest.mark.parametrize("peer_owns_file", [False, True], ids=["own-file", "peer-file"])
+def test_shared_direct_topics_route_messages_and_uploads_by_source(
+    direct_outgoing, db, _test_database_url, tmp_path, monkeypatch, peer_owns_file
+):
+    outgoing, peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    streams_url = "/v1/messenger/streams/"
+    original = api.get(streams_url + str(channel.stream_uuid)).json()
+    response = api.post(
+        streams_url,
+        json={"name": "Direct", "direct_user_uuid": str(peer.owner_user_uuid)},
+    )
+    assert response.status_code in (200, 201), response.text
+    stream = response.json()
+    assert stream["uuid"] == original["uuid"]
+    assert stream["default_topic_uuid"] != original["default_topic_uuid"]
+
+    def upload(name, user=None):
+        response = api.post(
+            "/v1/messenger/files/",
+            user=user,
+            data={"stream_uuid": stream["uuid"]},
+            files={"file": (name, name.encode(), "text/plain")},
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["source_name"] == "native"
+        return response.json()["uuid"]
+
+    def send(topic, attachment):
+        response = api.post(
+            "/v1/messenger/messages/",
+            json={
+                "stream_uuid": stream["uuid"],
+                "topic_uuid": topic,
+                "payload": {
+                    "kind": "markdown",
+                    "content": f"[file](urn:file:{attachment})",
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    local = upload("workspace.txt")
+    assert send(stream["default_topic_uuid"], local)["source_name"] == "native"
+    synced = upload("zulip.txt", user=peer.owner_user_uuid if peer_owns_file else None)
+    assert intents(db, account) == []
+    assert send(original["default_topic_uuid"], synced)["source_name"] == "zulip"
+    assert [row[0] for row in intents(db, account)] == ["file", "message"]
+
+    async def run():
+        async with sender(account, _test_database_url) as (service, server):
+            await drain(service)
+            sent = [
+                data
+                for method, path, data in server.calls
+                if method == "POST" and path == "/api/v1/messages"
+            ]
+            assert len(sent) == 1
+            assert json.loads(sent[0]["to"]) == [9]
+            assert list(server.uploaded.values()) == [(b"zulip.txt", "text/plain")]
+
+    asyncio.run(run())
+    assert (
+        api.get(f"/v1/messenger/files/{local}", user=peer.owner_user_uuid).status_code
+        == 200
+    )
+
+    assert db.execute(
+        "SELECT source_name,provider_identity,user_uuid FROM m_workspace_files WHERE uuid=%s",
+        (synced,),
+    ).fetchone() == (
+        "native",
+        None,
+        peer.owner_user_uuid if peer_owns_file else api.user_uuid,
+    )
+
+    send(original["default_topic_uuid"], synced)
+    assert [row[0] for row in intents(db, account)] == ["file", "message", "message"]
+
+
+def test_sending_a_native_attachment_again_retries_its_failed_zulip_copy(
+    direct_outgoing, db, _test_database_url, tmp_path, monkeypatch
+):
+    outgoing, _peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    uploaded = api.post(
+        "/v1/messenger/files/",
+        data={"stream_uuid": str(channel.stream_uuid)},
+        files={"file": ("sample.txt", b"sample attachment", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    payload = {
+        "stream_uuid": str(channel.stream_uuid),
+        "payload": {
+            "kind": "markdown",
+            "content": f"[file](urn:file:{uploaded.json()['uuid']})",
+        },
+    }
+
+    async def run():
+        async with sender(account, _test_database_url) as (service, server):
+            server.reject_upload = True
+            failed = api.post("/v1/messenger/messages/", json=payload)
+            assert failed.status_code == 201, failed.text
+            await drain(service, allow_errors=True)
+            assert [(row[0], row[2]) for row in intents(db, account)] == [
+                ("file", "error"),
+                ("message", "error"),
+            ]
+            assert not server.messages
+            server.reject_upload = False
+            sent = api.post("/v1/messenger/messages/", json=payload)
+            assert sent.status_code == 201, sent.text
+            await drain(service, allow_errors=True)
+            assert [(row[0], row[2]) for row in intents(db, account)] == [
+                ("file", "done"),
+                ("message", "error"),
+                ("message", "done"),
+            ]
+            assert list(server.uploaded.values()) == [
+                (b"sample attachment", "text/plain")
+            ]
+            posts = [
+                data
+                for method, path, data in server.calls
+                if method == "POST" and path == "/api/v1/messages"
+            ]
+            assert len(posts) == 1
+            assert json.loads(posts[0]["to"]) == [9]
+
+    asyncio.run(run())
+
+
+def test_direct_zulip_attachment_copy_cannot_use_another_stream(
+    direct_outgoing, db, _test_database_url, tmp_path, monkeypatch
+):
+    outgoing, _peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    other_stream = conftest.seed_user_stream(db, api.project_id, api.user_uuid, "Other")
+    uploaded = api.post(
+        "/v1/messenger/files/",
+        data={"stream_uuid": str(other_stream)},
+        files={"file": ("outside.txt", b"unrelated stream", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    sent = api.post(
+        "/v1/messenger/messages/",
+        json={
+            "stream_uuid": str(channel.stream_uuid),
+            "payload": {
+                "kind": "markdown",
+                "content": f"[file](urn:file:{uploaded.json()['uuid']})",
+            },
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    assert [row[0] for row in intents(db, account)] == ["message"]
+
+    async def run():
+        async with sender(account, _test_database_url) as (service, server):
+            await service.dispatch()
+            await asyncio.wait_for(asyncio.gather(*service.tasks.values()), 2)
+            assert all(
+                method != "POST"
+                or path not in {"/api/v1/messages", "/api/v1/user_uploads"}
+                for method, path, _ in server.calls
+            )
+
+    asyncio.run(run())
+    assert intents(db, account)[0][2] == "error"
+
+
+def test_deleting_a_native_file_cancels_its_pending_zulip_copy(
+    direct_outgoing, db, _test_database_url, tmp_path, monkeypatch
+):
+    outgoing, _peer = direct_outgoing
+    api, account, channel, *_ = outgoing
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    uploaded = api.post(
+        "/v1/messenger/files/",
+        data={"stream_uuid": str(channel.stream_uuid)},
+        files={"file": ("pending.txt", b"pending", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    identifier = uploaded.json()["uuid"]
+    sent = api.post(
+        "/v1/messenger/messages/",
+        json={
+            "stream_uuid": str(channel.stream_uuid),
+            "payload": {
+                "kind": "markdown",
+                "content": f"[file](urn:file:{identifier})",
+            },
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    copy = intents(db, account)[0][3]
+    assert api.delete(f"/v1/messenger/files/{identifier}").status_code == 204
+    with pytest.raises(FileNotFoundError):
+        file_storage.read_workspace_file(
+            uuid.UUID(identifier),
+            storage_type=copy["storage_type"],
+            storage_object_id=copy["storage_object_id"],
+        )
+
+    async def run():
+        async with sender(account, _test_database_url) as (service, server):
+            await service.dispatch()
+            await asyncio.wait_for(asyncio.gather(*service.tasks.values()), 2)
+            assert all(
+                method != "POST"
+                or path not in {"/api/v1/messages", "/api/v1/user_uploads"}
+                for method, path, _ in server.calls
+            )
+
+    asyncio.run(run())
+    assert intents(db, account)[0][2] == "error"
 
 
 @pytest.mark.parametrize("recipient_ids", [None, [7]])
