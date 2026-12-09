@@ -8,6 +8,9 @@ from restalchemy.dm import properties, types
 from workspace.messenger_api.dm import base, message_payloads, polls
 
 
+AUTHOR_PROFILE = types.AllowNone(
+    polls.Fields({"display_name": types.String(), "avatar": types.String()})
+)
 COUNT = types.Integer(min_value=0)
 POLL_STATE = types.AllowNone(
     polls.Fields(
@@ -51,3 +54,4 @@ class WorkspaceUserMessage(base.WorkspaceUserMessageBase):
     )
 
     poll_state = properties.property(POLL_STATE, default=None, read_only=True)
+    author_profile = properties.property(AUTHOR_PROFILE, default=None, read_only=True)

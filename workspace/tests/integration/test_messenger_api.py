@@ -5968,14 +5968,22 @@ def test_message_create_writes_compact_read_state_and_visible_events(
     )["payload"]
     assert packed_author_payload["kind"] == "message.created"
     assert packed_other_payload["kind"] == "message.created"
-    # The frozen writer retains its historical source snapshot while the
-    # current HTTP resource shape omits that retired property.
+    # The frozen writer retains its historical source snapshot. The current
+    # HTTP resource supplies the author profile at read time.
     assert {
         key: value for key, value in packed_author_payload.items() if key != "kind"
-    } == {**message, "uuid": public_message_uuid, "source": {"kind": "native"}}
+    } == {
+        **{key: value for key, value in message.items() if key != "author_profile"},
+        "uuid": public_message_uuid,
+        "source": {"kind": "native"},
+    }
     assert {
         key: value for key, value in packed_other_payload.items() if key != "kind"
-    } == {**other_message, "uuid": public_message_uuid, "source": {"kind": "native"}}
+    } == {
+        **{key: value for key, value in other_message.items() if key != "author_profile"},
+        "uuid": public_message_uuid,
+        "source": {"kind": "native"},
+    }
 
     author_resp = workspace_api.get(EVENTS, params={"page_limit": 100})
     assert author_resp.status_code == 200, author_resp.text
@@ -5989,6 +5997,7 @@ def test_message_create_writes_compact_read_state_and_visible_events(
     assert event["payload"]["stream_uuid"] == stream_uuid
     assert event["payload"]["topic_uuid"] == topic_uuid
     assert event["payload"]["author_uuid"] == str(api.user_uuid)
+    assert event["payload"]["author_profile"] == message["author_profile"]
     assert event["payload"]["payload"]["content"] == "hello over epochs"
     assert event["payload"]["user_uuid"] == str(api.user_uuid)
     assert event["payload"]["project_id"] == str(api.project_id)
@@ -6012,6 +6021,7 @@ def test_message_create_writes_compact_read_state_and_visible_events(
     assert other_event["payload"]["user_uuid"] == str(other_user)
     assert other_event["payload"]["project_id"] == str(api.project_id)
     assert other_event["payload"]["read"] is False
+    assert other_event["payload"]["author_profile"] == other_message["author_profile"]
     assert other_event["payload"]["is_own"] is False
     assert other_event["payload"]["reactions"] == {}
     assert other_events[1]["payload"]["last_message_uuid"] == public_message_uuid

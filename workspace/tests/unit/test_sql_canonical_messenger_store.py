@@ -368,7 +368,7 @@ class CursorSession:
         if statement.lstrip().startswith("INSERT"):
             row = None
             rows = []
-        elif statement.lstrip().startswith("WITH direct_events"):
+        elif "direct_events AS (" in statement:
             row = None
             rows = self.events
         else:
@@ -431,6 +431,7 @@ def test_canonical_store_events_preserve_cursor_scope_order_and_limit(monkeypatc
     assert statement.count('LEFT JOIN "messenger_stream_bindings" AS binding') == 2
     assert "UNION ALL" in statement
     assert parameters == (
+        None,
         PROJECT_UUID,
         USER_UUID,
         20,

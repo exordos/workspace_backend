@@ -382,8 +382,9 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 
 Zulip connection verification creates a deterministic imported user with
 `source="hidden"`, including for the first account connected to a server.
-Hidden users remain available by UUID and are excluded from user collection
-responses. An existing imported external account is rebound to the connecting
+Hidden authors remain available through readable messages. The project
+directory includes only IAM members. An existing imported external account is
+rebound to the connecting
 IAM user without changing its UUID or bridge references; an account already
 owned by another real user cannot be claimed. Unbinding returns ownership to
 the imported profile and restores `source="zulip"`. User synchronization keeps
@@ -2042,8 +2043,9 @@ GET /api/workspace/v1/events/?epoch_version%3E=<last_epoch_version>&epoch_genera
 
 ## Workspace 使用者
 
-Workspace用户存储在`m_workspace_users`.路线是全球性的
-项目范围.
+Workspace 用户资料存储在 `m_workspace_users`。用户目录只列出已在 Workspace
+创建资料且在令牌所属项目中有 IAM 角色绑定的用户。调用者也必须在该项目中有
+角色绑定。系统先检查成员资格，再执行搜索和分页。IAM 暂时不可用时返回 503。
 
 The compatibility routes `/api/workspace/v1/messenger/me/` and
 `/api/workspace/v1/messenger/users/` (including user lookups and actions)
@@ -2061,9 +2063,9 @@ Workspace状态,形象和存在字段.
 IAM它们的身份被地投射出来.`/me/`或要求当前
 通过 `/users/{user_uuid}` 创建或更新该用户的 Workspace
 预测;列表 `/users/` 不会热切地导入每个 IAM 帐户.
-`GET /users/{other_user_uuid}`查找仅是投影:它不导入
-其他用户被查询后才发现IAM身份并返回
-通过他们自己的认证来实现.Workspace活动.
+`GET /users/{other_user_uuid}` 只读取已有资料。用户在项目中的角色绑定或资料不存在时返回 404。
+可读消息及其事件可包含 `author_profile`，其中有 `display_name` 和 `avatar`。
+这也适用于前成员和外部作者。
 
 当当前的 IAM 用户请求自己的 UUID 时, API 实现或
 在返回之前,更新IAM身份投影.浏览器无法
@@ -2111,8 +2113,9 @@ Content-Type: application/json
 验证用户只能更新自己的 `user_uuid`.
 在 `last_ping_at` 中提供状态和当前时间.可选 `emoji`,
 `text` 字段被存储为 `status_emoji` 和 `status_text`;省略了可选的字段
-字段保留以前的值,并且明确`null`清除它们. Workspace消息工作者标记了过时的用户离线并发出`user.updated`事件,全用户
-快照,包括 `avatar`,给每个项目的所有 Workspace 用户.
+省略的字段保留原值，显式传入 `null` 可清除字段。通过 REST 或 WebSocket
+读取 `user.updated` 时，只有调用者和资料所属用户都在当前项目中有有效角色绑定，
+接口才会返回完整资料。
 
 像上传是一个原子式的用户操作:
 

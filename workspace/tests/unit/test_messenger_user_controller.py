@@ -15,11 +15,16 @@ from workspace.messenger_api.api import controllers
 from workspace.messenger_api.api import store as api_store
 
 
-def test_get_user_uses_request_project_and_actor_store_scope():
+def test_get_user_uses_request_project_and_actor_store_scope(monkeypatch):
     project_uuid = sys_uuid.uuid4()
     actor_uuid = sys_uuid.uuid4()
     target_uuid = sys_uuid.uuid4()
     scopes = []
+    monkeypatch.setattr(
+        controllers.WorkspaceUserController,
+        "_project_members",
+        lambda self: frozenset({actor_uuid, target_uuid}),
+    )
 
     class Store:
         def sync_iam_identity(self, values):

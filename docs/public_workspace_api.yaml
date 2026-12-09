@@ -1678,6 +1678,20 @@ components:
     WorkspaceUserMessage_Get:
       type: object
       properties:
+        author_profile:
+          type: object
+          properties:
+            display_name:
+              type: string
+              example: any_string
+            avatar:
+              type: string
+              example: any_string
+          additionalProperties: false
+          required:
+          - display_name
+          - avatar
+          nullable: true
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
