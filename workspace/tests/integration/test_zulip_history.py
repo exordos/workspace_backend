@@ -686,7 +686,7 @@ def test_bulk_merge_uses_a_bounded_number_of_statements(incoming):
 
 @pytest.mark.isolated_schema
 @pytest.mark.parametrize("age_days", [0, 4])
-def test_history_process_is_silent_for_an_actual_websocket_client(
+def test_history_process_uses_the_realtime_topic_without_publishing(
     incoming, tmp_path, age_days
 ):
     import json
@@ -705,7 +705,9 @@ def test_history_process_is_silent_for_an_actual_websocket_client(
     async def run():
         now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         payload = message(
-            content="From the history process", timestamp=now - age_days * 86400
+            content="From the history process",
+            timestamp=now - age_days * 86400,
+            subject="",
         )
         transports = []
 
@@ -717,8 +719,15 @@ def test_history_process_is_silent_for_an_actual_websocket_client(
                 "AND state='idle in transaction'"
             ).fetchone()
             if request.path.endswith("/messages"):
+                history_message = dict(payload)
+                if request.query.get("allow_empty_topic_name") != "true":
+                    history_message["subject"] = "general chat"
                 return web.json_response(
-                    {"messages": [payload], "found_oldest": True, "found_newest": True}
+                    {
+                        "messages": [history_message],
+                        "found_oldest": True,
+                        "found_newest": True,
+                    }
                 )
             return web.json_response(
                 {"stream": {"stream_id": 42, "name": "Channel", "description": ""}}
@@ -818,17 +827,27 @@ def test_history_process_is_silent_for_an_actual_websocket_client(
                     with pytest.raises(asyncio.TimeoutError):
                         await asyncio.wait_for(websocket.recv(), 0.2)
                     # A new realtime message must still reach this same connection.
+                    history_topic_uuid = db.execute(
+                        "SELECT topic_uuid FROM messenger_message_placements "
+                        "WHERE project_id=%s",
+                        (account["project_id"],),
+                    ).fetchone()[0]
                     realtime = (incoming[0], db, account, incoming[3], url)
+                    realtime_event = incoming_tests.event("Realtime stays visible", 102)
+                    realtime_event["message"]["subject"] = ""
                     await asyncio.to_thread(
                         incoming_tests.apply,
                         realtime,
-                        incoming_tests.event("Realtime stays visible", 102),
+                        realtime_event,
                     )
                     await asyncio.to_thread(incoming_tests.drain)
                     while True:
                         frame = json.loads(await websocket.recv())
                         if frame.get("object_type") == "message":
                             assert frame["action"] == "created"
+                            assert frame["payload"]["topic_uuid"] == str(
+                                history_topic_uuid
+                            )
                             assert (
                                 frame["payload"]["payload"]["content"]
                                 == "Realtime stays visible"

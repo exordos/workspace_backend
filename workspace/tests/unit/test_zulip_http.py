@@ -17,6 +17,52 @@ from workspace.bridges.zulip import signed_uploads
 from workspace.services import zulip_outgoing
 
 
+@pytest.mark.parametrize("path", ["/messages", "/messages/42"])
+@pytest.mark.parametrize("subject", ["", "General", "general chat"])
+def test_message_reads_use_the_same_topic_as_events(path, subject):
+    async def run():
+        event_message = {"id": 42, "type": "stream", "subject": subject}
+
+        async def handle(request):
+            assert request.query["apply_markdown"] == "false"
+            message = dict(event_message)
+            if not subject and request.query.get("allow_empty_topic_name") != "true":
+                message["subject"] = "general chat"
+            if path == "/messages":
+                return web.json_response({"messages": [message]})
+            return web.json_response({"message": message})
+
+        app = web.Application()
+        app.router.add_get("/api/v1" + path, handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        http = zulip_outgoing.Http()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            account = {
+                "uuid": "account",
+                "settings": {
+                    "server_url": f"http://127.0.0.1:{port}",
+                    "email": "user@example.com",
+                    "api_key": "test-key",
+                },
+            }
+            response = await http.request(
+                account, "GET", path, {"apply_markdown": False}
+            )
+            message = (
+                response["messages"][0] if path == "/messages" else response["message"]
+            )
+            assert message == event_message
+        finally:
+            await http.close()
+            await runner.cleanup()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("zulip_status", "storage_policy", "expected_status"),
     [
