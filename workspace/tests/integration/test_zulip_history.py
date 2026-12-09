@@ -511,6 +511,79 @@ def test_settings_changed_during_preparation_prevent_merge(incoming, field):
     asyncio.run(run())
 
 
+def test_unlink_during_direct_history_preparation_preserves_other_topics(
+    incoming, tmp_path, monkeypatch
+):
+    api, db, account, _, _ = incoming
+    linked, peer = incoming_tests.peer_account(incoming)
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    messages_url = "/v1/messenger/messages/"
+    try:
+        opened = api.post(
+            "/v1/messenger/streams/",
+            json={"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)},
+        )
+        assert opened.status_code == 201, opened.text
+        native = api.post(
+            messages_url,
+            json={
+                "stream_uuid": opened.json()["uuid"],
+                "payload": {"kind": "markdown", "content": "Workspace message"},
+            },
+        )
+        assert native.status_code == 201, native.text
+        incoming_tests.apply(peer, incoming_tests.direct_event())
+        incoming_tests.drain()
+        historical = incoming_tests.direct_event(
+            "[Old file](/user_uploads/1/key/history.txt)",
+            identifier=100,
+        )["message"]
+        request(db, account)
+
+        async def run():
+            async with worker(incoming, {100: historical}) as (service, _):
+                service.http.download = mock.AsyncMock(
+                    return_value=(b"Zulip history attachment", "text/plain"),
+                )
+                await service.step(await job(service, account))
+                prepare = service.operations.prepare_batch
+                disconnected = False
+
+                async def unlink_after_preparing(selected, messages):
+                    nonlocal disconnected
+                    batch = await prepare(selected, messages)
+                    response = await asyncio.to_thread(
+                        api.delete,
+                        f"/v1/messenger/external_accounts/{account['uuid']}",
+                        permissions=("workspace.external_account.delete",),
+                    )
+                    assert response.status_code == 204, response.text
+                    disconnected = True
+                    return batch
+
+                service.operations.prepare_batch = unlink_after_preparing
+                with contextlib.suppress(asyncio.CancelledError):
+                    await service.step(await job(service, account))
+                assert disconnected
+
+        asyncio.run(run())
+        incoming_tests.drain()
+        assert [row["uuid"] for row in api.get(messages_url).json()] == [
+            native.json()["uuid"]
+        ]
+        assert {
+            topic["source_name"]
+            for topic in api.get("/v1/messenger/stream_topics/").json()
+        } == {"native"}
+        assert api.get("/v1/messenger/files/").json() == []
+        assert any(
+            row["source_name"] == "zulip"
+            for row in api.get(messages_url, user=linked.owner_user_uuid).json()
+        )
+    finally:
+        linked.delete()
+
+
 @pytest.mark.parametrize("disconnect", ["disable", "unlink"])
 @pytest.mark.parametrize("kind,identity", [("user", "8"), ("stream", "999")])
 def test_disconnect_during_dependency_lookup_prevents_catalog_writes(

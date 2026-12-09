@@ -201,7 +201,7 @@ async def context(
             """
         SELECT stream.uuid,stream.provider_identity,stream.name,stream.deleted_at,
                member.active,member.membership_generation
-        FROM messenger_streams stream LEFT JOIN messenger_stream_bindings member
+        FROM messenger_zulip_streams_v1 stream LEFT JOIN messenger_stream_bindings member
           ON member.project_id=stream.project_id AND member.stream_uuid=stream.uuid AND member.user_uuid=%s
         WHERE stream.project_id=%s AND stream.provider_uuid=%s AND stream.provider_identity IS NOT NULL
         ORDER BY stream.uuid

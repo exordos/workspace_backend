@@ -26,7 +26,9 @@ from workspace.bridges.zulip import (
 )
 from workspace.common import emoji
 from workspace.messenger_api import file_storage, publication
-from workspace.messenger_api.dm import base, message_payloads
+from workspace.messenger_api.dm import base
+from workspace.messenger_api.dm import helpers
+from workspace.messenger_api.dm import message_payloads
 
 ENQUEUE_FILE_CLEANUP_SQL = """
     INSERT INTO zulip_outgoing_intents (
@@ -94,7 +96,7 @@ SELECT_PLACEMENTS_SQL = """
 """
 SELECT_PREVIOUS_PLACEMENTS_SQL = """
     SELECT placement.* FROM messenger_message_placements placement
-    JOIN messenger_streams stream
+    JOIN messenger_zulip_streams_v1 stream
       ON stream.project_id = placement.project_id AND stream.uuid = placement.stream_uuid
     WHERE placement.project_id = %s AND placement.message_uuid = %s
       AND placement.stream_uuid <> %s
@@ -146,7 +148,7 @@ SELECT_CATALOG_SQL = """
 """
 SELECT_STREAMS_SQL = """
     SELECT stream.uuid, stream.name, stream.provider_identity
-    FROM messenger_streams stream
+    FROM messenger_zulip_streams_v1 stream
     JOIN messenger_stream_bindings member
       ON member.project_id = stream.project_id AND member.stream_uuid = stream.uuid
     WHERE stream.project_id = %s AND stream.provider_uuid = %s
@@ -162,7 +164,7 @@ SELECT_TOPIC_REFERENCES_SQL = """
     JOIN messenger_stream_bindings member
       ON member.project_id = stream.project_id AND member.stream_uuid = stream.uuid
      AND member.user_uuid = personal.user_uuid AND member.active
-    WHERE topic.project_id = %s AND stream.provider_uuid = %s AND personal.user_uuid = %s
+    WHERE topic.project_id = %s AND topic.provider_uuid = %s AND personal.user_uuid = %s
 
       AND (topic.provider_identity=ANY(%s::text[])
            OR stream.name || '>' || topic.name=ANY(%s::text[]))
@@ -186,8 +188,8 @@ SELECT_PROJECT_USERS_SQL = """
 ENQUEUE_COUNTERS_SQL = "SELECT messenger_queue_counters(%s,%s,%s,%s)"
 SELECT_TOPIC_SQL = """
     SELECT * FROM messenger_topics
-    WHERE project_id = %s AND stream_uuid = %s
-      AND (provider_identity = %s OR (provider_identity IS NULL AND name=%s AND is_done=%s))
+    WHERE project_id = %s AND stream_uuid = %s AND provider_uuid = %s
+      AND (provider_identity = %s OR (source_name='zulip' AND provider_identity IS NULL AND name=%s AND is_done=%s))
     ORDER BY provider_identity NULLS LAST LIMIT 1
 """
 SELECT_STREAM_TOPICS_SQL = """
@@ -217,7 +219,7 @@ SELECT_STATES_SQL = """
     JOIN messenger_stream_bindings member
       ON member.project_id=binding.project_id AND member.user_uuid=binding.user_uuid
      AND member.stream_uuid=placement.stream_uuid AND member.active
-    JOIN messenger_streams stream
+    JOIN messenger_zulip_streams_v1 stream
       ON stream.project_id=placement.project_id AND stream.uuid=placement.stream_uuid
     WHERE binding.user_uuid=%s
       AND stream.source_name='zulip' AND stream.provider_uuid=message.provider_uuid
@@ -362,13 +364,20 @@ SELECT_REACTION_COUNTS_SQL = """
 """
 
 SELECT_MESSAGE_AUDIENCE_SQL = """
-    SELECT user_uuid, membership_generation
-    FROM messenger_stream_bindings
-    WHERE project_id=%s AND stream_uuid=%s AND active
-      AND (%s::uuid IS NULL OR user_uuid=%s)
+    WITH provider_members AS MATERIALIZED (
+        SELECT account.owner_user_uuid FROM m_external_accounts_v2 account
+        WHERE account.project_id=%s AND account.provider_uuid=%s
+          AND account.external_account_id=ANY(%s::text[])
+        ORDER BY account.uuid FOR SHARE OF account
+    )
+    SELECT member.user_uuid, member.membership_generation
+    FROM messenger_stream_bindings member
+    WHERE member.project_id=%s AND member.stream_uuid=%s AND member.active
+      AND (%s::uuid IS NULL OR member.user_uuid=%s)
       AND (membership_started_at <= COALESCE(%s::timestamptz,statement_timestamp())
-           OR (user_uuid=%s AND membership_generation=1))
-    ORDER BY user_uuid
+           OR (member.user_uuid=%s AND membership_generation=1))
+      AND (%s::boolean IS FALSE OR member.user_uuid IN (SELECT owner_user_uuid FROM provider_members))
+    ORDER BY member.user_uuid
 """
 ENSURE_MESSAGE_BINDINGS_SQL = """
     WITH members AS MATERIALIZED (
@@ -415,10 +424,9 @@ ENSURE_TOPIC_BINDINGS_SQL = """
     )
     SELECT messenger_uuid_v5(%s, member.user_uuid::text), member.project_id,
            %s, member.user_uuid,
-           'zulip', parent.provider_uuid, %s || ':' || actor.external_account_id,
+           'zulip', %s, %s || ':' || actor.external_account_id,
            CASE WHEN actor.external_account_id IS NULL THEN 'new' ELSE 'active' END
     FROM messenger_stream_bindings member
-    JOIN messenger_streams parent ON parent.project_id=member.project_id AND parent.uuid=member.stream_uuid
     LEFT JOIN LATERAL (
         SELECT provider_uuid, external_account_id FROM m_external_accounts_v2
         WHERE project_id = member.project_id AND owner_user_uuid = member.user_uuid
@@ -448,10 +456,9 @@ INSERT_MISSING_TOPIC_BINDINGS_SQL = """
     )
     SELECT messenger_uuid_v5(%s, member.user_uuid::text), member.project_id,
            %s, member.user_uuid,
-           'zulip', parent.provider_uuid, %s || ':' || actor.external_account_id,
+           'zulip', %s, %s || ':' || actor.external_account_id,
            CASE WHEN actor.external_account_id IS NULL THEN 'new' ELSE 'active' END
     FROM messenger_stream_bindings member
-    JOIN messenger_streams parent ON parent.project_id=member.project_id AND parent.uuid=member.stream_uuid
     LEFT JOIN LATERAL (
         SELECT provider_uuid, external_account_id FROM m_external_accounts_v2
         WHERE project_id = member.project_id AND owner_user_uuid = member.user_uuid
@@ -503,7 +510,7 @@ SELECT_EMPTY_TOPIC_SQL = """
       )
 """
 SELECT_PROVIDER_BINDINGS_SQL = """
-    SELECT stream.* FROM messenger_streams stream
+    SELECT stream.* FROM messenger_zulip_streams_v1 stream
     JOIN messenger_stream_bindings member
       ON member.project_id = stream.project_id AND member.stream_uuid = stream.uuid
     WHERE member.project_id = %s AND member.user_uuid = %s AND member.active
@@ -560,7 +567,19 @@ def origin(account: dict, identity: str) -> dict:
 
 
 def topic_name(stream: dict, subject: str) -> str:
-    return subject.removeprefix("✔ ") or ("zulip" if stream["private"] else "General")
+    default = "General"
+    if stream["private"]:
+        default = "zulip"
+        if not stream.get("primary_route", True):
+            default = f"zulip ({stream['provider_hostname'][:119]})"
+    return subject.removeprefix("✔ ") or default
+
+
+def topic_uuid(stream: dict, subject: str) -> uuid.UUID:
+    name = subject.lower()
+    if not stream.get("primary_route", True):
+        name = f"{stream['provider_uuid']}:{name}"
+    return uuid.uuid5(stream["uuid"], name)
 
 
 async def rows(
@@ -739,7 +758,8 @@ class Operations:
         connection: typing.Any = None,
     ) -> uuid.UUID:
         remote = str(identity)
-        query = SELECT_IDENTITY_SQL.format(table=TABLES[kind])
+        table = "messenger_zulip_streams_v1" if kind == "stream" else TABLES[kind]
+        query = SELECT_IDENTITY_SQL.format(table=table)
         parameters = (
             account["project_id"],
             account["provider_uuid"],
@@ -1169,7 +1189,7 @@ class Operations:
             )
         elif kind == "stream":
             found = await query(
-                "SELECT * FROM messenger_streams WHERE project_id=%s AND provider_uuid=%s AND source_name='zulip' AND provider_identity=%s",
+                "SELECT * FROM messenger_zulip_streams_v1 WHERE project_id=%s AND provider_uuid=%s AND provider_identity=%s",
                 (account["project_id"], account["provider_uuid"], remote),
             )
         else:
@@ -1193,6 +1213,7 @@ class Operations:
                     (
                         account["project_id"],
                         stream["uuid"],
+                        account["provider_uuid"],
                         remote,
                         topic_name(stream, spec["subject"]),
                         spec["subject"].startswith("✔ "),
@@ -1267,15 +1288,16 @@ class Operations:
             }
             if message["type"] != "stream":
                 people.update(item["id"] for item in message["display_recipient"])
+            known_users = {}
             for person in sorted(people):
-                await self.dependency(
+                known_users[str(person)] = await self.dependency(
                     account, {"kind": "user", "identity": str(person)}, connection
                 )
             remote = stream_identity(account, message)
             context = {"stream_identity": remote}
             if message["type"] != "stream":
                 context["recipients"] = message["display_recipient"]
-            await self.dependency(
+            stream = await self.dependency(
                 account, {"kind": "stream", "identity": remote, **context}, connection
             )
             members = (
@@ -1283,6 +1305,17 @@ class Operations:
                 if message["type"] == "stream"
                 else [str(item["id"]) for item in message["display_recipient"]]
             )
+            if stream["direct_chat"]:
+                participants = {stream["owner_uuid"], stream["direct_user_uuid"]}
+                if account["owner_user_uuid"] not in participants:
+                    raise ValueError(
+                        "Zulip account no longer belongs to the direct chat"
+                    )
+                members = [
+                    member
+                    for member in members
+                    if known_users[member]["owner_user_uuid"] in participants
+                ]
             for member in members:
                 await self.dependency(
                     account,
@@ -1366,25 +1399,85 @@ class Operations:
                 members = sorted(spec["recipients"], key=lambda item: item["id"])
                 owner = await self.user(connection, account, members[0]["id"])
                 peer = await self.user(connection, account, members[-1]["id"])
-                identifier = await self.identity(
-                    account, "stream", spec["identity"], connection=connection
-                )
                 private = len(members) <= 2
-                await self.save(
-                    connection,
-                    TABLES["stream"],
-                    {
-                        "uuid": identifier,
-                        "project_id": account["project_id"],
-                        "name": ", ".join(item["full_name"] for item in members),
-                        "owner_uuid": owner,
-                        "private": private,
-                        "direct_user_uuid": peer if private else None,
-                        "private_index": f"zulip:{identifier}" if private else None,
-                        "invite_only": True,
-                        **origin(account, spec["identity"]),
-                    },
+                local = []
+                if private:
+                    pair_uuid = helpers.deterministic_direct_stream_uuid(
+                        account["project_id"], owner, peer
+                    )
+                    await connection.execute(
+                        helpers.LOCK_DIRECT_STREAM_SQL, (pair_uuid,)
+                    )
+                    # The other participant may have resolved the same dependency
+                    # while this transaction waited on the pair.
+                    try:
+                        await self.dependency(account, spec, connection)
+                    except MissingDependency:
+                        pass
+                    else:
+                        return
+                    local = await rows(
+                        connection,
+                        helpers.SELECT_DIRECT_STREAMS_SQL
+                        + """
+                        AND provider_uuid IS DISTINCT FROM %s
+                        AND NOT EXISTS (
+                            SELECT 1 FROM messenger_direct_zulip_routes route
+                            WHERE (route.project_id,route.stream_uuid)
+                                = (messenger_streams.project_id,messenger_streams.uuid)
+                              AND route.provider_uuid=%s
+                        )
+                        ORDER BY (source_name='zulip') DESC,is_archived,created_at,uuid LIMIT 1
+                        """,
+                        (
+                            account["project_id"],
+                            min(owner, peer),
+                            max(owner, peer),
+                            account["provider_uuid"],
+                            account["provider_uuid"],
+                        ),
+                    )
+                    if local and local[0]["source_name"] == "zulip":
+                        await connection.execute(
+                            """
+                            INSERT INTO messenger_direct_zulip_routes
+                                (project_id,provider_uuid,provider_identity,stream_uuid)
+                            VALUES (%s,%s,%s,%s)
+                            """,
+                            (
+                                account["project_id"],
+                                account["provider_uuid"],
+                                spec["identity"],
+                                local[0]["uuid"],
+                            ),
+                        )
+                        return
+                identifier = (
+                    local[0]["uuid"]
+                    if local
+                    else await self.identity(
+                        account, "stream", spec["identity"], connection=connection
+                    )
                 )
+                values = {
+                    "uuid": identifier,
+                    "project_id": account["project_id"],
+                    **origin(account, spec["identity"]),
+                }
+                if not local:
+                    values.update(
+                        name=", ".join(item["full_name"] for item in members),
+                        owner_uuid=owner,
+                        private=private,
+                        direct_user_uuid=peer if private else None,
+                        private_index=f"zulip:{identifier}" if private else None,
+                        invite_only=True,
+                    )
+                changed = await self.save(connection, TABLES["stream"], values)
+                if local and changed:
+                    await self.snapshot(
+                        connection, account, "stream", identifier, "updated", identifier
+                    )
             else:
                 await self.stream(
                     connection, account, prepared["channel"], subscribe=False
@@ -1849,7 +1942,7 @@ class Operations:
 
     async def user(
         self, connection: typing.Any, account: dict, remote: object
-    ) -> object:
+    ) -> uuid.UUID:
         found = await rows(
             connection,
             SELECT_USER_SQL,
@@ -1972,10 +2065,15 @@ class Operations:
             (account["project_id"], stream["uuid"]),
         )
         for topic in topics:
-            if active and changed and topic["uuid"] == stream["default_topic_uuid"]:
-                identity = stream["provider_identity"]
+            identity = f"{stream['provider_identity']}:"
+            if (
+                active
+                and changed
+                and topic["provider_uuid"] == account["provider_uuid"]
+                and topic["provider_identity"] == identity
+            ):
                 await self.topic_binding(
-                    connection, account, topic, user, remote, f"{identity}:"
+                    connection, account, topic, user, remote, identity
                 )
 
     async def topic_binding(
@@ -2040,12 +2138,13 @@ class Operations:
             (
                 account["project_id"],
                 stream["uuid"],
+                account["provider_uuid"],
                 identity,
                 topic_name(stream, name),
                 name.startswith("✔ "),
             ),
         )
-        identifier = old[0]["uuid"] if old else uuid.uuid5(stream["uuid"], name.lower())
+        identifier = old[0]["uuid"] if old else topic_uuid(stream, name)
         if not old:
             occupied = await rows(
                 connection,
@@ -2080,6 +2179,7 @@ class Operations:
             (
                 topic["uuid"],
                 topic["uuid"],
+                account["provider_uuid"],
                 identity,
                 account["provider_uuid"],
                 account["project_id"],
@@ -2416,11 +2516,17 @@ class Operations:
             SELECT_MESSAGE_AUDIENCE_SQL,
             (
                 account["project_id"],
+                account["provider_uuid"] if stream["direct_chat"] else None,
+                [str(person["id"]) for person in data["display_recipient"]]
+                if stream["direct_chat"]
+                else [],
+                account["project_id"],
                 stream_uuid,
                 account["owner_user_uuid"] if old or event.get("history") else None,
                 account["owner_user_uuid"] if old or event.get("history") else None,
                 prepared.get("received_at"),
                 account["owner_user_uuid"],
+                stream["direct_chat"],
             ),
         )
         recipient_users = [member["user_uuid"] for member in audience]
@@ -2440,6 +2546,7 @@ class Operations:
             account, data, stream, topic, public_uuid, prepared
         )
         context["stickers"] = data.get("_stickers", {})
+        file_events = []
         for target, path in data.get("_files", []):
             file = prepared["files"][(stream_uuid, path)]
             if "missing" in file:
@@ -2481,24 +2588,7 @@ class Operations:
                 ),
             )
             if changed or not linked:
-                snapshots = await rows(
-                    connection, SELECT_FILE_RECIPIENTS_SQL, (values["uuid"],)
-                )
-                if not changed:
-                    snapshots = [
-                        row
-                        for row in snapshots
-                        if row["viewer_user_uuid"] == account["owner_user_uuid"]
-                    ]
-                await self.publish(
-                    connection,
-                    account,
-                    "file.created",
-                    values["uuid"],
-                    snapshots,
-                    stream_uuid,
-                    recipients=[row["viewer_user_uuid"] for row in snapshots],
-                )
+                file_events.append((values["uuid"], bool(changed)))
             context["files"][target] = message_conversion.file_urn(
                 values["uuid"], values["content_type"]
             )
@@ -2745,6 +2835,7 @@ class Operations:
             (
                 topic["uuid"],
                 topic["uuid"],
+                account["provider_uuid"],
                 topic["provider_identity"],
                 account["provider_uuid"],
                 account["project_id"],
@@ -2767,6 +2858,23 @@ class Operations:
                 topic["uuid"],
                 [item for item in topic_snapshots if item["user_uuid"] in new_topics],
                 stream_uuid,
+            )
+        for file_uuid, new_file in file_events:
+            snapshots = await rows(connection, SELECT_FILE_RECIPIENTS_SQL, (file_uuid,))
+            if not new_file:
+                snapshots = [
+                    row
+                    for row in snapshots
+                    if row["viewer_user_uuid"] == account["owner_user_uuid"]
+                ]
+            await self.publish(
+                connection,
+                account,
+                "file.created",
+                file_uuid,
+                snapshots,
+                stream_uuid,
+                recipients=[row["viewer_user_uuid"] for row in snapshots],
             )
         await connection.execute(
             ENSURE_MESSAGE_MENTIONS_SQL,
@@ -3237,8 +3345,12 @@ class Operations:
         stream = (
             await rows(
                 connection,
-                SELECT_ROW_SQL.format(table=TABLES["stream"]),
-                (account["project_id"], placement["stream_uuid"]),
+                "SELECT * FROM messenger_zulip_streams_v1 WHERE project_id=%s AND uuid=%s AND provider_uuid=%s",
+                (
+                    account["project_id"],
+                    placement["stream_uuid"],
+                    account["provider_uuid"],
+                ),
             )
         )[0]
         if kind == "message" and stream["provider_identity"] != stream_identity(

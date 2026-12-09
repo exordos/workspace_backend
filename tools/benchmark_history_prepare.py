@@ -53,6 +53,8 @@ def dataset(messages=1000, people=512, streams=512, topics=8192, *, new_topics=F
             "uuid": identifier("stream", i),
             "name": f"stream-{i}",
             "provider_identity": str(i + 1),
+            "primary_route": True,
+            "private": False,
             "active": True,
         }
         for i in range(streams)

@@ -109,7 +109,7 @@ def context_rows(prepared, bindings, observed):
     async def rows(connection, query, parameters=()):
         if "FROM m_external_accounts_v2" in query:
             return prepared["catalog"]
-        if "FROM messenger_streams stream" in query:
+        if "FROM messenger_zulip_streams_v1 stream" in query:
             return prepared["streams"]
         if "FROM messenger_messages message" in query:
             return copy.deepcopy(bindings)

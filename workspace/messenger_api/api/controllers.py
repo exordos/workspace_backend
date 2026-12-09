@@ -676,6 +676,7 @@ class WorkspaceFileController(StoreResourceController):
             .execute(
                 """SELECT 1 FROM m_workspace_files WHERE storage_type=%s AND storage_id=%s AND storage_object_id=%s
             UNION ALL SELECT 1 FROM zulip_outgoing_intents WHERE entity_type='file' AND operation='insert' AND status<>'done'
+              AND data->>'source_name' IS DISTINCT FROM 'native'
               AND data->>'storage_type'=%s AND data->>'storage_id'=%s AND data->>'storage_object_id'=%s LIMIT 1""",
                 (
                     file["storage_type"],

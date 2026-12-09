@@ -1380,6 +1380,18 @@ def _process_fanout(
     audience_created_before = task["payload"].get(
         "audience_created_before", message.created_at
     )
+    scoped_topic_uuid = None
+    if (
+        message.source_name == "zulip"
+        and session.execute(
+            """
+        SELECT 1 FROM messenger_zulip_streams_v1
+            WHERE project_id=%s AND uuid=%s AND provider_uuid=%s AND direct_chat
+        """,
+            (project_id, message.stream_uuid, message.provider_uuid),
+        ).fetchone()
+    ):
+        scoped_topic_uuid = message.topic_uuid
     root_uuid = sys_uuid.uuid5(_uuid(task["outbox_event_uuid"]), "fanout-root")
     root = session.execute(
         """
@@ -1396,12 +1408,17 @@ def _process_fanout(
     membership_lock = "FOR KEY SHARE" if owned_projection.CURRENT.get() is None else ""
     recipients = session.execute(
         f"""
-        SELECT user_uuid, membership_generation
-        FROM messenger_stream_bindings
-        WHERE project_id = %s AND stream_uuid = %s AND active
-          AND membership_started_at <= %s::timestamptz
-          AND (%s::uuid IS NULL OR user_uuid > %s::uuid)
-        ORDER BY user_uuid
+        SELECT member.user_uuid, member.membership_generation
+        FROM messenger_stream_bindings member
+        WHERE member.project_id = %s AND member.stream_uuid = %s AND member.active
+          AND member.membership_started_at <= %s::timestamptz
+          AND (%s::uuid IS NULL OR member.user_uuid > %s::uuid)
+          AND (%s::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM messenger_user_topic_bindings topic
+              WHERE topic.project_id=member.project_id AND topic.user_uuid=member.user_uuid
+                AND topic.topic_uuid=%s
+          ))
+        ORDER BY member.user_uuid
         LIMIT %s
         {membership_lock}
         """,
@@ -1411,6 +1428,8 @@ def _process_fanout(
             audience_created_before,
             cursor,
             cursor,
+            scoped_topic_uuid,
+            scoped_topic_uuid,
             batch_size + 1,
         ),
     ).fetchall()
@@ -1429,6 +1448,15 @@ def _process_fanout(
     accepted_recipients = []
     for recipient in recipients:
         user_uuid = _uuid(recipient["user_uuid"])
+        if scoped_topic_uuid is not None and not session.execute(
+            """
+            SELECT 1 FROM messenger_user_topic_bindings
+            WHERE project_id=%s AND user_uuid=%s AND topic_uuid=%s
+            FOR KEY SHARE
+            """,
+            (project_id, user_uuid, scoped_topic_uuid),
+        ).fetchone():
+            continue
         row_uuid = sys_uuid.uuid5(placement_uuid, str(user_uuid))
         session.execute(
             """
@@ -2252,11 +2280,14 @@ def _process_topic_membership_policy_rebuild(
     generation = int(payload["membership_generation"])
     membership = session.execute(
         """
-        SELECT 1 FROM messenger_stream_bindings
-        WHERE project_id = %s AND stream_uuid = %s AND user_uuid = %s
-          AND active AND membership_generation = %s
+        SELECT 1 FROM messenger_stream_bindings member
+        JOIN messenger_user_topic_bindings topic
+          ON (topic.project_id,topic.user_uuid)=(member.project_id,member.user_uuid)
+        WHERE member.project_id=%s AND member.stream_uuid=%s AND member.user_uuid=%s
+          AND member.active AND member.membership_generation=%s AND topic.topic_uuid=%s
+        FOR KEY SHARE OF topic
         """,
-        (project_id, stream_uuid, user_uuid, generation),
+        (project_id, stream_uuid, user_uuid, generation, topic_uuid),
     ).fetchone()
     if membership is None:
         return True

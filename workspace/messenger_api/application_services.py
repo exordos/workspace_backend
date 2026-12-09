@@ -24,11 +24,39 @@ from workspace.services import groupware_credentials
 
 
 SELECT_PROVIDER_MEMBERSHIPS_SQL = """
-    SELECT member.uuid FROM messenger_stream_bindings member
-    JOIN messenger_streams stream
+    SELECT member.uuid, stream.uuid AS stream_uuid,
+           stream.direct_chat AND EXISTS (
+               SELECT 1 FROM messenger_user_topic_bindings binding
+               JOIN messenger_topics topic
+                 ON (topic.project_id, topic.uuid) = (binding.project_id, binding.topic_uuid)
+               WHERE binding.project_id = member.project_id
+                 AND binding.user_uuid = member.user_uuid AND topic.stream_uuid = stream.uuid
+                 AND topic.deleted_at IS NULL AND topic.provider_uuid IS DISTINCT FROM stream.provider_uuid
+           ) AS keep_membership
+    FROM messenger_stream_bindings member
+    JOIN messenger_zulip_streams_v1 stream
       ON stream.project_id = member.project_id AND stream.uuid = member.stream_uuid
     WHERE member.project_id = %s AND member.user_uuid = %s AND member.active
-      AND stream.source_name = 'zulip' AND stream.provider_uuid = %s
+      AND stream.provider_uuid = %s
+"""
+
+REMOVE_PROVIDER_TOPIC_ACCESS_SQL = """
+    WITH removed_topics AS (
+        DELETE FROM messenger_user_topic_bindings binding
+        USING messenger_topics topic
+        WHERE (topic.project_id, topic.uuid) = (binding.project_id, binding.topic_uuid)
+          AND topic.project_id = %s AND binding.user_uuid = %s
+          AND topic.stream_uuid = %s AND topic.provider_uuid = %s
+        RETURNING topic.uuid, topic.source_name, topic.provider_identity,
+                  binding.project_id, binding.user_uuid
+    ), removed_messages AS (
+        DELETE FROM messenger_user_message_bindings binding
+        USING messenger_message_placements placement, removed_topics topic
+        WHERE (placement.project_id, placement.uuid) = (binding.project_id, binding.placement_uuid)
+          AND (placement.project_id, placement.topic_uuid) = (topic.project_id, topic.uuid)
+          AND binding.user_uuid = topic.user_uuid
+    )
+    SELECT uuid, source_name, provider_identity FROM removed_topics
 """
 
 
@@ -52,6 +80,11 @@ class ExternalAccountApplicationService:
         account: external_models.ExternalAccount,
         provider_uuid: object,
     ) -> None:
+        # Serialize revocation with incoming direct messages that grant access.
+        session.execute(
+            "SELECT uuid FROM m_external_accounts_v2 WHERE uuid=%s FOR UPDATE",
+            (account.uuid,),
+        )
         bindings = session.execute(
             SELECT_PROVIDER_MEMBERSHIPS_SQL,
             (
@@ -65,6 +98,28 @@ class ExternalAccountApplicationService:
         ).fetchone()["actor"]
         session.execute("SELECT set_config('workspace.outgoing_actor', '', true)")
         for binding in bindings:
+            if binding["keep_membership"]:
+                topics = session.execute(
+                    REMOVE_PROVIDER_TOPIC_ACCESS_SQL,
+                    (
+                        account.project_id,
+                        account.owner_user_uuid,
+                        binding["stream_uuid"],
+                        provider_uuid,
+                    ),
+                ).fetchall()
+                for topic in topics:
+                    messenger_events.create_topic_deleted_event(
+                        account.project_id,
+                        account.owner_user_uuid,
+                        topic["uuid"],
+                        binding["stream_uuid"],
+                        topic["source_name"],
+                        provider_uuid,
+                        topic["provider_identity"],
+                        session=session,
+                    )
+                continue
             helpers.delete_workspace_stream_binding(
                 account.project_id,
                 binding["uuid"],

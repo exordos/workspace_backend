@@ -18,18 +18,19 @@ from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import filters as sql_filters
 
-from workspace.messenger_api import message_flags
+from workspace.bridges.zulip import message_conversion
+from workspace.common import emoji
+from workspace.common import mutation_journal_opts
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import file_storage
+from workspace.messenger_api import message_flags
 from workspace.messenger_api.api import outgoing
 from workspace.messenger_api.api import poll_reads
 from workspace.messenger_api.api import poll_store
 from workspace.messenger_api.api import resource_projection
 from workspace.messenger_api.api import sql_canonical_store
 from workspace.messenger_api.api import store as api_store
-from workspace.common import emoji
-from workspace.common import mutation_journal_opts
 from workspace.messenger_api.dm import base
 from workspace.messenger_api.dm import helpers
 from workspace.messenger_api.dm import message_payloads
@@ -105,12 +106,30 @@ def _public(row: typing.Any, resource: str) -> dict[str, typing.Any]:
 class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
     """Use the v2 canonical schema for native Messenger resources."""
 
+    def _canonical_direct_stream(self, stream_uuid: object) -> object:
+        row = (
+            contexts.Context()
+            .get_session()
+            .execute(
+                "SELECT stream_uuid FROM messenger_direct_stream_aliases "
+                "WHERE project_id=%s AND old_uuid=%s",
+                (self.project_uuid, stream_uuid),
+            )
+            .fetchone()
+        )
+        return row["stream_uuid"] if row is not None else stream_uuid
+
     def _v2_scope_filters(
         self,
         resource: str,
         filters: dict[str, typing.Any],
     ) -> typing.Any:
         result = filters.copy()
+        stream = result.get("stream_uuid")
+        if isinstance(stream, dm_filters.EQ):
+            result["stream_uuid"] = dm_filters.EQ(
+                self._canonical_direct_stream(stream.value)
+            )
         model = CORE_RESOURCE_MODELS[resource]
         properties = model.properties.properties
         if "project_id" in properties:
@@ -197,6 +216,15 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             return super().get_resource(resource, resource_uuid)
         if resource == "messages":
             return _public(self._message(resource_uuid), resource)
+        if resource == "streams":
+            visible = v2_models.WorkspaceUserStream.objects.get_one_or_none(
+                filters=self._v2_scope_filters(
+                    "streams", {"uuid": dm_filters.EQ(resource_uuid)}
+                )
+            )
+            if visible is None:
+                visible = self._stream(self._canonical_direct_stream(resource_uuid))
+            return _public(visible, resource)
         row = CORE_RESOURCE_MODELS[resource].objects.get_one(
             filters=self._v2_scope_filters(
                 resource,
@@ -452,27 +480,35 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                 self.user_uuid,
                 direct_user,
             )
-            session.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s::text, 0))",
-                (stream_uuid,),
-            )
-            private_index = ":".join(sorted((str(self.user_uuid), str(direct_user))))
-            existing = v2_models.WorkspaceUserStream.objects.get_one_or_none(
-                filters=self._v2_scope_filters(
-                    "streams", {"uuid": dm_filters.EQ(stream_uuid)}
-                )
-            )
+            session.execute(helpers.LOCK_DIRECT_STREAM_SQL, (stream_uuid,))
+            pair = sorted((self.user_uuid, direct_user))
+            private_index = ":".join(map(str, pair))
+            participants = tuple(dict.fromkeys(pair))
+            existing = None
+            if not encryption.encryption:
+                existing = session.execute(
+                    helpers.SELECT_DIRECT_STREAMS_SQL
+                    + " ORDER BY (uuid=%s) DESC, is_archived, created_at, uuid LIMIT 1",
+                    (self.project_uuid, *pair, stream_uuid),
+                ).fetchone()
+            if existing is None:
+                existing = session.execute(
+                    "SELECT * FROM messenger_streams WHERE project_id=%s AND uuid=%s",
+                    (self.project_uuid, stream_uuid),
+                ).fetchone()
             if existing is not None:
                 if (
-                    existing.source_name != "native"
-                    or not existing.private
-                    or existing.encryption != encryption.encryption
-                    or existing.current_encryption_key_uuid
+                    not existing["private"]
+                    or existing["encryption"] != encryption.encryption
+                    or existing["current_encryption_key_uuid"]
                     != encryption.current_encryption_key_uuid
                 ):
                     raise ra_exceptions.ValidationErrorException()
-                return _public(existing, "streams")
-            participants = tuple(sorted({self.user_uuid, direct_user}, key=str))
+                if existing["source_name"] == "zulip":
+                    return self._open_zulip_direct_stream(
+                        existing["uuid"], participants
+                    )
+                return _public(self._stream(existing["uuid"]), "streams")
         else:
             stream_uuid = sys_uuid.UUID(str(values.get("uuid") or sys_uuid.uuid4()))
             session.execute(
@@ -649,6 +685,66 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             )
         return _public(self._stream(stream_uuid), "streams")
 
+    def _open_zulip_direct_stream(
+        self,
+        stream_uuid: sys_uuid.UUID,
+        participants: tuple[sys_uuid.UUID, ...],
+    ) -> dict[str, typing.Any]:
+        session = contexts.Context().get_session()
+        added = session.execute(
+            """
+            INSERT INTO messenger_stream_bindings AS membership (
+                uuid, project_id, stream_uuid, user_uuid, who_uuid, role
+            )
+            SELECT messenger_uuid_v5(%s, participant::text), %s, %s, participant, %s, 'owner'
+            FROM unnest(%s::uuid[]) AS participant
+            ON CONFLICT (project_id, user_uuid, stream_uuid) DO UPDATE
+                SET active=true,
+                    membership_generation=membership.membership_generation+1,
+                    membership_started_at=NOW(),
+                    updated_at=NOW()
+                WHERE NOT membership.active AND membership.user_uuid=EXCLUDED.who_uuid
+            RETURNING uuid, user_uuid, membership_generation, membership_started_at
+            """,
+            (
+                stream_uuid,
+                self.project_uuid,
+                stream_uuid,
+                self.user_uuid,
+                list(participants),
+            ),
+        ).fetchall()
+        current = self._stream(stream_uuid)
+        for binding in added:
+            self._initialize_stream_membership(
+                current,
+                binding["user_uuid"],
+                binding["membership_generation"],
+                binding["membership_started_at"],
+            )
+        self._enqueue_stream_bindings_created(
+            stream_uuid, [row["uuid"] for row in added]
+        )
+        workspace_topic = session.execute(
+            """
+            SELECT uuid FROM messenger_topics
+            WHERE project_id=%s AND stream_uuid=%s AND source_name='native' AND deleted_at IS NULL
+            ORDER BY created_at,uuid LIMIT 1
+            """,
+            (self.project_uuid, stream_uuid),
+        ).fetchone()
+        if workspace_topic is None or current.default_topic_uuid is None:
+            topic = workspace_topic or self._create_topic(
+                {"stream_uuid": stream_uuid, "name": "General Topic"}
+            )
+            session.execute(
+                "UPDATE messenger_streams SET default_topic_uuid=%s, updated_at=NOW() "
+                "WHERE project_id=%s AND uuid=%s",
+                (topic["uuid"], self.project_uuid, stream_uuid),
+            )
+            self._enqueue_stream_snapshot(stream_uuid, source_kind="stream.updated")
+        return _public(self._stream(stream_uuid), "streams")
+
     def _create_topic(
         self,
         values: dict[str, typing.Any],
@@ -657,6 +753,9 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
         stream = self._stream(values["stream_uuid"])
         topic_uuid = sys_uuid.UUID(str(values.get("uuid") or sys_uuid.uuid4()))
         base.WorkspaceProviderBase.validate_native_creation(values)
+        source_name = "native" if stream.private else stream.source_name
+        provider_uuid = None if stream.private else stream.provider_uuid
+        status = "active" if source_name == "native" else "new"
         now = session.execute("SELECT NOW() AS value", ()).fetchone()["value"]
         session.execute(
             """
@@ -671,9 +770,9 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                 stream.uuid,
                 values["name"],
                 values.get("color", base.random_color()),
-                stream.source_name,
-                stream.provider_uuid,
-                "active" if stream.source_name == "native" else "new",
+                source_name,
+                provider_uuid,
+                status,
                 now,
                 now,
             ),
@@ -698,9 +797,9 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                 topic_uuid,
                 now,
                 now,
-                stream.source_name,
-                stream.provider_uuid,
-                "active" if stream.source_name == "native" else "new",
+                source_name,
+                provider_uuid,
+                status,
                 self.project_uuid,
                 stream.uuid,
             ),
@@ -914,6 +1013,64 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             (key_uuid, self.project_uuid, stream_uuid),
         )
 
+    def _route_direct_attachments(
+        self,
+        stream: v2_models.WorkspaceUserStream,
+        provider_uuid: sys_uuid.UUID | None,
+        payload: dict[str, typing.Any],
+    ) -> None:
+        if not stream.private or provider_uuid is None:
+            return
+        attachments = {
+            urn.partition("?")[0].rsplit(":", 1)[1]
+            for urn in message_conversion.get_workspace_files(payload)
+        }
+        if attachments:
+            contexts.Context().get_session().execute(
+                """
+                INSERT INTO zulip_outgoing_intents AS queued (
+                    project_id, entity_type, entity_uuid, ordering_key,
+                    external_account_uuid, operation, data
+                )
+                SELECT file.project_id,'file',file.uuid,'file:'||file.uuid,account.uuid,'insert',
+                       to_jsonb(file)||jsonb_build_object(
+                           'account_provider_uuid',account.provider_uuid,
+                           'account_identity',account.external_account_id,
+                           'actor_uuid',account.owner_user_uuid
+                       )
+                FROM m_workspace_files file
+                JOIN m_external_accounts_v2 account ON account.project_id=file.project_id
+                WHERE file.project_id=%s AND file.stream_uuid=%s AND file.uuid=ANY(%s::uuid[])
+                  AND file.source_name='native' AND file.acl_mode='stream'
+                  AND account.owner_user_uuid=%s AND account.provider_uuid=%s
+                  AND account.provider='zulip' AND NOT account.disabled AND account.status<>'new'
+                  AND account.settings->>'api_key' IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM m_workspace_visible_files_v1 visible
+                      WHERE visible.project_id=file.project_id AND visible.uuid=file.uuid
+                        AND visible.viewer_user_uuid=account.owner_user_uuid
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM zulip_entity_links link
+                      WHERE link.project_id=file.project_id AND link.entity_type='file'
+                        AND link.entity_uuid=file.uuid AND link.provider_uuid=account.provider_uuid
+                        AND link.external_account_uuid=account.uuid
+                  )
+                ON CONFLICT (external_account_uuid,entity_uuid,(data->>'account_provider_uuid'))
+                WHERE entity_type='file' AND operation='insert'
+                DO UPDATE SET data=EXCLUDED.data,request=NULL,
+                    status='new',error=NULL,attempts=0,next_attempt_at=now()
+                WHERE queued.status='error'
+                """,
+                (
+                    self.project_uuid,
+                    stream.uuid,
+                    sorted(attachments),
+                    self.user_uuid,
+                    provider_uuid,
+                ),
+            )
+
     @outgoing.api_change
     def create_message(
         self,
@@ -934,6 +1091,9 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
         topic = self._topic(topic_uuid)
         if topic.stream_uuid != stream.uuid:
             raise ra_exceptions.ValidationErrorException()
+        # Topic provenance controls delivery inside a shared direct stream.
+        source_name = topic.source_name
+        provider_uuid = topic.provider_uuid
         base.WorkspaceProviderBase.validate_native_creation(values)
         canonical_uuid = sys_uuid.UUID(str(values.get("uuid") or sys_uuid.uuid4()))
         session.execute(
@@ -977,8 +1137,8 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
         if existing_placement is not None and (
             existing_placement["author_uuid"] != self.user_uuid
             or existing_placement["payload"] != canonical_payload
-            or existing_placement["source_name"] != stream.source_name
-            or existing_placement["provider_uuid"] != stream.provider_uuid
+            or existing_placement["source_name"] != source_name
+            or existing_placement["provider_uuid"] != provider_uuid
         ):
             raise ra_exceptions.ValidationErrorException()
         if existing_placement is not None:
@@ -998,8 +1158,8 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
         if existing_canonical is not None and (
             existing_canonical["author_uuid"] != self.user_uuid
             or existing_canonical["payload"] != canonical_payload
-            or existing_canonical["source_name"] != stream.source_name
-            or existing_canonical["provider_uuid"] != stream.provider_uuid
+            or existing_canonical["source_name"] != source_name
+            or existing_canonical["provider_uuid"] != provider_uuid
         ):
             raise ra_exceptions.ValidationErrorException()
         now = session.execute("SELECT NOW() AS value", ()).fetchone()["value"]
@@ -1020,9 +1180,9 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                     self.user_uuid,
                     json.dumps(canonical_payload),
                     int(poll),
-                    stream.source_name,
-                    stream.provider_uuid,
-                    "active" if stream.source_name == "native" else "new",
+                    source_name,
+                    provider_uuid,
+                    "active" if source_name == "native" else "new",
                     now,
                     now,
                 ),
@@ -1042,8 +1202,8 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                 if existing_canonical is None or (
                     existing_canonical["author_uuid"] != self.user_uuid
                     or existing_canonical["payload"] != canonical_payload
-                    or existing_canonical["source_name"] != stream.source_name
-                    or existing_canonical["provider_uuid"] != stream.provider_uuid
+                    or existing_canonical["source_name"] != source_name
+                    or existing_canonical["provider_uuid"] != provider_uuid
                 ):
                     raise ra_exceptions.ValidationErrorException()
         if (
@@ -1054,6 +1214,7 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             is not None
         ):
             raise ra_exceptions.ValidationErrorException()
+        self._route_direct_attachments(stream, provider_uuid, canonical_payload)
         inserted_placement = session.execute(
             """
             INSERT INTO messenger_message_placements (
@@ -1132,6 +1293,12 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             raise ra_exceptions.ValidationErrorException()
         canonical_payload = resource_projection.simple(values["payload"])
         message.validate_payload_update(canonical_payload, session)
+        if message.provider_uuid is not None:
+            self._route_direct_attachments(
+                self._stream(message.stream_uuid),
+                message.provider_uuid,
+                canonical_payload,
+            )
         payload = json.dumps(canonical_payload)
         changed = session.execute(
             """
@@ -1777,6 +1944,116 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             },
         )
 
+    def _initialize_stream_membership(
+        self,
+        stream: v2_models.WorkspaceUserStream,
+        user_uuid: sys_uuid.UUID,
+        membership_generation: int,
+        now: datetime.datetime,
+    ) -> None:
+        session = contexts.Context().get_session()
+        topics = session.execute(
+            """
+            WITH member AS (
+                SELECT %s::uuid AS project_id, %s::uuid AS stream_uuid,
+                       %s::uuid AS user_uuid, %s::timestamp AS joined_at,
+                       %s::boolean AS zulip_direct
+            ), topics AS (
+                SELECT topic.uuid,topic.project_id,topic.source_name,topic.provider_uuid,
+                       topic.created_at,member.user_uuid,member.joined_at,
+                       (NOT member.zulip_direct OR topic.source_name<>'zulip'
+                        OR messenger_zulip_direct_topic_allowed(
+                            topic.project_id,topic.uuid,member.user_uuid
+                        )) AS allowed
+                FROM member JOIN messenger_topics topic
+                  ON (topic.project_id,topic.stream_uuid)=(member.project_id,member.stream_uuid)
+            ), revoked AS (
+                DELETE FROM messenger_user_topic_bindings binding USING topics topic
+                WHERE (binding.project_id,binding.user_uuid,binding.topic_uuid)
+                    = (topic.project_id,topic.user_uuid,topic.uuid)
+                  AND NOT topic.allowed
+            ), added AS (
+                INSERT INTO messenger_user_topic_bindings (
+                    uuid, project_id, user_uuid, topic_uuid, notification_mode,
+                    created_at, updated_at, source_name, provider_uuid, status
+                )
+                SELECT messenger_uuid_v5(topic.uuid,topic.user_uuid::text),
+                       topic.project_id,topic.user_uuid,topic.uuid,'default',
+                       topic.joined_at,topic.joined_at,topic.source_name,topic.provider_uuid,
+                       CASE WHEN topic.source_name='native' THEN 'active' ELSE 'new' END
+                FROM topics topic WHERE topic.allowed
+                ON CONFLICT (project_id,user_uuid,topic_uuid) DO NOTHING
+            )
+            SELECT uuid FROM topics WHERE allowed ORDER BY created_at,uuid
+            """,
+            (
+                self.project_uuid,
+                stream.uuid,
+                user_uuid,
+                now,
+                stream.private
+                and stream.direct_user_uuid is not None
+                and stream.source_name == "zulip",
+            ),
+        ).fetchall()
+        self._enqueue(
+            "delivery_snapshot_event",
+            "resource",
+            f"{self.project_uuid}:stream:{stream.uuid}:{user_uuid}",
+            {
+                "source_kind": "stream.created",
+                "resource_kind": "stream",
+                "resource_uuid": stream.uuid,
+                "recipients": [user_uuid],
+            },
+        )
+        for topic in topics:
+            self._enqueue(
+                "topic_state_projection",
+                "topic",
+                f"{self.project_uuid}:{topic['uuid']}:{user_uuid}",
+                {
+                    "source_kind": "topic.created",
+                    "topic_uuid": topic["uuid"],
+                    "recipient_uuid": user_uuid,
+                },
+            )
+            self._enqueue(
+                "topic_membership_policy_rebuild",
+                "topic",
+                f"{self.project_uuid}:{topic['uuid']}",
+                {
+                    "source_kind": "stream_binding.created",
+                    "user_uuid": user_uuid,
+                    "membership_generation": membership_generation,
+                    "membership_started_at": now,
+                    "stream_uuid": stream.uuid,
+                    "topic_uuid": topic["uuid"],
+                },
+            )
+        self._enqueue_folder_projections(
+            user_uuid=user_uuid,
+            stream_uuid=stream.uuid,
+            private=stream.private,
+            source_kind="stream.created",
+        )
+
+    def _enqueue_stream_bindings_created(
+        self, stream_uuid: sys_uuid.UUID, binding_uuids: list[sys_uuid.UUID]
+    ) -> None:
+        if binding_uuids:
+            self._enqueue(
+                "delivery_snapshot_event",
+                "resource",
+                f"{self.project_uuid}:stream-bindings:{stream_uuid}",
+                {
+                    "source_kind": "stream_bindings.created",
+                    "binding_uuids": binding_uuids,
+                    "stream_uuid": stream_uuid,
+                    "exclude_binding_uuids": binding_uuids,
+                },
+            )
+
     @outgoing.api_change
     def perform_action(
         self,
@@ -1911,89 +2188,10 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
                         )
                     created_binding_uuids.append(binding_uuid)
                     changed_binding_uuids.append(binding_uuid)
-                    session.execute(
-                        """
-                        INSERT INTO messenger_user_topic_bindings (
-                            uuid, project_id, user_uuid, topic_uuid,
-                            notification_mode, created_at, updated_at, source_name, provider_uuid, status
-                        )
-                        SELECT messenger_uuid_v5(topic.uuid, %s),
-                               %s, %s, topic.uuid, 'default', %s, %s, topic.source_name, topic.provider_uuid,
-                               CASE WHEN topic.source_name='native' THEN 'active' ELSE 'new' END
-                        FROM messenger_topics AS topic
-                        WHERE topic.project_id = %s AND topic.stream_uuid = %s
-                        ON CONFLICT (project_id, user_uuid, topic_uuid) DO NOTHING
-                        """,
-                        (
-                            str(user_uuid),
-                            self.project_uuid,
-                            user_uuid,
-                            now,
-                            now,
-                            self.project_uuid,
-                            stream.uuid,
-                        ),
+                    self._initialize_stream_membership(
+                        stream, user_uuid, membership_generation, now
                     )
-                    self._enqueue(
-                        "delivery_snapshot_event",
-                        "resource",
-                        f"{self.project_uuid}:stream:{stream.uuid}:{user_uuid}",
-                        {
-                            "source_kind": "stream.created",
-                            "resource_kind": "stream",
-                            "resource_uuid": stream.uuid,
-                            "recipients": [user_uuid],
-                        },
-                    )
-                    for topic in session.execute(
-                        """
-                        SELECT uuid FROM messenger_topics
-                        WHERE project_id = %s AND stream_uuid = %s
-                        ORDER BY created_at, uuid
-                        """,
-                        (self.project_uuid, stream.uuid),
-                    ).fetchall():
-                        self._enqueue(
-                            "topic_state_projection",
-                            "topic",
-                            f"{self.project_uuid}:{topic['uuid']}:{user_uuid}",
-                            {
-                                "source_kind": "topic.created",
-                                "topic_uuid": topic["uuid"],
-                                "recipient_uuid": user_uuid,
-                            },
-                        )
-                        self._enqueue(
-                            "topic_membership_policy_rebuild",
-                            "topic",
-                            f"{self.project_uuid}:{topic['uuid']}",
-                            {
-                                "source_kind": "stream_binding.created",
-                                "user_uuid": user_uuid,
-                                "membership_generation": membership_generation,
-                                "membership_started_at": now,
-                                "stream_uuid": stream.uuid,
-                                "topic_uuid": topic["uuid"],
-                            },
-                        )
-                    self._enqueue_folder_projections(
-                        user_uuid=user_uuid,
-                        stream_uuid=stream.uuid,
-                        private=stream.private,
-                        source_kind="stream.created",
-                    )
-            if changed_binding_uuids:
-                self._enqueue(
-                    "delivery_snapshot_event",
-                    "resource",
-                    f"{self.project_uuid}:stream-bindings:{stream.uuid}",
-                    {
-                        "source_kind": "stream_bindings.created",
-                        "binding_uuids": changed_binding_uuids,
-                        "stream_uuid": stream.uuid,
-                        "exclude_binding_uuids": changed_binding_uuids,
-                    },
-                )
+            self._enqueue_stream_bindings_created(stream.uuid, changed_binding_uuids)
             return [
                 self.get_resource("stream_bindings", binding_uuid)
                 for binding_uuid in created_binding_uuids

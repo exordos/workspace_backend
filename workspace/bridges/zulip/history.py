@@ -96,7 +96,7 @@ PEOPLE_SQL = """
 """
 STREAMS_SQL = """
     SELECT stream.*,member.active,member.membership_generation
-    FROM messenger_streams stream
+    FROM messenger_zulip_streams_v1 stream
     LEFT JOIN messenger_stream_bindings member
       ON member.project_id=stream.project_id AND member.stream_uuid=stream.uuid
      AND member.user_uuid=%s
@@ -464,7 +464,7 @@ class Operations(incoming_operations.Operations):
                 topic = new_topics.setdefault(
                     topic_identity,
                     {
-                        "uuid": uuid.uuid5(stream["uuid"], subject.lower()),
+                        "uuid": incoming_operations.topic_uuid(stream, subject),
                         "project_id": account["project_id"],
                         "stream_uuid": stream["uuid"],
                         "name": incoming_operations.topic_name(stream, subject),
@@ -959,7 +959,7 @@ class Operations(incoming_operations.Operations):
             "delete.placements",
             """
             DELETE FROM messenger_message_placements dst
-            USING history_messenger_message_placements src,messenger_streams stream
+            USING history_messenger_message_placements src,messenger_zulip_streams_v1 stream
             WHERE dst.project_id=src.project_id AND dst.message_uuid=src.message_uuid
               AND dst.stream_uuid<>src.stream_uuid AND stream.project_id=dst.project_id
               AND stream.uuid=dst.stream_uuid AND stream.provider_uuid=%s AND stream.source_name='zulip'

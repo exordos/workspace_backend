@@ -252,6 +252,21 @@ SELECT_VISIBLE_FILE_SQL = """
     LIMIT 1
 """
 
+SELECT_DIRECT_FILE_COPY_SQL = """
+    SELECT link.provider_identity, upload.status
+    FROM (
+        SELECT provider_identity FROM zulip_entity_links
+        WHERE project_id=%s AND entity_type='file' AND entity_uuid=%s
+          AND external_account_uuid=%s AND provider_uuid=%s
+    ) link
+    FULL JOIN (
+        SELECT status FROM zulip_outgoing_intents
+        WHERE project_id=%s AND entity_type='file' AND entity_uuid=%s
+          AND external_account_uuid=%s AND data->>'account_provider_uuid'=%s::text
+          AND operation='insert'
+    ) upload ON true
+"""
+
 SELECT_STICKERS_SQL = """
     SELECT uuid, format, size_bytes, sha256, media_object_id
     FROM m_workspace_stickers
@@ -433,8 +448,9 @@ class Operations:
     async def identity(
         self, intent: dict, account: dict, kind: str, entity_uuid: object
     ) -> str:
+        table = "messenger_zulip_streams_v1" if kind == "stream" else TABLES[kind]
         identities = await self.db.sql(
-            SELECT_ENTITY_IDENTITY_SQL.format(table=TABLES[kind]),
+            SELECT_ENTITY_IDENTITY_SQL.format(table=table),
             (intent["project_id"], entity_uuid, account["provider_uuid"]),
         )
         if not identities:
@@ -455,7 +471,7 @@ class Operations:
         if data.get("channel_type"):
             return data
         streams = await self.db.sql(
-            "SELECT private,direct_user_uuid,provider_identity FROM messenger_streams "
+            "SELECT private,direct_user_uuid,provider_identity FROM messenger_zulip_streams_v1 "
             "WHERE project_id=%s AND uuid=%s AND source_name='zulip' AND provider_uuid=%s",
             (intent["project_id"], data["stream_uuid"], account["provider_uuid"]),
         )
@@ -1099,6 +1115,35 @@ class Operations:
             raise Pending("Zulip did not return a valid sticker upload path")
         return path
 
+    async def attachment_identity(self, intent: dict, account: dict, file: dict) -> str:
+        identifier = file["uuid"]
+        if file["source_name"] == "zulip" and str(file["provider_uuid"]) == str(
+            account["provider_uuid"]
+        ):
+            return await self.identity(intent, account, "file", identifier)
+        if (
+            file["source_name"] == "native"
+            and file["stream_uuid"] is not None
+            and str(file["stream_uuid"]) == str(intent["data"]["stream_uuid"])
+        ):
+            scope = (
+                intent["project_id"],
+                identifier,
+                account["uuid"],
+                account["provider_uuid"],
+            )
+            copies = await self.db.sql(SELECT_DIRECT_FILE_COPY_SQL, (*scope, *scope))
+            if copies:
+                copy = copies[0]
+                if copy["provider_identity"] is not None:
+                    return copy["provider_identity"]
+                if copy["status"] in {"new", "checking"}:
+                    raise Pending(
+                        f"Waiting for the Zulip attachment copy: {identifier}"
+                    )
+                raise ValueError(f"Zulip attachment copy failed: {identifier}")
+        raise ValueError(f"Attachment belongs to a different source: {identifier}")
+
     async def convert(self, intent: dict, account: dict) -> dict:
         payload = intent["data"]["payload"]
         references = {
@@ -1185,14 +1230,7 @@ class Operations:
                     raise ValueError(
                         f"Workspace attachment is not accessible: {identifier}"
                     )
-                file = files[0]
-                if file["source_name"] != "zulip" or str(file["provider_uuid"]) != str(
-                    account["provider_uuid"]
-                ):
-                    raise ValueError(
-                        f"Attachment belongs to a different source: {identifier}"
-                    )
-                remote = await self.identity(intent, account, "file", identifier)
+                remote = await self.attachment_identity(intent, account, files[0])
                 context["files"][remote] = f"urn:{kind}:{identifier}"
             elif kind in ("stream", "topic"):
                 if kind == "stream":
@@ -1556,6 +1594,19 @@ class Operations:
         file = None
         if kind == "upload":
             data = prepared["file"]
+            if data.get("source_name") == "native":
+                # A deferred copy requires the original attachment to remain
+                # visible, including when a prepared request is retried.
+                visible = await self.db.sql(
+                    SELECT_VISIBLE_FILE_SQL,
+                    (
+                        intent["entity_uuid"],
+                        intent["project_id"],
+                        account["owner_user_uuid"],
+                    ),
+                )
+                if not visible:
+                    raise ValueError("Workspace attachment is not accessible")
             content = await asyncio.to_thread(
                 file_storage.read_workspace_file,
                 uuid.UUID(data["uuid"]),

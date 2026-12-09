@@ -7,8 +7,11 @@ import urllib.parse
 from unittest import mock
 
 import pytest
+from restalchemy.storage.sql import migrations
 
 from workspace.bridges.zulip import outgoing_operations
+from workspace.messenger_api.dm import external_models
+from workspace.tests.integration import conftest
 from workspace.tests.integration import test_zulip_history as history_tests
 from workspace.tests.integration import test_zulip_incoming as incoming_tests
 
@@ -21,6 +24,131 @@ def temporary_url(path):
     return (
         f"/user_uploads/temporary/{token}/{urllib.parse.quote(path.rsplit('/', 1)[-1])}"
     )
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "zulip-only",
+        pytest.param("with-workspace", marks=pytest.mark.isolated_schema),
+        "replacement",
+    ],
+)
+def test_unlinking_zulip_hides_its_direct_attachments(
+    incoming, tmp_path, monkeypatch, scenario
+):
+    api, db, account, http, _ = incoming
+    monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
+    linked, peer = incoming_tests.peer_account(incoming)
+    streams_url = "/v1/messenger/streams/"
+    files_url = "/v1/messenger/files/"
+    attachment = "/user_uploads/1/key/direct.txt"
+    http.download = mock.AsyncMock(return_value=(b"Zulip attachment", "text/plain"))
+    message = incoming_tests.direct_event(
+        f"[Zulip attachment]({attachment})", sender=8, peer=7
+    )
+    request = {"name": "Direct", "direct_user_uuid": str(linked.owner_user_uuid)}
+    shared = scenario == "with-workspace"
+    replacement = None
+    try:
+        native_files = []
+        if shared:
+            opened = api.post(streams_url, json=request)
+            assert opened.status_code == 201, opened.text
+            native = api.post(
+                files_url,
+                data={"stream_uuid": opened.json()["uuid"]},
+                files={
+                    "file": ("workspace.txt", b"Workspace attachment", "text/plain")
+                },
+            )
+            assert native.status_code == 201, native.text
+            native_files.append(native.json()["uuid"])
+        incoming_tests.drain()
+        file_events_before = sum(
+            item["kind"] == "file.created"
+            for item in incoming_tests.client_events(incoming)
+        )
+        incoming_tests.apply(peer, message)
+        incoming_tests.drain()
+        assert (
+            sum(
+                item["kind"] == "file.created"
+                for item in incoming_tests.client_events(incoming)
+            )
+            == file_events_before + 1
+        )
+        provider_file = next(
+            file
+            for file in api.get(files_url).json()
+            if file["provider_identity"] == attachment
+        )
+        stream_uuid = provider_file["stream_uuid"]
+        provider_download = f"{files_url}{provider_file['uuid']}/actions/download"
+        assert api.get(provider_download).content == b"Zulip attachment"
+
+        unlinked = api.delete(
+            f"/v1/messenger/external_accounts/{account['uuid']}",
+            permissions=("workspace.external_account.delete",),
+        )
+        assert unlinked.status_code == 204, unlinked.text
+        assert api.get(provider_download).status_code == 404
+        assert [file["uuid"] for file in api.get(files_url).json()] == native_files
+        if shared:
+            native_download = f"{files_url}{native_files[0]}/actions/download"
+            assert api.get(native_download).content == b"Workspace attachment"
+            db.execute(
+                "UPDATE messenger_stream_bindings SET active=false "
+                "WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
+                (account["project_id"], stream_uuid, account["owner_user_uuid"]),
+            )
+        if scenario == "replacement":
+            replacement = external_models.ExternalAccount(
+                project_id=account["project_id"],
+                owner_user_uuid=account["owner_user_uuid"],
+                provider="zulip",
+                external_account_id="9",
+                status="active",
+                settings=account["settings"],
+            )
+            replacement.insert()
+
+        reopened = api.post(streams_url, json=request)
+        assert reopened.status_code in (200, 201), reopened.text
+        assert reopened.json()["uuid"] == stream_uuid
+        incoming_tests.drain()
+        topics = api.get("/v1/messenger/stream_topics/").json()
+        assert {topic["source_name"] for topic in topics} == {"native"}
+        assert api.get("/v1/messenger/messages/").json() == []
+        assert api.get(provider_download).status_code == 404
+        assert [file["uuid"] for file in api.get(files_url).json()] == native_files
+        assert (
+            api.get(provider_download, user=linked.owner_user_uuid).content
+            == b"Zulip attachment"
+        )
+        if shared:
+            engine = migrations.MigrationEngine(str(conftest.MIGRATIONS_DIR))
+            migration = next(
+                conftest.MIGRATIONS_DIR.glob(
+                    "*-Unify-Workspace-and-Zulip-direct-chats-*.py"
+                )
+            )
+            engine.rollback_migration(migration.name)
+            try:
+                assert api.get(provider_download).status_code == 404
+                assert [
+                    file["uuid"] for file in api.get(files_url).json()
+                ] == native_files
+                assert (
+                    api.get(provider_download, user=linked.owner_user_uuid).content
+                    == b"Zulip attachment"
+                )
+            finally:
+                engine.apply_migration(migration.name)
+    finally:
+        if replacement is not None:
+            replacement.delete()
+        linked.delete()
 
 
 @pytest.mark.parametrize("direction", ["realtime", "history"])
