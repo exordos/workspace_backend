@@ -148,6 +148,35 @@ Migration 0298 records only the rows it changes. Rollback restores those labels
 only while their update timestamps still match, preserving both pre-existing
 `General` labels and later edits; rollback also removes the repair receipt table.
 
+### Repair topics already split by HTTP reads
+
+After updating the Zulip bridge, preview the repair with the Workspace service
+configuration and project UUID. Optionally add `--stream-uuid` to select one
+Workspace channel. Run the same selection once with `--apply` to repair the
+existing data.
+
+```sh
+python -m workspace.cmd.zulip_reconcile_empty_topics \
+  --config-file /etc/workspace/workspace.conf --project-uuid PROJECT_UUID
+```
+
+The repair checks existing Zulip placements in batches of 100 using connected
+channel members. It requires Zulip feature level 334 for empty subjects.
+[Zulip's message ID lookup](https://zulip.com/api/get-messages#parameter-message_ids)
+is available from feature level 300 and takes a list of IDs without range
+parameters. The repair moves only messages Zulip reports in the same channel
+with an empty subject. It preserves message and placement UUIDs, content, and
+per-message state. It queues the regular message events and counter updates.
+Once Zulip confirms the alias and the local topic has no placements or pending
+provider writes, it moves drafts, preserves the canonical topic's notification
+preferences, and removes the alias locally.
+
+The output reports checked, confirmed, and moved message counts for each
+channel. An apply run exits with status 2 when any candidate alias remains.
+Genuine named topics, older Zulip servers, inaccessible messages, and
+concurrent changes can leave candidates unresolved. Running the command again
+resumes from the placements still in the alias.
+
 The related incoming integration suite covers content edits, deletion, moves,
 files, quotes, flags, membership and client events. Unit tests cover registry
 signatures, namespace separation and repeated occurrences. These checks do not
