@@ -1,10 +1,10 @@
 # Copyright 2026 Genesis Corporation.
 # Licensed under the Apache License, Version 2.0 (the "License").
 
+import collections
 import collections.abc
 import contextlib
 import dataclasses
-import datetime
 import hmac
 import imaplib
 import logging
@@ -21,6 +21,7 @@ from restalchemy.storage.sql import engines
 from workspace.common import groupware_opts
 from workspace.messenger_api import events
 from workspace.messenger_api.dm import external_models
+from workspace.services import calendar_series
 from workspace.services import groupware_accounts
 from workspace.services import groupware_calendar
 from workspace.services import groupware_credentials
@@ -32,7 +33,6 @@ from workspace.services import groupware_projection
 LOG = logging.getLogger(__name__)
 MAIL_BATCH_PER_FOLDER = 25
 MAIL_BYTES_PER_SYNC = 64 * 1024 * 1024
-CALENDAR_SYNC_SPAN = datetime.timedelta(days=365)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -260,28 +260,64 @@ class Synchronizer:
 
     def _sync_calendars(self, connection: Connection) -> None:
         settings = connection.account.settings
-        now = datetime.datetime.now(datetime.timezone.utc)
-        start = now - CALENDAR_SYNC_SPAN
-        end = now + CALENDAR_SYNC_SPAN
+        with self._engine.session_manager() as session:
+            now = session.execute("SELECT clock_timestamp() AS started").fetchone()[
+                "started"
+            ]
+            retained: dict[str, dict[str, str]] = collections.defaultdict(dict)
+            for row in session.execute(
+                """
+                SELECT cb.remote_path AS calendar_path, eb.remote_path, eb.etag
+                FROM m_workspace_calendars c
+                JOIN groupware_calendar_bindings cb ON cb.calendar_uuid = c.uuid
+                JOIN groupware_calendar_event_bindings eb ON eb.calendar_uuid = c.uuid
+                JOIN m_workspace_calendar_events e ON e.uuid = eb.event_uuid
+                WHERE c.external_account_uuid = %s AND c.project_id = %s AND c.owner_user_uuid = %s
+                  AND e.series_data IS NOT NULL
+                """,
+                (
+                    connection.account.uuid,
+                    connection.account.project_id,
+                    connection.account.owner_user_uuid,
+                ),
+            ).fetchall():
+                retained[row["calendar_path"]][row["remote_path"]] = row["etag"]
+        start = now - calendar_series.SPAN
+        end = now + calendar_series.SPAN
         with requests.Session() as http_session:
             client = groupware_calendar.Client(
                 http_session, settings["url"], settings["username"], connection.password
             )
-            results = [
-                (calendar, client.events(calendar, start, end))
-                for calendar in client.calendars()
-            ]
+            results = []
+            for source in client.calendars():
+                incoming = client.events(source, start, end)
+                known = retained[source.path]
+                for event in incoming:
+                    known.pop(event.path, None)
+                deleted: set[str] = set()
+                if known:
+                    changed, deleted = client.retained_series(source, known)
+                    incoming.extend(changed)
+                results.append((source, incoming, deleted))
         with self._engine.session_manager() as session:
             account = self._current(session, connection)
             if account is None:
                 return
             projection = groupware_projection.AccountProjection(session, account)
-            for source, incoming in results:
-                calendar = projection.calendar(source)
-                projection.reconcile_calendar(
-                    calendar, incoming, start, end, source.timezone, now
+            skipped = 0
+            for source, incoming, deleted in results:
+                calendar = projection.calendar(source, observed_at=now)
+                if calendar is None:
+                    continue
+                skipped += projection.reconcile_calendar(
+                    calendar, incoming, start, end, source.timezone, now, deleted
                 )
-            _update_state(session, account, "active", None)
+            error = (
+                f"Skipped {skipped} unsupported calendar resources."
+                if skipped
+                else None
+            )
+            _update_state(session, account, "active", error)
 
     def sync_next(self) -> bool:
         connection = self._claim()

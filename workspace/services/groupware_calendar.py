@@ -33,6 +33,7 @@ class Calendar:
     name: str
     can_write: bool
     timezone: datetime.tzinfo = datetime.timezone.utc
+    timezone_data: str | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,10 +65,10 @@ def _timestamp(value: datetime.datetime) -> str:
     return value.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _timezone(prop: xml.Element | None) -> datetime.tzinfo:
-    if prop is not None and prop.text:
+def collection_timezone(data: str | None) -> datetime.tzinfo:
+    if data:
         try:
-            zones = icalendar.Calendar.from_ical(prop.text).walk("VTIMEZONE")
+            zones = icalendar.Calendar.from_ical(data).walk("VTIMEZONE")
             if zones and isinstance(zones[0], icalendar.Timezone):
                 return zones[0].to_tz()
         except (KeyError, TypeError, ValueError):
@@ -131,12 +132,21 @@ class Client:
         raise CalendarError("Too many CalDAV redirects")
 
     def _multistatus(
-        self, method: str, path: str, depth: str, body: xml.Element
+        self,
+        method: str,
+        path: str,
+        depth: str | None,
+        body: xml.Element,
+        *,
+        missing: set[str] | None = None,
     ) -> dict[str, dict[str, xml.Element]]:
+        headers = {"Content-Type": "application/xml; charset=utf-8"}
+        if depth is not None:
+            headers["Depth"] = depth
         response = self._request(
             method,
             path,
-            {"Content-Type": "application/xml; charset=utf-8", "Depth": depth},
+            headers,
             (http.HTTPStatus.MULTI_STATUS,),
             xml.tostring(body, encoding="utf-8", xml_declaration=True),
         )
@@ -153,7 +163,12 @@ class Client:
             href = resource.findtext(DAV + "href")
             if not href:
                 raise CalendarError("Missing CalDAV resource address")
-            properties = results.setdefault(self._path(href, resource_path), {})
+            path = self._path(href, resource_path)
+            status = resource.findtext(DAV + "status", "").split()
+            if missing is not None and status[1:2] in (["404"], ["410"]):
+                missing.add(path)
+                continue
+            properties = results.setdefault(path, {})
             for item in resource.findall(DAV + "propstat"):
                 status = item.findtext(DAV + "status", "").split()
                 prop = item.find(DAV + "prop")
@@ -231,8 +246,11 @@ class Client:
                 )
                 name = props.get(DAV + "displayname")
                 title = name.text if name is not None and name.text else "Calendar"
-                zone = _timezone(props.get(CALDAV + "calendar-timezone"))
-                calendars[path] = Calendar(path, title, write, zone)
+                prop = props.get(CALDAV + "calendar-timezone")
+                data = prop.text if prop is not None else None
+                calendars[path] = Calendar(
+                    path, title, write, collection_timezone(data), data
+                )
         return list(calendars.values())
 
     def events(
@@ -266,6 +284,41 @@ class Client:
                 raise CalendarError("Incomplete CalDAV event response")
             events.append(Event(path, etag.text, data.text))
         return events
+
+    def retained_series(
+        self, calendar: Calendar, known: dict[str, str]
+    ) -> tuple[list[Event], set[str]]:
+        changed = []
+        deleted: set[str] = set()
+        paths = list(known)
+        for offset in range(0, len(paths), 100):
+            batch = paths[offset : offset + 100]
+            body = xml.Element(CALDAV + "calendar-multiget")
+            xml.SubElement(xml.SubElement(body, DAV + "prop"), DAV + "getetag")
+            for path in batch:
+                xml.SubElement(body, DAV + "href").text = path
+            missing: set[str] = set()
+            results = self._multistatus(
+                "REPORT", calendar.path, None, body, missing=missing
+            )
+            for path in batch:
+                tag = results.get(path, {}).get(DAV + "getetag")
+                if path in missing and path not in results:
+                    deleted.add(path)
+                elif tag is None or not tag.text or path in missing:
+                    raise CalendarError("Incomplete CalDAV multiget response")
+                elif tag.text != known[path]:
+                    changed.append(self.get(path))
+        return changed, deleted
+
+    def rename_calendar(self, path: str, name: str) -> None:
+        body = xml.Element(DAV + "propertyupdate")
+        update = xml.SubElement(body, DAV + "set")
+        prop = xml.SubElement(update, DAV + "prop")
+        xml.SubElement(prop, DAV + "displayname").text = name
+        results = self._multistatus("PROPPATCH", path, "0", body)
+        if DAV + "displayname" not in results.get(path, {}):
+            raise CalendarError("CalDAV did not acknowledge the calendar name")
 
     def put(self, path: str, data: str, *, etag: str | None) -> str | None:
         headers = {"Content-Type": "text/calendar; charset=utf-8"}

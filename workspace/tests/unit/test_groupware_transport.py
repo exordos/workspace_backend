@@ -422,7 +422,11 @@ def test_multipart_mail_preserves_unnamed_inline_image_from_related_body():
     html = message.get_body(preferencelist=("html",))
     html.add_related(b"image-data", "image", "png", cid="<image@example.org>")
     message.add_attachment(
-        b"regular-image", "image", "png", filename="other.png", cid="<other@example.org>"
+        b"regular-image",
+        "image",
+        "png",
+        filename="other.png",
+        cid="<other@example.org>",
     )
 
     parsed = groupware_content.parse_mail(message.as_bytes())
@@ -632,3 +636,67 @@ def test_starttls_is_completed_before_authenticating_for_both_protocols(monkeypa
         "login",
         "__exit__",
     ]
+
+
+def test_calendar_rename_requires_displayname_acknowledgement_for_the_collection():
+    session = mock.Mock()
+    path = "/home/me/work/"
+    client = groupware_calendar.Client(session, CALDAV_ORIGIN, "login", "fixture")
+    session.request.side_effect = [
+        _response(CALDAV_ORIGIN + path, 207, _xml(("/other/", "<d:displayname/>"))),
+        _response(CALDAV_ORIGIN + path, 207, _xml((path, "<d:displayname/>"))),
+    ]
+    with pytest.raises(groupware_calendar.CalendarError):
+        client.rename_calendar(path, "A & B")
+    client.rename_calendar(path, "A & B")
+    assert session.request.call_args.args[0] == "PROPPATCH"
+    assert b"A &amp; B" in session.request.call_args.kwargs["data"]
+
+
+def test_multiget_checks_retained_series_and_only_fetches_changed_bodies():
+    session = mock.Mock()
+    calendar = groupware_calendar.Calendar("/work/", "Work", True)
+    client = groupware_calendar.Client(session, CALDAV_ORIGIN, "login", "fixture")
+    known = {
+        "/work/stable.ics": '"1"',
+        "/work/changed.ics": '"1"',
+        "/work/deleted.ics": '"1"',
+    }
+    response = _xml(
+        ("/work/stable.ics", '<d:getetag>"1"</d:getetag>'),
+        ("/work/changed.ics", '<d:getetag>"2"</d:getetag>'),
+    ).replace(
+        "</d:multistatus>",
+        "<d:response><d:href>/work/deleted.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response></d:multistatus>",
+    )
+    session.request.side_effect = [
+        _response(CALDAV_ORIGIN + "/work/", 207, response),
+        _response(CALDAV_ORIGIN + "/work/changed.ics", 200, "updated", ETag='"2"'),
+    ]
+    assert client.retained_series(calendar, known) == (
+        [groupware_calendar.Event("/work/changed.ics", '"2"', "updated")],
+        {"/work/deleted.ics"},
+    )
+    report, read = session.request.call_args_list
+    assert b"calendar-multiget" in report.kwargs["data"]
+    assert all(path.encode() in report.kwargs["data"] for path in known)
+    assert "Depth" not in report.kwargs["headers"]
+    assert read.args == ("GET", CALDAV_ORIGIN + "/work/changed.ics")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _xml(),
+        _xml(("/work/a.ics", "")),
+        _xml(("/work/a.ics", "")).replace("200 OK", "404 Not Found"),
+    ],
+)
+def test_multiget_incomplete_or_property_error_preserves_retained_series(response):
+    session = mock.Mock()
+    session.request.return_value = _response(CALDAV_ORIGIN + "/work/", 207, response)
+    client = groupware_calendar.Client(session, CALDAV_ORIGIN, "login", "fixture")
+    with pytest.raises(groupware_calendar.CalendarError, match="Incomplete"):
+        client.retained_series(
+            groupware_calendar.Calendar("/work/", "Work", True), {"/work/a.ics": '"1"'}
+        )

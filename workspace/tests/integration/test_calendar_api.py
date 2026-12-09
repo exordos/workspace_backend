@@ -3,6 +3,10 @@
 
 import uuid as sys_uuid
 
+import pytest
+
+from workspace.tests.integration import conftest
+
 
 CALENDARS = "/v1/calendar/calendars/"
 EVENTS = "/v1/calendar/events/"
@@ -100,3 +104,61 @@ def test_unlinking_account_preserves_calendar_and_events(workspace_api):
     assert kept.status_code == 200, kept.text
     assert "external_account_uuid" not in kept.json()
     assert api.get(EVENTS + event.json()["uuid"]).json() == event.json()
+
+
+@pytest.mark.isolated_schema
+def test_downgrade_preserves_local_series_and_restores_legacy_payloads(
+    workspace_api, db
+):
+    calendar = workspace_api.post(CALENDARS, json={"name": "Personal"}).json()
+    payload = {
+        "kind": "event",
+        "title": "Holiday",
+        "all_day": True,
+        "time_zone": "UTC",
+        "starts_at": "2026-12-01T00:00:00Z",
+        "ends_at": "2026-12-02T00:00:00Z",
+    }
+    single = workspace_api.post(
+        EVENTS, json={"calendar_uuid": calendar["uuid"], "payload": payload}
+    ).json()
+    series = workspace_api.post(
+        EVENTS,
+        json={
+            "calendar_uuid": calendar["uuid"],
+            "payload": dict(payload, recurrence_rule="FREQ=DAILY;COUNT=3"),
+        },
+    ).json()
+    filename = "0318-Store-calendar-series-and-occurrences-39fdeb.py"
+    migration = conftest.DataMigration(filename)
+    with pytest.raises(RuntimeError, match="local calendar series"):
+        migration.rollback_migration(filename)
+    assert db.execute(
+        "SELECT series_data IS NOT NULL FROM m_workspace_calendar_events WHERE uuid=%s",
+        (series["uuid"],),
+    ).fetchone()[0]
+    db.execute(
+        "INSERT INTO groupware_calendar_bindings (calendar_uuid, remote_path) VALUES (%s, '/calendar/')",
+        (calendar["uuid"],),
+    )
+    db.execute(
+        "INSERT INTO groupware_calendar_event_bindings (event_uuid, calendar_uuid, remote_path, etag, data) VALUES (%s, %s, '/calendar/series.ics', 'v1', '')",
+        (series["uuid"], calendar["uuid"]),
+    )
+    migration.rollback_migration(filename)
+    assert db.execute(
+        "SELECT uuid::text FROM m_workspace_calendar_events WHERE calendar_uuid = %s",
+        (calendar["uuid"],),
+    ).fetchall() == [(single["uuid"],)]
+    assert not db.execute(
+        "SELECT 1 FROM groupware_calendar_event_bindings WHERE calendar_uuid = %s",
+        (calendar["uuid"],),
+    ).fetchall()
+    legacy_payload = db.execute(
+        "SELECT payload FROM m_workspace_calendar_events WHERE uuid=%s",
+        (single["uuid"],),
+    ).fetchone()[0]
+    assert legacy_payload["title"] == payload["title"]
+    assert legacy_payload.keys().isdisjoint({"recurrence_rule", "time_zone", "all_day"})
+    migration.apply_migration(filename)
+    assert workspace_api.get(EVENTS + single["uuid"]).status_code == 200

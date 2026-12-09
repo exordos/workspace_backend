@@ -15,6 +15,7 @@ import pytest
 from workspace.cmd import messenger_worker
 from workspace.common import messenger_worker_opts
 from workspace.common import mutation_journal_opts
+from workspace.services import calendar_series
 from workspace.services.messenger_workers import agents
 from workspace.services.messenger_workers import projection_wakeup
 from workspace.services.messenger_workers import sticker_cleanup
@@ -98,8 +99,9 @@ def test_worker_entrypoint_builds_one_primary_and_projection_only_peers():
             "v2_projection_workers", group=messenger_worker.DOMAIN
         )
 
-    assert len(services) == 6
-    *services, publisher, counter = services
+    assert len(services) == 7
+    *services, publisher, counter, calendar = services
+    assert isinstance(calendar, calendar_series.LocalCalendarSeriesAgent)
     assert isinstance(counter, agents.MessengerCounterAgent)
     assert isinstance(publisher, agents.MessengerPublicationAgent)
     assert [service._projection_only for service in services] == [
@@ -193,7 +195,8 @@ def test_owned_dispatcher_cannot_run_slow_summary_or_presence_maintenance(monkey
     )
     try:
         services = messenger_worker.build_worker_services()
-        dispatcher, maintenance, counter = services
+        dispatcher, maintenance, counter, calendar = services
+        assert isinstance(calendar, calendar_series.LocalCalendarSeriesAgent)
         assert isinstance(counter, agents.MessengerCounterAgent)
         assert dispatcher._v2_projection_enabled and dispatcher._projection_only
         assert (
@@ -682,7 +685,7 @@ def test_publication_has_an_independent_service_even_with_one_projection_worker(
         ]
         assert len(publishers) == 1
         assert publishers[0]._iter_min_period == 0.1
-        assert len(services) == 3
+        assert len(services) == 4
     finally:
         messenger_worker.CONF.clear_override(
             "v2_projection_workers", group=messenger_worker.DOMAIN
