@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 DESCRIPTION_TYPES = {
     "bridge_zulip_v5_channels": "TEXT",
     "catalog_services": "VARCHAR(255)",

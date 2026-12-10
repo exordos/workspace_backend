@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 LEGACY_UNREAD_SELECT_SQL = """
 SELECT
     message.uuid AS message_uuid,

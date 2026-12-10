@@ -18,7 +18,6 @@ from restalchemy.storage.sql import migrations
 
 from workspace.common import emoji
 
-
 SCHEMA = """
 CREATE TABLE zulip_outgoing_intents (
     id bigserial PRIMARY KEY,

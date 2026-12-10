@@ -5,7 +5,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "messenger_worker_agent"
 
 messenger_worker_opts = [

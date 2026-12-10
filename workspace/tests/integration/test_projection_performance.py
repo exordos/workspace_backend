@@ -20,19 +20,14 @@ from restalchemy.storage.sql import sessions
 
 from workspace.bridges.zulip import incoming_operations
 from workspace.common import messenger_reaction_opts
-from workspace.messenger_api import publication
-from workspace.messenger_api import events
-from workspace.services.messenger_workers import agents
-from workspace.tests.integration import legacy_store
+from workspace.messenger_api import events, publication
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
-from workspace.services.messenger_workers import counters
-from workspace.services.messenger_workers import v2_projection
-from workspace.tests.integration import conftest
+from workspace.services.messenger_workers import agents, counters, v2_projection
+from workspace.tests.integration import conftest, legacy_store
 from workspace.tests.integration import (
     test_message_view_stale_statistics as history_plan,
 )
-
 
 V1 = "/v1"
 STREAMS = f"{V1}/messenger/streams/"

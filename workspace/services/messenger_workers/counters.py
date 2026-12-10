@@ -6,8 +6,7 @@
 import logging
 import typing
 
-from workspace.messenger_api import publication
-from workspace.messenger_api import push_events
+from workspace.messenger_api import publication, push_events
 from workspace.messenger_api.dm import schema
 from workspace.services.messenger_workers import v2_projection
 

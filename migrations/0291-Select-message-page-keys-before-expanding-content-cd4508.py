@@ -19,9 +19,7 @@ import logging
 # Reuse the established online preview-key mechanism on access bindings.
 # These four UUID/timestamp keys have fixed size; content stays immutable in
 # its existing table. The authoritative message/visibility view is unchanged.
-
 from restalchemy.storage.sql import migrations
-
 
 SCHEMA_SQL = """
 ALTER TABLE messenger_user_message_bindings

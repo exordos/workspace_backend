@@ -8,16 +8,16 @@ from unittest import mock
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import x25519
-from oslo_config import cfg
 from gcl_sdk.events.dm import models as sdk_models
+from oslo_config import cfg
 
 from workspace.common import mutation_journal_opts
 from workspace.messenger_api import push_events, push_notifications
 from workspace.services import push_notifications as push_handler
 from workspace.services.messenger_workers import mutation_runtime
 from workspace.tests.integration import (
-    test_mobile_push,
     test_messenger_v2,
+    test_mobile_push,
     test_mutation_journal,
 )
 

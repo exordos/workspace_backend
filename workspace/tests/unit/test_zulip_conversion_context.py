@@ -277,6 +277,7 @@ def test_complete_prepared_rows_match_release_context(new_topics):
 
 def test_prepare_formats_repeated_attachment_uuid_once():
     from unittest import mock
+
     from workspace.bridges.zulip import history
 
     account, page, database = benchmark.dataset(8, 8, 1, 1)

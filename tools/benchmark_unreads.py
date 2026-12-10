@@ -18,12 +18,11 @@ import urllib.parse
 import uuid
 
 import psycopg
-from psycopg import sql
 import pytest
+from psycopg import sql
 from restalchemy.common import contexts
 
 from workspace.messenger_api import publication
-
 
 BASELINE_COUNT_TOPIC_SQL = """
     SELECT count(*) AS unread_count,

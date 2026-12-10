@@ -9,10 +9,7 @@ import urllib.parse
 import uuid as sys_uuid
 
 from restalchemy.common import exceptions
-from restalchemy.dm import filters
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
+from restalchemy.dm import filters, models, properties, types
 from restalchemy.storage.sql import orm
 
 from workspace.messenger_api import events as messenger_events

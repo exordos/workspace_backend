@@ -78,7 +78,9 @@ def test_sparse_migration_preserves_flags_and_rekeys_pending_provider_work(db):
             (project, state),
         )
         if index != 7:
-            for name, value in zip(expected, (unread, star, pin, mention)):
+            for name, value in zip(
+                expected, (unread, star, pin, mention), strict=False
+            ):
                 if value:
                     expected[name].add(placement)
             if index != 6:

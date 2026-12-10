@@ -10,7 +10,6 @@ from restalchemy.common import exceptions as ra_exc
 from workspace.messenger_api import exceptions
 from workspace.messenger_api.dm import polls
 
-
 NOW = datetime.datetime(2026, 11, 12, 12, tzinfo=datetime.timezone.utc)
 
 

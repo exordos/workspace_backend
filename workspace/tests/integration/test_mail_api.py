@@ -13,7 +13,6 @@ from workspace.mail_api import application_services
 from workspace.messenger_api import file_storage
 from workspace.tests.integration import conftest
 
-
 MAIL_FOLDERS = "/v1/mail/folders/"
 MAIL_MESSAGES = "/v1/mail/messages/"
 MAIL_DRAFTS = "/v1/mail/drafts/"

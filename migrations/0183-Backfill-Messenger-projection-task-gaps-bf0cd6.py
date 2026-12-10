@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 NOTIFY_CHANNEL = "workspace_projection_tasks"
 
 BACKFILL_MISSING_TASKS = """

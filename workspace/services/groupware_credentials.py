@@ -10,7 +10,6 @@ from oslo_config import cfg
 
 from workspace.common import groupware_opts
 
-
 Service = typing.Literal["mail", "calendar"]
 _NONCE_BYTES = 12
 

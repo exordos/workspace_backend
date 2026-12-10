@@ -1,12 +1,8 @@
 # Copyright 2026 Genesis Corporation.
 # Licensed under the Apache License, Version 2.0 (the "License").
 
-from cryptography.hazmat.primitives import hashes
-
-from cryptography.hazmat.primitives import hmac
-
+from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.asymmetric import x25519
-
 from cryptography.hazmat.primitives.ciphers import aead
 
 KEM_ID = 0x0020

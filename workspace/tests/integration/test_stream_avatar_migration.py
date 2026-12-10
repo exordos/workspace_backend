@@ -8,7 +8,6 @@ from restalchemy.storage.sql import migrations
 
 from workspace.tests.integration import conftest
 
-
 _BEFORE_AVATARS = "0314-Add-sticker-storage-cleanup-queue-133bce.py"
 _AVATARS = "0315-Add-stream-avatar-99bbf4.py"
 

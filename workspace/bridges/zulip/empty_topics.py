@@ -9,11 +9,8 @@ import uuid
 
 import psycopg
 
-from workspace.bridges.zulip import incoming_operations
-from workspace.bridges.zulip import outgoing_operations
-from workspace.services import zulip_incoming
-from workspace.services import zulip_outgoing
-
+from workspace.bridges.zulip import incoming_operations, outgoing_operations
+from workspace.services import zulip_incoming, zulip_outgoing
 
 PAGE_SIZE = 100
 EMPTY_TOPIC_FEATURE_LEVEL = 334

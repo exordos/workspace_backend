@@ -27,7 +27,6 @@ from oslo_config import cfg
 
 from workspace.common import file_storage_opts
 
-
 CONF = cfg.CONF
 ENV_STORAGE_PATH = file_storage_opts.ENV_STORAGE_PATH
 

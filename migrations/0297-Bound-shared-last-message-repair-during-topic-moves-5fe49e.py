@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # Working placements have composite foreign keys to live stream, topic and
 # message roots after physical deletion in migration 0294. Resolve the message
 # by key so stale cardinality estimates cannot reorder this lookup into scans.

@@ -5,7 +5,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "messenger_reactions"
 DEFAULT_USER_LIST_LIMIT = 5
 

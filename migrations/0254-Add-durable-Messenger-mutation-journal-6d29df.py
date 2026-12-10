@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 LEGACY_TRACKING_SQL = """
 CREATE OR REPLACE FUNCTION messenger_mark_counter_scope(p_project uuid, p_user uuid, p_stream uuid, p_topic uuid)
 RETURNS void LANGUAGE sql AS $$

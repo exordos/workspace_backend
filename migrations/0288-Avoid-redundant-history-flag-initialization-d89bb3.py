@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 FUNCTION_SQL = "SELECT pg_get_functiondef('messenger_initialize_message_flags()'::regprocedure) AS definition"
 BODY_START = "\nBEGIN\n"
 HISTORY_GUARD = """    -- History merges its complete, prepared sparse flags and queues counters

@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 PREVIOUS_SUMMARY_REFRESH_SQL = """
 CREATE OR REPLACE FUNCTION messenger_refresh_topic_summary_state(
     target_project_id uuid, target_topic_uuid uuid, target_users uuid[] DEFAULT NULL

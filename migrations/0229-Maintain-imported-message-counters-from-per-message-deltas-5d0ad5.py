@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 CREATE TABLE messenger_message_counter_contributions (
     project_id uuid NOT NULL,

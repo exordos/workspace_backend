@@ -4,8 +4,7 @@
 import typing
 
 from gcl_sdk.events.dm import models as event_models
-from restalchemy.dm import properties
-from restalchemy.dm import types
+from restalchemy.dm import properties, types
 
 
 class WorkspacePushEventPayload(event_models.AbstractEventPayload):

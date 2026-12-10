@@ -16,14 +16,15 @@
 
 import typing
 
-from restalchemy.api import constants
-from restalchemy.api import routes
+from restalchemy.api import constants, routes
 from restalchemy.common import exceptions as ra_exc
 
-from workspace.messenger_api.api import controllers
-from workspace.messenger_api.api import sticker_controllers
-from workspace.messenger_api.api import permission_guards
 from workspace.messenger_api import sticker_catalog
+from workspace.messenger_api.api import (
+    controllers,
+    permission_guards,
+    sticker_controllers,
+)
 
 
 class FolderItemPinAction(routes.Action):

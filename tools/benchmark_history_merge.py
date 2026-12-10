@@ -23,8 +23,8 @@ import uuid
 from unittest import mock
 
 import psycopg
-from psycopg import sql
 import pytest
+from psycopg import sql
 
 from workspace.bridges.zulip import history
 
@@ -186,7 +186,7 @@ async def compare(incoming, rows=(0,), messages=32, repeats=1):
                         db.execute(baseline if name == "baseline" else candidate)
                         operations = {}
 
-                        def logged(template, *args):
+                        def logged(template, *args, operations=operations):
                             if template.startswith("History SQL operation="):
                                 operations[args[0]] = {"ms": args[1], "rows": args[2]}
 

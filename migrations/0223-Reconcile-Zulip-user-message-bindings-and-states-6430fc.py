@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 LOCK TABLE bridge_zulip_v5_stream_states, bridge_zulip_v5_topic_states,
     bridge_zulip_v5_message_states, bridge_zulip_v5_message_placement_states

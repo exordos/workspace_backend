@@ -13,7 +13,6 @@ import json
 import re
 import typing
 
-
 CATALOG = json.loads(
     importlib.resources.files("workspace.common")
     .joinpath("unicode_emoji.json")

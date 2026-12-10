@@ -26,9 +26,7 @@ from workspace.bridges.zulip import (
 )
 from workspace.common import emoji
 from workspace.messenger_api import file_storage, publication
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import helpers
-from workspace.messenger_api.dm import message_payloads
+from workspace.messenger_api.dm import base, helpers, message_payloads
 
 ENQUEUE_FILE_CLEANUP_SQL = """
     INSERT INTO zulip_outgoing_intents (
@@ -888,7 +886,7 @@ class Operations:
                 for key, value in snapshot.items()
                 if (key != "user_uuid" or not recipient_snapshots) and key not in common
             }
-            for user, snapshot in zip(recipients, snapshots)
+            for user, snapshot in zip(recipients, snapshots, strict=False)
         }
         generations = {}
         if stream_uuid is not None:

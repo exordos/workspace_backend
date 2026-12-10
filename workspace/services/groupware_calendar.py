@@ -12,7 +12,6 @@ import requests
 
 from workspace.services import groupware_network
 
-
 DAV = "{DAV:}"
 CALDAV = "{urn:ietf:params:xml:ns:caldav}"
 

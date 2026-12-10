@@ -9,7 +9,6 @@ import ast
 import pathlib
 import re
 
-
 RETIRED_TABLES = (
     "m_folders",
     "m_folder_items",

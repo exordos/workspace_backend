@@ -18,18 +18,13 @@ import uuid as sys_uuid
 from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
+from restalchemy.dm import models, properties, types
 from restalchemy.storage.sql import orm
 
 from workspace.common import models as common_models
 from workspace.common import types as common_types
 from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import polls
-
+from workspace.messenger_api.dm import base, message_payloads, polls
 
 TASK_KINDS = (
     "fanout",

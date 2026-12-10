@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 INDEXES = (
     (
         "m_workspace_read_state_active_maintenance_idx",

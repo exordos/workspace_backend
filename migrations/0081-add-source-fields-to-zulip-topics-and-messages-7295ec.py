@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 NATIVE_SOURCE = """'{"kind": "native"}'::jsonb"""
 
 

@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 TABLES = {
     "stream": "messenger_streams",
     "topic": "messenger_topics",

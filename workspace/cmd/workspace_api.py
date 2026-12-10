@@ -9,23 +9,23 @@ import typing
 
 from gcl_iam import drivers
 from gcl_iam import opts as iam_opts
-from gcl_looper.services import bjoern_service
-from gcl_looper.services import hub
+from gcl_looper.services import bjoern_service, hub
 from oslo_config import cfg
 from restalchemy.common import config_opts as ra_config_opts
 
-from workspace.common import config
-from workspace.common import database
-from workspace.common import mutation_journal_opts
-from workspace.common import file_storage_opts
-from workspace.common import groupware_opts
+from workspace.common import (
+    config,
+    database,
+    file_storage_opts,
+    groupware_opts,
+    messenger_reaction_opts,
+    mutation_journal_opts,
+    topic_summary_opts,
+)
 from workspace.common import log as infra_log
-from workspace.common import messenger_reaction_opts
-from workspace.common import topic_summary_opts
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
 from workspace.workspace_api.api import app
-
 
 DOMAIN = "workspace_api"
 

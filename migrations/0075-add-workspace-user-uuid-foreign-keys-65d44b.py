@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 SYSTEM_USER_UUID = "00000000-0000-0000-0000-000000000000"
 
 

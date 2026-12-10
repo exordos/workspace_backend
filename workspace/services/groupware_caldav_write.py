@@ -11,10 +11,11 @@ import requests
 from restalchemy.common import exceptions
 
 from workspace.calendar_api import models
-from workspace.services import groupware_calendar
-from workspace.services import groupware_content
-from workspace.services import groupware_credentials
-
+from workspace.services import (
+    groupware_calendar,
+    groupware_content,
+    groupware_credentials,
+)
 
 _CALDAV_ERRORS = (
     groupware_calendar.CalendarError,

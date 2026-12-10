@@ -9,7 +9,6 @@ from workspace.bridges.zulip import empty_topics
 from workspace.services import zulip_outgoing
 from workspace.tests.integration import test_zulip_incoming as incoming_tests
 
-
 incoming = incoming_tests.incoming
 
 

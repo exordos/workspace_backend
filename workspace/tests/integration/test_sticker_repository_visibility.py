@@ -7,8 +7,7 @@ import uuid as sys_uuid
 
 import psycopg
 
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_repository
+from workspace.messenger_api import sticker_catalog, sticker_repository
 
 
 def test_search_ranks_mixed_yo_exact_tag_above_title_exact(

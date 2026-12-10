@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 READ_STATE_SCHEMA_LOCK_KEY = "workspace-read-state-schema-v1"
 PROJECT_SEQUENCE_RANGE_SIZE = 4_294_967_296
 PROJECT_SEQUENCE_LIVE_START = 2_147_483_648

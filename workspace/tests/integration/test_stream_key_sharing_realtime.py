@@ -15,7 +15,6 @@ from workspace.messenger_api import websocket_service
 from workspace.tests.integration import conftest
 from workspace.tests.integration import test_messenger_v2 as native
 
-
 POLICY = "allow_key_sharing_by_holders"
 
 

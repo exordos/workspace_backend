@@ -8,8 +8,7 @@ import uuid as sys_uuid
 
 import pytest
 
-from workspace.messenger_api import application_services
-from workspace.messenger_api import exceptions
+from workspace.messenger_api import application_services, exceptions
 from workspace.messenger_api.api import controllers
 
 

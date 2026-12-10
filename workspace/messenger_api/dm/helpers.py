@@ -26,12 +26,11 @@ from restalchemy.dm import filters as dm_filters
 from restalchemy.storage import exceptions as storage_exc
 from restalchemy.storage.sql import sessions
 
-from workspace.services.messenger_workers import owned_projection
-
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import base, message_payloads, models, schema, v2_models
+from workspace.services.messenger_workers import owned_projection
 
 ALL_CHATS_FOLDER_UUID = sys_uuid.UUID("00000000-0000-0000-0000-000000000000")
 PERSONAL_FOLDER_UUID = sys_uuid.UUID("00000000-0000-0000-0000-000000000001")

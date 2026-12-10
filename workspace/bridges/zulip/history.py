@@ -608,7 +608,7 @@ class Operations(incoming_operations.Operations):
         batch["messenger_topics"] = list(new_topics.values())
         batch["messenger_user_topic_bindings"] = list(personal_topics.values())
         batch["messenger_message_contents"] = list(content_pages.values())
-        for (stream_uuid, path), record in files.items():
+        for (_stream_uuid, path), record in files.items():
             if "missing" in record:
                 continue
             batch["m_workspace_files"].append(record)

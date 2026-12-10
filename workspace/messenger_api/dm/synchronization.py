@@ -44,7 +44,7 @@ def synchronize(
             scope.set_status(session, "active")
     except Exception as error:
         # The worker records the failure after rolling back its outer savepoint.
-        setattr(
+        setattr(  # noqa: B010
             error,
             "workspace_sync_scopes",
             (*getattr(error, "workspace_sync_scopes", ()), scope),

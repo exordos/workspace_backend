@@ -5,13 +5,11 @@ import importlib.util
 import uuid
 
 import psycopg
-from psycopg import sql
-from psycopg import rows
 import pytest
+from psycopg import rows, sql
 from restalchemy.storage.sql import migrations
 
 from workspace.tests.integration import conftest
-
 
 MIGRATION = "0299-Expand-stream-names-to-2048-characters-400671.py"
 PREVIOUS_MIGRATION = (

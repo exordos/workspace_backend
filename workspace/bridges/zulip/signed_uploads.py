@@ -12,7 +12,6 @@ import aiohttp
 import yarl
 from aiohttp import abc as http_abc
 
-
 Origin = tuple[str, str, int]
 Networks = tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
 Origins = dict[Origin, Networks]

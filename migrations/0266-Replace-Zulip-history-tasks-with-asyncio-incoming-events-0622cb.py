@@ -18,7 +18,6 @@ import re
 
 from restalchemy.storage.sql import migrations
 
-
 SCHEMA = """
 CREATE TABLE zulip_incoming_subscriptions (
     external_account_uuid uuid PRIMARY KEY,

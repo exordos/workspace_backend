@@ -11,7 +11,6 @@ from restalchemy.common import contexts
 
 from workspace.tests.integration import conftest
 
-
 FLAGS = ("read", "pinned", "starred", "mentioned")
 TABLES = ("unreads", "pins", "stars", "mentions")
 
@@ -43,7 +42,7 @@ def flag_messages(api, db):
             (uuid.uuid4(), api.project_id, api.user_uuid, placement),
         )
         flags = [bool(bits & (1 << bit)) for bit in range(4)]
-        for table, present in zip(TABLES, flags):
+        for table, present in zip(TABLES, flags, strict=False):
             if present:
                 db.execute(
                     f"INSERT INTO messenger_user_message_{table} "
@@ -52,7 +51,7 @@ def flag_messages(api, db):
                     (api.project_id, api.user_uuid, placement, stream, topic),
                 )
         flags[0] = not flags[0]
-        expected[str(placement)] = dict(zip(FLAGS, flags))
+        expected[str(placement)] = dict(zip(FLAGS, flags, strict=False))
     return stream, topic, expected
 
 
@@ -69,7 +68,9 @@ def test_all_sparse_flag_filter_combinations_keep_their_http_results(
     stream, topic, expected = flag_messages
     for values in itertools.product((None, False, True), repeat=4):
         filters = {
-            name: value for name, value in zip(FLAGS, values) if value is not None
+            name: value
+            for name, value in zip(FLAGS, values, strict=False)
+            if value is not None
         }
         response = _page(
             api,

@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 CONTENT_VERSION_SQL = """
 CREATE OR REPLACE FUNCTION messenger_track_content_version()
 RETURNS trigger LANGUAGE plpgsql AS $$

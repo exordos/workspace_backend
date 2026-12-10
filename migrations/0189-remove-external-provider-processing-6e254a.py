@@ -18,7 +18,6 @@ from restalchemy.storage.sql import migrations
 
 from migrations import legacy_zulip_upgrade
 
-
 # Preserve canonical content; remove only integration metadata and processing state.
 CLEANUP_SQL = """
 -- Run deferred FK checks before subsequent ALTER TABLE operations.

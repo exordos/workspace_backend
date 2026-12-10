@@ -4,16 +4,15 @@
 # you may not use this file except in compliance with the License.
 
 import base64
-from unittest import mock
 import uuid as sys_uuid
+from unittest import mock
 
 import pytest
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.storage.sql import orm as ra_orm
 
 from workspace.messenger_api.api import controllers
-from workspace.messenger_api.dm import models
-from workspace.messenger_api.dm import push_devices
+from workspace.messenger_api.dm import models, push_devices
 
 
 def _public_key(value: bytes = bytes(range(32))) -> str:
@@ -58,7 +57,7 @@ def test_hpke_registration_rejects_noncanonical_x25519_public_keys(public_key):
 
 
 def test_hpke_registration_rejects_unknown_kind():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^$"):
         push_devices.PUSH_DEVICE_ENCRYPTION_TYPE.from_simple_type(
             {
                 "kind": "RSA",

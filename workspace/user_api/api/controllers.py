@@ -16,8 +16,8 @@
 
 import collections
 import datetime
+import typing
 import uuid as sys_uuid
-from typing import Any
 
 from restalchemy.api import actions as ra_actions
 from restalchemy.api import controllers as ra_controllers
@@ -27,8 +27,7 @@ from restalchemy.dm import filters as dm_filters
 from restalchemy.openapi import utils as oa_utils
 
 from workspace.user_api import exceptions as user_api_exceptions
-from workspace.user_api.api import schemas
-from workspace.user_api.api import versions
+from workspace.user_api.api import schemas, versions
 from workspace.user_api.dm import models
 
 
@@ -40,7 +39,7 @@ class ApiEndpointController(ra_controllers.RoutesListController):
 
 class UserScopedMixin:
     def _get_user_id(self) -> int:
-        ctx = getattr(self, "get_context")()
+        ctx = getattr(self, "get_context")()  # noqa: B009
         user_id = getattr(ctx, "user_id", None) if ctx is not None else None
         if user_id is None:
             raise ra_exc.ValidationErrorException()
@@ -55,7 +54,7 @@ class FolderController(UserScopedMixin, ra_controllers.BaseResourceControllerPag
     )
 
     def _check_system_type(self, change_uuid: sys_uuid.UUID, user_id: int) -> None:
-        for folder in self.model.objects.get_all(
+        for _folder in self.model.objects.get_all(
             filters={
                 "user_id": dm_filters.EQ(user_id),
                 "system_type": dm_filters.EQ(models.SystemFolderType.ALL),
@@ -68,8 +67,8 @@ class FolderController(UserScopedMixin, ra_controllers.BaseResourceControllerPag
         self,
         uuid: sys_uuid.UUID | None = None,
         system_type: str | None = None,
-        **kwargs: Any,
-    ) -> Any:
+        **kwargs: typing.Any,
+    ) -> typing.Any:
         user_id = self._get_user_id()
         kwargs["user_id"] = user_id
         if system_type == models.SystemFolderType.ALL:
@@ -77,7 +76,7 @@ class FolderController(UserScopedMixin, ra_controllers.BaseResourceControllerPag
             self._check_system_type(uuid, user_id)
         return super().create(uuid=uuid, system_type=system_type, **kwargs)
 
-    def get(self, uuid: sys_uuid.UUID) -> Any:
+    def get(self, uuid: sys_uuid.UUID) -> typing.Any:
         user_id = self._get_user_id()
         return self.model.objects.get_one(
             filters={
@@ -92,8 +91,8 @@ class FolderController(UserScopedMixin, ra_controllers.BaseResourceControllerPag
         responses=schemas.FOLDER_FILTER_RESPONSES,
     )
     def filter(
-        self, filters: dict[str, Any] | None, **kwargs: Any
-    ) -> list[dict[str, Any]]:
+        self, filters: dict[str, typing.Any] | None, **kwargs: typing.Any
+    ) -> list[dict[str, typing.Any]]:
         user_id = self._get_user_id()
         filters = (filters or {}).copy()
         filters["user_id"] = dm_filters.EQ(user_id)
@@ -116,7 +115,7 @@ class FolderController(UserScopedMixin, ra_controllers.BaseResourceControllerPag
         dm = self.get(uuid=uuid)
         dm.delete()
 
-    def update(self, uuid: sys_uuid.UUID, **kwargs: Any) -> Any:
+    def update(self, uuid: sys_uuid.UUID, **kwargs: typing.Any) -> typing.Any:
         dm = self.get(uuid=uuid)
         system_type = kwargs.get("system_type", dm.system_type)
         # Check for system type conflict before updating
@@ -138,12 +137,12 @@ class FolderItemController(
     )
     __pr_name__ = "folder"
 
-    def create(self, parent_resource: Any, **kwargs: Any) -> Any:
+    def create(self, parent_resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
         user_id = self._get_user_id()
         kwargs["user_id"] = user_id
         return super().create(parent_resource=parent_resource, **kwargs)
 
-    def get(self, parent_resource: Any, uuid: sys_uuid.UUID) -> Any:
+    def get(self, parent_resource: typing.Any, uuid: sys_uuid.UUID) -> typing.Any:
         user_id = self._get_user_id()
         return self.model.objects.get_one(
             filters={
@@ -155,10 +154,10 @@ class FolderItemController(
 
     def filter(
         self,
-        parent_resource: Any,
-        filters: dict[str, Any] | None,
-        **kwargs: Any,
-    ) -> Any:
+        parent_resource: typing.Any,
+        filters: dict[str, typing.Any] | None,
+        **kwargs: typing.Any,
+    ) -> typing.Any:
         user_id = self._get_user_id()
         filters = (filters or {}).copy()
         filters["user_id"] = dm_filters.EQ(user_id)
@@ -168,24 +167,30 @@ class FolderItemController(
             **kwargs,
         )
 
-    def delete(self, parent_resource: Any, uuid: sys_uuid.UUID) -> None:
+    def delete(self, parent_resource: typing.Any, uuid: sys_uuid.UUID) -> None:
         dm = self.get(parent_resource=parent_resource, uuid=uuid)
         dm.delete()
 
-    def update(self, parent_resource: Any, uuid: sys_uuid.UUID, **kwargs: Any) -> Any:
+    def update(
+        self, parent_resource: typing.Any, uuid: sys_uuid.UUID, **kwargs: typing.Any
+    ) -> typing.Any:
         dm = self.get(parent_resource=parent_resource, uuid=uuid)
         dm.update_dm(values=kwargs)
         dm.update()
         return dm
 
     @ra_actions.post
-    def pin(self, resource: Any, *args: Any, **kwargs: Any) -> Any:
+    def pin(
+        self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
         resource.pinned_at = datetime.datetime.now(datetime.timezone.utc)
         resource.save()
         return resource
 
     @ra_actions.post
-    def unpin(self, resource: Any, *args: Any, **kwargs: Any) -> Any:
+    def unpin(
+        self, resource: typing.Any, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
         resource.pinned_at = None
         resource.save()
         return resource
@@ -201,7 +206,9 @@ class FolderItemsController(
         convert_underscore=False,
     )
 
-    def filter(self, filters: dict[str, Any] | None, **kwargs: Any) -> Any:
+    def filter(
+        self, filters: dict[str, typing.Any] | None, **kwargs: typing.Any
+    ) -> typing.Any:
         user_id = self._get_user_id()
         filters = (filters or {}).copy()
         filters["user_id"] = dm_filters.EQ(user_id)

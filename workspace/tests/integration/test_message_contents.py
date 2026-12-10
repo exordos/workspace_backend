@@ -12,7 +12,6 @@ from restalchemy.storage.sql import migrations
 from workspace.tests.integration import conftest
 from workspace.tests.integration import test_messenger_v2 as native
 
-
 pytestmark = pytest.mark.isolated_schema
 
 

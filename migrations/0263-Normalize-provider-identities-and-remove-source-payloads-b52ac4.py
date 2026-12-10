@@ -22,7 +22,6 @@ import uuid as sys_uuid
 
 from restalchemy.storage.sql import migrations
 
-
 TABLES = (
     "messenger_streams",
     "messenger_stream_bindings",

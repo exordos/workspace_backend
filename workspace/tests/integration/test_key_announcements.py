@@ -11,15 +11,10 @@ import psycopg
 import pytest
 from restalchemy.common import contexts
 
-from workspace.tests.integration import legacy_store
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.api import store_factory
-from workspace.messenger_api.api import v2_store
-from workspace.messenger_api.dm import helpers
-from workspace.messenger_api.dm import message_payloads
-from workspace.tests.integration import conftest
-from workspace.tests.integration import test_messenger_v2
-
+from workspace.messenger_api.api import store_factory, v2_store
+from workspace.messenger_api.dm import helpers, message_payloads
+from workspace.tests.integration import conftest, legacy_store, test_messenger_v2
 
 STREAMS = "/v1/messenger/streams/"
 MESSAGES = "/v1/messenger/messages/"

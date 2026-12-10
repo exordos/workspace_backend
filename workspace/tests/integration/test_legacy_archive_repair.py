@@ -11,12 +11,12 @@ import pytest
 from restalchemy.common import contexts
 from restalchemy.storage.sql import migrations
 
-from workspace.tests.integration.legacy_messenger import v2_projection
 from workspace.messenger_api.api import store as api_store
+from workspace.tests.integration import conftest
 from workspace.tests.integration.legacy_messenger import (
     store_factory as historical_factory,
 )
-from workspace.tests.integration import conftest
+from workspace.tests.integration.legacy_messenger import v2_projection
 
 BASELINE = (
     "0248-Snapshot-outgoing-Zulip-deletion-tasks-before-tombstone-cleanup-e378c7.py"

@@ -18,7 +18,6 @@ import re
 
 from restalchemy.storage.sql import migrations
 
-
 TABLES = (
     "messenger_streams",
     "messenger_stream_bindings",

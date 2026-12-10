@@ -12,7 +12,6 @@ from workspace.services.messenger_workers import v2_projection
 from workspace.tests.integration import conftest
 from workspace.user_api.dm import models
 
-
 MIGRATION = "0214-Expand-descriptions-to-10000-characters-fa3fa9.py"
 PREVIOUS_MIGRATION = "0213-Allow-global-background-tasks-without-a-project-3ee2ca.py"
 

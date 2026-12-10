@@ -4,17 +4,16 @@
 
 """Persist event payloads with mutations; allocate browser epochs separately."""
 
-import json
 import contextlib
 import contextvars
 import dataclasses
+import json
 import typing
 import uuid as sys_uuid
 
 from restalchemy.storage.sql import sessions
 
 from workspace.messenger_api.api import resource_projection
-
 
 DEFERRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "messenger_deferred_publication", default=False

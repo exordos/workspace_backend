@@ -13,12 +13,13 @@ import uuid as sys_uuid
 import pytest
 
 from workspace.cmd import messenger_worker
-from workspace.common import messenger_worker_opts
-from workspace.common import mutation_journal_opts
-from workspace.services.messenger_workers import agents
-from workspace.services.messenger_workers import projection_wakeup
-from workspace.services.messenger_workers import sticker_cleanup
-from workspace.services.messenger_workers import v2_projection
+from workspace.common import messenger_worker_opts, mutation_journal_opts
+from workspace.services.messenger_workers import (
+    agents,
+    projection_wakeup,
+    sticker_cleanup,
+    v2_projection,
+)
 
 
 @pytest.fixture(autouse=True)

@@ -21,14 +21,10 @@ import typing
 import uuid as sys_uuid
 
 from restalchemy.common import exceptions as ra_exc
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 
 from workspace.common import models as common_models
 from workspace.messenger_api.dm import message_payloads
-
 
 FOLDER_SYSTEM_TYPE_ALL = "all"
 FOLDER_SYSTEM_TYPE_CREATED = "created"

@@ -14,8 +14,8 @@ from workspace.common import mutation_journal_opts
 from workspace.services.messenger_workers import counters
 from workspace.tests.integration import test_messenger_v2 as native
 from workspace.tests.integration import test_mutation_journal as journal
-from workspace.tests.integration import test_zulip_incoming as provider
 from workspace.tests.integration import test_zulip_history as history_tests
+from workspace.tests.integration import test_zulip_incoming as provider
 
 conversation = journal.conversation
 incoming = provider.incoming

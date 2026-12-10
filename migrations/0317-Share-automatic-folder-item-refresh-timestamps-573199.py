@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # Migration 0294 physically deletes streams and enforces deleted_at IS NULL.
 # The item collection and nested folder snapshot share a refresh timestamp.
 ITEM_VIEW = """

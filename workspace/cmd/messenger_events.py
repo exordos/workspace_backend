@@ -24,15 +24,11 @@ from oslo_config import cfg
 from restalchemy.common import config_opts as ra_config_opts
 from restalchemy.storage.sql import engines
 
-from workspace.common import mutation_journal_opts
-
-from workspace.common import config
-from workspace.common import database
+from workspace.common import config, database, mutation_journal_opts
 from workspace.common import log as infra_log
 from workspace.messenger_api import websocket_service
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
-
 
 events_cli_opts = [
     cfg.StrOpt(

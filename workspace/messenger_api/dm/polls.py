@@ -7,14 +7,10 @@ import datetime
 import typing
 
 from restalchemy.common import exceptions as ra_exc
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 
 from workspace.common import types as common_types
 from workspace.messenger_api import exceptions
-
 
 MAX_POLL_QUESTIONS = 20
 MAX_POLL_OPTIONS_PER_QUESTION = 20

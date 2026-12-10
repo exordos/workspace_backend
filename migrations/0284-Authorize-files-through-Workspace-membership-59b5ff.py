@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 WORKSPACE_ACL = """
     SELECT files.uuid,files.project_id,files.name,files.description,
            files.user_uuid,files.stream_uuid,files.content_type,files.size_bytes,

@@ -21,13 +21,14 @@ from restalchemy.storage.sql import engines
 from workspace.common import groupware_opts
 from workspace.messenger_api import events
 from workspace.messenger_api.dm import external_models
-from workspace.services import groupware_accounts
-from workspace.services import groupware_calendar
-from workspace.services import groupware_credentials
-from workspace.services import groupware_delivery
-from workspace.services import groupware_mail
-from workspace.services import groupware_projection
-
+from workspace.services import (
+    groupware_accounts,
+    groupware_calendar,
+    groupware_credentials,
+    groupware_delivery,
+    groupware_mail,
+    groupware_projection,
+)
 
 LOG = logging.getLogger(__name__)
 MAIL_BATCH_PER_FOLDER = 25

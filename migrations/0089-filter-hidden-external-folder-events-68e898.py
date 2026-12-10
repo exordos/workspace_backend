@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 WORKSPACE_VISIBLE_EVENTS_VIEW_SQL = """
 CREATE OR REPLACE VIEW "m_workspace_visible_events" AS
 SELECT e.*

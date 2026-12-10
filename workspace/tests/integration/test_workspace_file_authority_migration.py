@@ -9,7 +9,6 @@ from restalchemy.storage.sql import migrations
 from workspace.messenger_api.dm import models
 from workspace.tests.integration import conftest
 
-
 PREVIOUS = "0283-Repair-linked-Zulip-direct-participant-identities-6b50ae.py"
 MIGRATION = "0284-Authorize-files-through-Workspace-membership-59b5ff.py"
 

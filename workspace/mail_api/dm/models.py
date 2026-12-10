@@ -5,9 +5,7 @@
 
 import enum
 
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
+from restalchemy.dm import models, properties, types
 from restalchemy.storage.sql import orm
 
 from workspace.mail_api.dm import payloads

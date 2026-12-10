@@ -5,8 +5,11 @@
 """Regressions for review findings in topic-owned message mutations."""
 
 import concurrent.futures
+import errno
 import importlib.util
 import json
+import os
+import re
 import threading
 import time
 import uuid
@@ -188,7 +191,7 @@ def test_private_dispatcher_lock_directory_current_symlink_behavior(
     victim = tmp_path / "existing-file"
     victim.write_text("Synthetic fixture")
     (directory / "mutation-dispatcher.lock").symlink_to(victim)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match=re.escape(os.strerror(errno.ELOOP))):
         mutation_runtime.MutationRuntime(singleton_directory=directory)
     record_property("test_directory_mode", oct(directory.stat().st_mode & 0o777))
     assert victim.read_text() == "Synthetic fixture"

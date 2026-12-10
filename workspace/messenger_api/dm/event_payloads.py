@@ -17,10 +17,7 @@
 import datetime
 import typing
 
-from restalchemy.dm import properties
-from restalchemy.dm import models
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 
 from workspace.common import models as common_models
 from workspace.messenger_api.dm import base, message_responses

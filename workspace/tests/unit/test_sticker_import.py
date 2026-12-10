@@ -28,7 +28,6 @@ import pytest
 
 from workspace.messenger_api import sticker_import
 
-
 CLIENT_ID = sys_uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 

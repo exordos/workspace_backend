@@ -24,18 +24,15 @@ import re
 import stat
 import tempfile
 import typing
+import uuid as sys_uuid
 import zipfile
 import zlib
-import uuid as sys_uuid
 
 from restalchemy.common import exceptions as ra_exc
 
 from workspace.common import database
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api import sticker_storage
+from workspace.messenger_api import sticker_catalog, sticker_repository, sticker_storage
 from workspace.messenger_api.dm import stickers
-
 
 MAX_COMPRESSED_BYTES = 40 * 1024 * 1024
 MAX_UNPACKED_BYTES = 100 * 1024 * 1024

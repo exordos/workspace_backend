@@ -10,7 +10,6 @@ from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api.dm import v2_models
 
-
 USER_UUID = sys_uuid.UUID("11111111-1111-4111-8111-111111111111")
 PEER_UUID = sys_uuid.UUID("22222222-2222-4222-8222-222222222222")
 

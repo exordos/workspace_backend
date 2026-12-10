@@ -29,14 +29,11 @@ from unittest import mock
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 
+from workspace.messenger_api import events, websocket_protocol
+from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api.api import controllers
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api import events
-from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.messenger_api.dm import event_payloads
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import models
-from workspace.messenger_api import websocket_protocol
+from workspace.messenger_api.dm import event_payloads, message_payloads, models
 
 
 class FakeWebsocket:

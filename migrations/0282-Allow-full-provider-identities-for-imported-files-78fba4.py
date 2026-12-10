@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 TABLES = ("m_workspace_files", "zulip_entity_links")
 
 

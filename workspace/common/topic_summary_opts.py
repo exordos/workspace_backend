@@ -5,7 +5,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "topic_summary"
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 30
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 25 * 60

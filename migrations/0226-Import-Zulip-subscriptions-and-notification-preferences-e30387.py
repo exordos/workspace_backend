@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 VIEW_SQL = """
 CREATE VIEW bridge_zulip_v5_stream_binding_states AS
 WITH zulip_bindings AS (

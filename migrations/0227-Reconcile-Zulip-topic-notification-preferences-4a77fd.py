@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 ALTER TABLE bridge_zulip_v5_channels
     ADD COLUMN topic_notifications_synced boolean NOT NULL DEFAULT false;

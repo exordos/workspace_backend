@@ -16,7 +16,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "messenger_files"
 S3_DOMAIN = "messenger_files_s3"
 ENV_STORAGE_PATH = "WORKSPACE_FILE_STORAGE_PATH"

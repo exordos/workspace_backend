@@ -18,9 +18,8 @@ import logging
 
 from oslo_config import cfg
 
-from workspace.common import constants
 from workspace import version
-
+from workspace.common import constants
 
 GLOBAL_SERVICE_NAME = constants.GLOBAL_SERVICE_NAME
 

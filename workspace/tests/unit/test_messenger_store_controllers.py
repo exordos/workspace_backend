@@ -12,12 +12,11 @@ import uuid as sys_uuid
 import pytest
 from restalchemy.common import exceptions as ra_exc
 
-from workspace.messenger_api.api import controllers
-from workspace.messenger_api.api import routes
-from workspace.workspace_api.api import routes as workspace_routes
+from workspace.messenger_api import exceptions as messenger_exc
+from workspace.messenger_api.api import controllers, routes
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import helpers
-
+from workspace.workspace_api.api import routes as workspace_routes
 
 PROJECT_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 USER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000002")
@@ -347,12 +346,12 @@ def test_draft_mutations_use_postgres_only_store_operations_and_if_match(fake_st
 def test_draft_mutations_require_if_match(fake_store):
     controller = _controller(controllers.WorkspaceDraftController)
 
-    with pytest.raises(Exception):
+    with pytest.raises(messenger_exc.DraftPreconditionRequiredError):
         controller.update(
             sys_uuid.uuid4(),
             payload={"kind": "markdown", "content": "updated"},
         )
-    with pytest.raises(Exception):
+    with pytest.raises(messenger_exc.DraftPreconditionRequiredError):
         controller.delete(sys_uuid.uuid4())
 
     assert fake_store.calls == []

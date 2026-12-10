@@ -18,7 +18,6 @@ import time
 
 from restalchemy.storage.sql import migrations
 
-
 PROVIDER_HISTORY_DRAIN_BATCH_SIZE = 1_000
 
 

@@ -19,7 +19,6 @@ import dataclasses
 import typing
 import uuid as sys_uuid
 
-
 READ_CHUNK_BITS = 4096
 PROJECT_SEQUENCE_RANGE_SIZE = 4_294_967_296
 PROJECT_SEQUENCE_BACKFILL_MAX = 2_147_483_647

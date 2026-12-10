@@ -8,7 +8,6 @@ import pathlib
 
 import pytest
 
-
 MIGRATION_PATH = (
     pathlib.Path(__file__).parents[3]
     / "migrations"

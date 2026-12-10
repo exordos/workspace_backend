@@ -7,9 +7,7 @@ import uuid
 import pytest
 
 from workspace.messenger_api.dm import external_models
-from workspace.tests.integration import conftest
-from workspace.tests.integration import test_zulip_outgoing
-
+from workspace.tests.integration import conftest, test_zulip_outgoing
 
 outgoing = test_zulip_outgoing.outgoing
 FILES = "/v1/messenger/files/"

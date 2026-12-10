@@ -4,12 +4,9 @@
 """Frozen identity reconciliation for published migration 0152 only."""
 
 import typing
-
-
 import uuid as sys_uuid
 
 from migrations import legacy_messenger_reaction_users as reaction_users
-
 from migrations import legacy_messenger_read_state as read_state
 
 _PAYLOAD_REFERENCE_TABLES = (

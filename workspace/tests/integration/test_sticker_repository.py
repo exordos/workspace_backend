@@ -9,8 +9,7 @@ import psycopg
 import psycopg.rows
 import pytest
 
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api import sticker_catalog
+from workspace.messenger_api import sticker_catalog, sticker_repository
 from workspace.messenger_api.dm import stickers as sticker_models
 from workspace.tests.integration import conftest
 
@@ -580,7 +579,9 @@ def test_search_treats_like_metacharacters_as_literal_text(db, text) -> None:
         ("unrelated", "unrelated"),
     ]
     try:
-        for sticker_uuid, (title, search_text) in zip(sticker_uuids, texts):
+        for sticker_uuid, (title, search_text) in zip(
+            sticker_uuids, texts, strict=False
+        ):
             db.execute(
                 """
                 INSERT INTO m_workspace_stickers

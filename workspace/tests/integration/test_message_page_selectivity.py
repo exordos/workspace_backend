@@ -8,8 +8,8 @@ import uuid
 import pytest
 from restalchemy.storage.sql import sessions
 
-from workspace.tests.integration import test_message_view_stale_statistics as history
 from workspace.messenger_api.api import v2_store
+from workspace.tests.integration import test_message_view_stale_statistics as history
 
 
 def _plan(db, predicate, values, *, baseline=False):

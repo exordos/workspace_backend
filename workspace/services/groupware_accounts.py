@@ -6,10 +6,11 @@ import typing
 
 from restalchemy.common import exceptions
 
-from workspace.services import groupware_calendar
-from workspace.services import groupware_credentials
-from workspace.services import groupware_network
-
+from workspace.services import (
+    groupware_calendar,
+    groupware_credentials,
+    groupware_network,
+)
 
 PROVIDERS: dict[str, groupware_credentials.Service] = {
     "imap_smtp": "mail",

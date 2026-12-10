@@ -16,15 +16,13 @@ from unittest import mock
 import pytest
 from gcl_iam.api import controllers as iam_controllers
 from restalchemy.api import routes as ra_routes
+from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api import exceptions as messenger_exc
-from workspace.messenger_api.api import controllers
-from workspace.messenger_api.api import routes
-from workspace.workspace_api.api import routes as workspace_routes
-from workspace.messenger_api.api import resource_projection
+from workspace.messenger_api.api import controllers, resource_projection, routes
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import helpers
-
+from workspace.workspace_api.api import routes as workspace_routes
 
 PROJECT_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 USER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000002")
@@ -479,7 +477,7 @@ def test_file_create_uses_current_scope_and_storage_metadata(store_factory):
 def test_file_json_create_still_requires_stream_uuid(store_factory):
     controller = _controller(controllers.WorkspaceFileController)
 
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.ValidationErrorException):
         controller.create(
             name="example.txt",
             content_type="text/plain",
@@ -599,7 +597,7 @@ def test_multipart_upload_rejects_invalid_acl_scope(store_factory, parts):
         type="text/plain",
     )
 
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.ValidationErrorException):
         controller.create(multipart=True, parts=parts)
 
 

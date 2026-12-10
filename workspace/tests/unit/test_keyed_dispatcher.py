@@ -7,8 +7,7 @@ import time
 
 import pytest
 
-from workspace.services.messenger_workers import keyed_dispatcher
-from workspace.services.messenger_workers import mutation_runtime
+from workspace.services.messenger_workers import keyed_dispatcher, mutation_runtime
 
 
 def drain(dispatcher):

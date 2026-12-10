@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 RETIRED_TABLES = (
     "m_folders",
     "m_folder_items",

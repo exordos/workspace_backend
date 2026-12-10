@@ -14,9 +14,7 @@ from restalchemy.storage.sql import migrations
 
 from workspace.messenger_api.api import v2_store
 from workspace.services.messenger_workers import v2_projection
-
 from workspace.tests.integration import conftest
-
 
 BASE = "0230-Avoid-redundant-project-user-writes-and-bound-Zulip-reconciliation-batches-fc01aa.py"
 CUTOVER = "0231-Retire-duplicate-Messenger-compatibility-tables-bc9678.py"

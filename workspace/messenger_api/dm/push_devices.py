@@ -10,14 +10,10 @@ import typing
 
 from cryptography.hazmat.primitives.asymmetric import x25519
 from restalchemy.common import exceptions as ra_exc
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 from restalchemy.storage.sql import orm
 
 from workspace.messenger_api.dm import base
-
 
 HPKE_KIND = "HPKE"
 HPKE_ALGORITHM = "HPKE-v1-BASE-X25519-HKDF-SHA256-AES-256-GCM"

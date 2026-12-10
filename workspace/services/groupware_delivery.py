@@ -15,10 +15,12 @@ from workspace.mail_api.dm import models as mail_models
 from workspace.mail_api.dm import payloads
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import external_models
-from workspace.services import groupware_accounts
-from workspace.services import groupware_content
-from workspace.services import groupware_credentials
-from workspace.services import groupware_mail
+from workspace.services import (
+    groupware_accounts,
+    groupware_content,
+    groupware_credentials,
+    groupware_mail,
+)
 
 
 @dataclasses.dataclass(frozen=True)

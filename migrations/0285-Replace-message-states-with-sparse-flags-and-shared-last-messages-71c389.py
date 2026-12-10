@@ -3,7 +3,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 FLAGS = {
     "unreads": "read_at IS NULL",
     "stars": "starred",

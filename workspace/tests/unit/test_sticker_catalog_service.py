@@ -11,11 +11,8 @@ import uuid as sys_uuid
 import pytest
 from restalchemy.common import exceptions as ra_exc
 
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api import sticker_storage
+from workspace.messenger_api import sticker_catalog, sticker_repository, sticker_storage
 from workspace.messenger_api.dm import stickers as sticker_models
-
 
 USER_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 STICKER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000001")

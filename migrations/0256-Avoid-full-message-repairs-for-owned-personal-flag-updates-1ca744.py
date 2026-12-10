@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 SOURCE_TRACKING_SQL = """
 CREATE OR REPLACE FUNCTION bridge_zulip_v5_track_message_changes()
 RETURNS trigger LANGUAGE plpgsql AS $$

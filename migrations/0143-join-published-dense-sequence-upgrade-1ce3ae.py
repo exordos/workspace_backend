@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 PROJECT_SEQUENCE_RANGE_SIZE = 4_294_967_296
 
 

@@ -4,7 +4,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "messenger_mutations"
 OPTIONS = [
     cfg.BoolOpt(

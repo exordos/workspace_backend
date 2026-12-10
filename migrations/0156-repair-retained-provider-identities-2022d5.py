@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 -- This is the join head for the pre-0152 preparation branch and the normal
 -- 0152 -> 0154 chain.  RestAlchemy applies dependencies in declaration order,

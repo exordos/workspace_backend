@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-
 pytestmark = [pytest.mark.usefixtures("_database"), pytest.mark.pre_retirement_schema]
 
 

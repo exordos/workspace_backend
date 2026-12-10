@@ -7,8 +7,7 @@ import uuid
 import psycopg
 from restalchemy.common import contexts
 
-from workspace.services.messenger_workers import agents
-from workspace.services.messenger_workers import retention
+from workspace.services.messenger_workers import agents, retention
 from workspace.tests.integration import test_zulip_incoming as incoming_tests
 
 incoming = incoming_tests.incoming

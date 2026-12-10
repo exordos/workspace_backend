@@ -12,7 +12,6 @@ from restalchemy.storage.sql import sessions
 from workspace.tests.integration import conftest
 from workspace.tests.integration import test_message_view_stale_statistics as history
 
-
 TOPICS = "/v1/messenger/stream_topics/"
 MESSAGES = "/v1/messenger/messages/"
 

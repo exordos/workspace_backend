@@ -18,7 +18,6 @@ import logging
 
 from restalchemy.storage.sql import migrations
 
-
 SCHEMA_SQL = """
 ALTER TABLE messenger_user_message_states
     ADD COLUMN IF NOT EXISTS preview_stream_uuid uuid,

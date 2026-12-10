@@ -9,8 +9,7 @@ from unittest import mock
 
 import pytest
 
-from workspace.bridges.zulip import content_cache
-from workspace.bridges.zulip import outgoing_operations
+from workspace.bridges.zulip import content_cache, outgoing_operations
 from workspace.messenger_api import sticker_storage
 
 

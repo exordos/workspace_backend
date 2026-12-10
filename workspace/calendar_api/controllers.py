@@ -4,13 +4,10 @@
 import typing
 import uuid as sys_uuid
 
-from restalchemy.api import actions
-from restalchemy.api import resources
-from restalchemy.common import contexts
-from restalchemy.common import exceptions
+from restalchemy.api import actions, resources
+from restalchemy.common import contexts, exceptions
 from restalchemy.dm import filters as dm_filters
-from restalchemy.openapi import constants
-from restalchemy.openapi import utils
+from restalchemy.openapi import constants, utils
 from webob import multidict
 
 from workspace.calendar_api import models

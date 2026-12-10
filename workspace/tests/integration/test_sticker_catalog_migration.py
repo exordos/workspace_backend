@@ -8,7 +8,6 @@ from restalchemy.storage.sql import migrations as ra_migrations
 
 from workspace.tests.integration import conftest
 
-
 MIGRATION_FILE = "0313-Create-Workspace-sticker-catalog-823e61.py"
 MIGRATION_ID = "823e61fd-0887-466d-9172-e02fc9fab203"
 

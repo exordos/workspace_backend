@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 -- A provider echo could be imported as a second canonical message before the
 -- successful native send was bound to its realm-global Zulip message id.  The

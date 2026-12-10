@@ -8,10 +8,8 @@ import uuid as sys_uuid
 
 import pytest
 
-from workspace.messenger_api import sticker_import
-from workspace.messenger_api import sticker_storage
+from workspace.messenger_api import sticker_import, sticker_storage
 from workspace.messenger_api.dm import stickers
-
 
 SHA_ONE = "a" * 64
 SHA_TWO = "b" * 64
@@ -412,7 +410,7 @@ def test_uncertain_caller_commit_does_not_delete_and_retry_is_duplicate(
     assert result.created == 1
     assert storage.deleted == []
 
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="commit outcome is unknown"):
         session.commit()
     retry = sticker_import.import_archive(b"ignored", session, repository, storage)
     assert retry.created == 0

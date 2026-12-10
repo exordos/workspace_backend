@@ -5,7 +5,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 USER_MESSAGES_VIEW_WITH_MENTIONS_SQL = """
 CREATE OR REPLACE VIEW "m_workspace_user_messages_view" AS
 SELECT

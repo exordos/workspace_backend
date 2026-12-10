@@ -19,16 +19,17 @@ from workspace.common import groupware_opts
 from workspace.mail_api.dm import models as mail_models
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import external_models
-from workspace.services import groupware_caldav_write
-from workspace.services import groupware_calendar
-from workspace.services import groupware_content
-from workspace.services import groupware_credentials
-from workspace.services import groupware_delivery
-from workspace.services import groupware_mail
-from workspace.services import groupware_network
-from workspace.services import groupware_projection
-from workspace.services import groupware_sync
-
+from workspace.services import (
+    groupware_caldav_write,
+    groupware_calendar,
+    groupware_content,
+    groupware_credentials,
+    groupware_delivery,
+    groupware_mail,
+    groupware_network,
+    groupware_projection,
+    groupware_sync,
+)
 
 ACCOUNT_PERMISSIONS = ("workspace.external_account.create",)
 

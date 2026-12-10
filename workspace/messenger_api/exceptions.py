@@ -14,8 +14,9 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from restalchemy.common import exceptions as ra_exc
 import typing
+
+from restalchemy.common import exceptions as ra_exc
 
 
 class MutationQueueFullError(ra_exc.RestAlchemyException):

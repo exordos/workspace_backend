@@ -5,7 +5,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 INDEXES = (
     (
         "m_workspace_messages_topic_boundary_idx",

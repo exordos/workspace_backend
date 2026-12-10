@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 CANONICAL_STREAM_ACCESS_VIEW_SQL = """
 CREATE OR REPLACE VIEW "m_confirmed_external_stream_access" AS
 WITH candidate_rows AS (

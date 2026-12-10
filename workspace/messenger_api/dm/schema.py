@@ -7,7 +7,6 @@
 
 import typing
 
-
 LOCK_KEY = "workspace-read-state-schema-v1"
 
 

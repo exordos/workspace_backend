@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 MEMBER_RECIPIENTS = """(SELECT jsonb_agg(DISTINCT peer.external_account_id::bigint)
                 FROM messenger_stream_bindings member JOIN m_external_accounts_v2 peer
                   ON peer.project_id=member.project_id AND peer.owner_user_uuid=member.user_uuid

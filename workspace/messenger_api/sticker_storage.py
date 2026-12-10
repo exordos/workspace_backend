@@ -26,7 +26,6 @@ import botocore.exceptions as botocore_exceptions
 from workspace.common import file_storage_opts
 from workspace.messenger_api import file_storage
 
-
 SUPPORTED_FORMATS = frozenset(("gif", "webp", "png"))
 _COPY_CHUNK_SIZE = 1024 * 1024
 

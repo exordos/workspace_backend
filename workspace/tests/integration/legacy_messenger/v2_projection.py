@@ -30,11 +30,9 @@ import uuid as sys_uuid
 from restalchemy.common import contexts
 from restalchemy.dm import filters as dm_filters
 
-from workspace.tests.integration.legacy_messenger import events as messenger_events
-from workspace.tests.integration.legacy_messenger import resource_projection
 from workspace.messenger_api.dm import message_payloads
-from workspace.tests.integration.legacy_messenger import v2_models
-
+from workspace.tests.integration.legacy_messenger import events as messenger_events
+from workspace.tests.integration.legacy_messenger import resource_projection, v2_models
 
 LOG = logging.getLogger(__name__)
 DEFAULT_DERIVE_LIMIT = 100

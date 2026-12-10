@@ -5,8 +5,7 @@ import uuid as sys_uuid
 
 import pytest
 
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_repository
+from workspace.messenger_api import sticker_catalog, sticker_repository
 
 
 def test_marker_is_unpadded_canonical_json_and_round_trips() -> None:

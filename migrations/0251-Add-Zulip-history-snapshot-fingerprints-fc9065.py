@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 FLAG_STATES_SQL = """
 CREATE OR REPLACE VIEW bridge_zulip_v5_flag_states AS
 SELECT target.*, local.flag, local.value AS local_value,

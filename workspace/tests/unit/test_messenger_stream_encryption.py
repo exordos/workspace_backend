@@ -9,13 +9,8 @@ import pytest
 from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api import events
-from workspace.messenger_api.api import resource_projection
-from workspace.messenger_api.api import v2_store
-from workspace.messenger_api.dm import models
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import v2_models
-
+from workspace.messenger_api.api import resource_projection, v2_store
+from workspace.messenger_api.dm import base, message_payloads, models, v2_models
 
 USER_UUID = sys_uuid.UUID("11111111-1111-4111-8111-111111111111")
 PROJECT_UUID = sys_uuid.UUID("22222222-2222-4222-8222-222222222222")

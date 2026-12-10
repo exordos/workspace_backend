@@ -15,7 +15,6 @@ from restalchemy.common import contexts
 
 from workspace.common import messenger_reaction_opts
 
-
 LOCK_MESSAGES_SQL = """
     SELECT "uuid"
     FROM "m_workspace_messages"

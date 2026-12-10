@@ -17,7 +17,6 @@
 from restalchemy.common import status as ra_status
 from restalchemy.openapi import constants as oa_c
 
-
 FOLDER_ITEM_SCHEMA = {
     "type": "object",
     "properties": {

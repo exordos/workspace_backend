@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 FUNCTION_SQL = "SELECT pg_get_functiondef('messenger_track_content_version()'::regprocedure) AS definition"
 PREVIOUS_GUARD = """NEW.content_updated_at IS NULL
                 OR NEW.content_updated_at IS NOT DISTINCT FROM OLD.content_updated_at"""

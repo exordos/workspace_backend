@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 -- Reset every projection placed in a Zulip-owned stream.  Internal/native
 -- Workspace streams are intentionally outside this boundary.  The Bridge

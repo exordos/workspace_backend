@@ -4,7 +4,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 TOPIC_NOTIFICATION_VIEW = """
 CREATE OR REPLACE VIEW bridge_zulip_v5_topic_notification_states AS
 SELECT topic.project_id, binding.user_uuid, topic.uuid AS topic_uuid, topic.stream_uuid,
