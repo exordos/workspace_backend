@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 DELETE FROM m_external_bridge_snapshots_v1
 WHERE expires_at <= NOW();

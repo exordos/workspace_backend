@@ -10,8 +10,7 @@ import uuid as sys_uuid
 import psycopg
 from restalchemy.common import contexts
 
-from workspace.services.messenger_workers import projection_wakeup
-from workspace.services.messenger_workers import v2_projection
+from workspace.services.messenger_workers import projection_wakeup, v2_projection
 from workspace.tests.integration import conftest
 
 

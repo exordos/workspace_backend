@@ -11,9 +11,7 @@ import enum
 import typing
 import uuid as sys_uuid
 
-
 from workspace.tests.integration.legacy_messenger import models
-
 
 RESOURCE_MODELS: dict[str, typing.Any] = {
     "folders": models.UserFolder,

@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 FOLDER_ALL_ITEMS_VIEW_SQL = """
 CREATE OR REPLACE VIEW "m_folder_all_items_view" AS
 SELECT

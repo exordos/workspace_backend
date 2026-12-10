@@ -10,7 +10,6 @@ from workspace.tests.integration import conftest
 from workspace.tests.integration import test_messenger_v2 as native
 from workspace.tests.integration import test_mutation_journal as journal
 
-
 conversation = journal.conversation
 
 

@@ -21,8 +21,7 @@ import pytest
 from oslo_config import cfg
 from psycopg import rows
 from restalchemy.common import contexts
-from restalchemy.storage.sql import migrations
-from restalchemy.storage.sql import sessions
+from restalchemy.storage.sql import migrations, sessions
 
 from workspace.bridges.zulip import (
     content_cache,
@@ -32,8 +31,7 @@ from workspace.bridges.zulip import (
 from workspace.cmd import messenger_worker
 from workspace.common import mutation_journal_opts
 from workspace.messenger_api import file_storage, publication, websocket_service
-from workspace.messenger_api.dm import external_models
-from workspace.messenger_api.dm import helpers
+from workspace.messenger_api.dm import external_models, helpers
 from workspace.services import zulip_history, zulip_incoming, zulip_outgoing
 from workspace.services.messenger_workers import (
     counters,
@@ -3682,7 +3680,7 @@ def test_incoming_file_removal_cleans_storage_after_commit(
                 "delete_workspace_file",
                 mock.Mock(side_effect=OSError("Storage unavailable")),
             )
-            with pytest.raises(OSError):
+            with pytest.raises(OSError, match="Storage unavailable"):
                 asyncio.run(finish())
         assert blob.exists()
         assert (

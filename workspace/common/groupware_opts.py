@@ -3,7 +3,6 @@
 
 from oslo_config import cfg
 
-
 DOMAIN = "groupware"
 OPTS = [
     cfg.StrOpt("secret-encryption-key", secret=True),

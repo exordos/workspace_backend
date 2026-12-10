@@ -16,10 +16,8 @@ from restalchemy.storage.sql import utils as sql_utils
 
 from workspace.common import account_capabilities
 from workspace.mail_api import events
-from workspace.mail_api.dm import models
-from workspace.mail_api.dm import payloads
+from workspace.mail_api.dm import models, payloads
 from workspace.messenger_api.dm import external_models
-
 
 FILE_URN_RE = re.compile(
     r"^urn:file:([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"

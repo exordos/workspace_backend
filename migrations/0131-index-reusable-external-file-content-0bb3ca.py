@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 INDEX_NAME = "m_workspace_files_external_content_hash_size_idx"
 CREATE_INDEX = f"""
     CREATE INDEX CONCURRENTLY IF NOT EXISTS {INDEX_NAME}

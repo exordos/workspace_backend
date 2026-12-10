@@ -16,10 +16,8 @@ import zipfile
 
 import pytest
 
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import sticker_storage
+from workspace.messenger_api import file_storage, sticker_storage
 from workspace.tests.integration import conftest
-
 
 MANAGE_PERMISSION = "workspace.sticker_catalog.manage"
 UNIFIED_ROOT = "/v1/messenger/stickers"

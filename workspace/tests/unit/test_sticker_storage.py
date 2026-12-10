@@ -12,8 +12,8 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-import io
 import hashlib
+import io
 import pathlib
 import tempfile
 import types
@@ -23,9 +23,7 @@ from unittest import mock
 import botocore.exceptions as botocore_exceptions
 import pytest
 
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import sticker_storage
-
+from workspace.messenger_api import file_storage, sticker_storage
 
 STICKER_UUID = sys_uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -52,9 +50,9 @@ def test_object_id_is_deterministic_and_validates_inputs():
         "stickers/00000000-0000-0000-0000-000000000001/media.webp"
     )
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker format is unsupported"):
         sticker_storage.get_sticker_object_id(STICKER_UUID, "jpg")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker UUID is invalid"):
         sticker_storage.get_sticker_object_id("not-a-uuid", "png")
 
 
@@ -104,7 +102,7 @@ def test_local_storage_rejects_parent_symlink_without_touching_outside(tmp_path)
     (storage_root / "stickers").symlink_to(outside, target_is_directory=True)
     storage = sticker_storage.LocalStickerStorage(str(storage_root))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker storage path is invalid"):
         storage.save(STICKER_UUID, "png", b"not outside")
 
     assert list(outside.iterdir()) == []
@@ -137,9 +135,9 @@ def test_local_storage_does_not_read_or_accept_existing_target_symlink(tmp_path)
 
     with pytest.raises(sticker_storage.StickerStorageConflictError):
         storage.save(STICKER_UUID, "gif", b"stored")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker storage path is invalid"):
         storage.read(info.storage_object_id)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker storage path is invalid"):
         storage.delete(info.storage_object_id)
     assert outside.read_bytes() == b"outside"
 
@@ -158,9 +156,9 @@ def test_local_storage_does_not_read_or_accept_existing_target_symlink(tmp_path)
 def test_local_storage_rejects_unsafe_object_ids(tmp_path, object_id):
     storage = sticker_storage.LocalStickerStorage(str(tmp_path))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker object id is invalid"):
         storage.read(object_id)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker object id is invalid"):
         storage.delete(object_id)
 
 
@@ -173,9 +171,9 @@ def test_local_storage_rejects_object_id_parent_symlink_escape(tmp_path):
     storage = sticker_storage.LocalStickerStorage(str(storage_root))
     object_id = "stickers/item/media.png"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker storage path is invalid"):
         storage.read(object_id)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker storage path is invalid"):
         storage.delete(object_id)
 
     assert list(outside.iterdir()) == []
@@ -270,9 +268,9 @@ def test_s3_storage_rejects_unsafe_object_id_before_client_access():
     client = mock.Mock()
     storage = _s3_storage(client)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker object id is invalid"):
         storage.read("../other-bucket/object")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Sticker object id is invalid"):
         storage.delete("/stickers/media.gif")
 
     client.get_object.assert_not_called()

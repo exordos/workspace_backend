@@ -12,7 +12,6 @@ from restalchemy.common import exceptions as ra_exc
 from workspace.messenger_api import exceptions
 from workspace.messenger_api.dm import polls
 
-
 # Separate totals from personal selections. A delivery batch reads the question
 # counts once for each poll regardless of the number of recipients.
 # Rank votes only when at least one reader can see previews. Keep the branches
@@ -177,7 +176,9 @@ def _personalize(snapshot: typing.Mapping[str, typing.Any]) -> dict[str, dict]:
         if previews and own_choices and not public_results:
             state["questions"] = [
                 with_previews if question["question_uuid"] in own_choices else question
-                for question, with_previews in zip(questions, questions_with_previews)
+                for question, with_previews in zip(
+                    questions, questions_with_previews, strict=False
+                )
             ]
         states[reader] = state
     return states
@@ -201,7 +202,7 @@ def hydrate(
     if not polls:
         return messages
     pairs = {(str(m["uuid"]), str(m["user_uuid"])) for m in polls}
-    placements, users = zip(*pairs)
+    placements, users = zip(*pairs, strict=False)
     session = session or contexts.Context().get_session()
     rows = session.execute(
         SNAPSHOTS_SQL,

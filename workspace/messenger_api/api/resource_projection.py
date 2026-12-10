@@ -10,9 +10,7 @@ import enum
 import typing
 import uuid as sys_uuid
 
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import models
-
+from workspace.messenger_api.dm import base, models
 
 RESOURCE_MODELS: dict[str, typing.Any] = {
     "folders": models.UserFolder,

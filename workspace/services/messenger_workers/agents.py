@@ -14,30 +14,30 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import datetime
 import contextlib
+import datetime
 import logging
 import os
 import time
 import typing
 import uuid as sys_uuid
 
-from restalchemy.common import contexts
-from oslo_config import cfg
 from gcl_looper.services import basic
+from oslo_config import cfg
+from restalchemy.common import contexts
 
-from workspace.common import topic_summary_opts
-from workspace.common import mutation_journal_opts
+from workspace.common import mutation_journal_opts, topic_summary_opts
+from workspace.messenger_api import publication, topic_summarization
+from workspace.messenger_api.api import sql_canonical_store
 from workspace.messenger_api.dm import helpers as messenger_dm_helpers
 from workspace.messenger_api.dm import schema
-from workspace.messenger_api.api import sql_canonical_store
-from workspace.messenger_api import topic_summarization
-from workspace.messenger_api import publication
-from workspace.services.messenger_workers import counters
-from workspace.services.messenger_workers import projection_wakeup
-from workspace.services.messenger_workers import sticker_cleanup
-from workspace.services.messenger_workers import v2_projection
-from workspace.services.messenger_workers import retention
+from workspace.services.messenger_workers import (
+    counters,
+    projection_wakeup,
+    retention,
+    sticker_cleanup,
+    v2_projection,
+)
 
 if typing.TYPE_CHECKING:
     from workspace.services.messenger_workers import mutation_runtime
@@ -270,7 +270,7 @@ class MessengerWorkerAgent(basic.BasicService):
             processed_any = bool(publication.publish_pending(session))
         deferred = False
         scan_continued = False
-        for task_index in range(self._v2_projection_max_tasks_per_iteration):
+        for _ in range(self._v2_projection_max_tasks_per_iteration):
             try:
                 with database_session_context() as session:
                     contention_before = metrics.get("event_lock_contention", 0.0)

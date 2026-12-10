@@ -17,13 +17,14 @@ from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.storage import exceptions as storage_exceptions
 
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_import
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api import sticker_storage
+from workspace.messenger_api import (
+    sticker_catalog,
+    sticker_import,
+    sticker_repository,
+    sticker_storage,
+)
 from workspace.messenger_api.api import permission_guards
 from workspace.messenger_api.dm import stickers
-
 
 _QUERY_PARAMETERS = frozenset(
     ("q", "favorite", "uuid", "category", "format", "page_limit", "page_marker")

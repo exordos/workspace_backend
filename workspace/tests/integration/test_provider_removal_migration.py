@@ -3,14 +3,13 @@
 
 """Removing integration state preserves canonical content and ownership."""
 
-import uuid as sys_uuid
 import json
+import urllib.parse
+import uuid as sys_uuid
 
 import psycopg
-import urllib.parse
 from psycopg import sql
-from restalchemy.storage.sql import engines
-from restalchemy.storage.sql import migrations
+from restalchemy.storage.sql import engines, migrations
 
 from workspace.tests.integration import conftest
 

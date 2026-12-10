@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 

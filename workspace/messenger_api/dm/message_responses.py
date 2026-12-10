@@ -7,7 +7,6 @@ from restalchemy.dm import properties, types
 
 from workspace.messenger_api.dm import base, message_payloads, polls
 
-
 COUNT = types.Integer(min_value=0)
 POLL_STATE = types.AllowNone(
     polls.Fields(

@@ -19,16 +19,12 @@ from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.storage import exceptions as storage_exceptions
 
 from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_import
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api.api import openapi_contract
+from workspace.messenger_api import sticker_catalog, sticker_import, sticker_repository
+from workspace.messenger_api.api import openapi_contract, sticker_controllers
 from workspace.messenger_api.api import routes as messenger_routes
-from workspace.messenger_api.api import sticker_controllers
 from workspace.messenger_api.dm import stickers
 from workspace.workspace_api.api import app as workspace_app
 from workspace.workspace_api.api import routes as workspace_routes
-
 
 USER_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 STICKER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000001")

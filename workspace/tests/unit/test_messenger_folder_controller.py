@@ -9,8 +9,7 @@ import uuid as sys_uuid
 
 from restalchemy.api import routes as ra_routes
 
-from workspace.messenger_api.api import controllers
-from workspace.messenger_api.api import routes
+from workspace.messenger_api.api import controllers, routes
 from workspace.messenger_api.api import store as api_store
 
 

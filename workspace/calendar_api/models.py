@@ -5,10 +5,7 @@ import datetime
 import typing
 
 from restalchemy.common import exceptions
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 from restalchemy.storage.sql import orm
 
 

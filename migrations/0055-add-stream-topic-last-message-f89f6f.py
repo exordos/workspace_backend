@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 USER_STREAMS_VIEW_SQL = """
 CREATE OR REPLACE VIEW "m_workspace_user_streams" AS
 SELECT

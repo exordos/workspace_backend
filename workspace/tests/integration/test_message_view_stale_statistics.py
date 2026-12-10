@@ -8,7 +8,6 @@ import pytest
 
 from workspace.tests.integration import conftest
 
-
 TABLES = (
     "messenger_messages",
     "messenger_message_contents",

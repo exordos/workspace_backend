@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE = """
 ALTER TABLE messenger_messages
     ADD COLUMN poll_state_revision bigint NOT NULL DEFAULT 0 CHECK (poll_state_revision >= 0);

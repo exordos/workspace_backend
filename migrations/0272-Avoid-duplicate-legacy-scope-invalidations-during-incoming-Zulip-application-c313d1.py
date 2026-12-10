@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 COUNTER_SCOPE_SQL = """
 CREATE OR REPLACE FUNCTION messenger_mark_counter_scope(
     p_project uuid, p_user uuid, p_stream uuid, p_topic uuid

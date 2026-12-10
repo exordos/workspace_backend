@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 TRIGGER_NAME = "messenger_projection_tasks_enqueue_v1"
 FUNCTION_NAME = "messenger_enqueue_projection_tasks_v1"
 NOTIFY_CHANNEL = "workspace_projection_tasks"

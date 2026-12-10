@@ -10,8 +10,7 @@ import types
 import uuid as sys_uuid
 from unittest import mock
 
-from workspace.messenger_api.api import sql_canonical_store
-from workspace.messenger_api.api import store_factory
+from workspace.messenger_api.api import sql_canonical_store, store_factory
 
 
 def test_factory_is_always_postgresql_canonical():

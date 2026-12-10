@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 EXTERNAL_ACCOUNT_ACCESS_STATUSES = (
     "missing_credentials",
     "confirmed",

@@ -15,23 +15,24 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import datetime
 import contextlib
+import datetime
 import logging
 import time
 import typing
 import uuid as sys_uuid
 
-from restalchemy.common import contexts
 from gcl_looper.services import basic
+from restalchemy.common import contexts
 
-from workspace.common import topic_summary_opts
-from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
 from migrations import legacy_messenger_read_state as read_state
-from workspace.tests.integration.legacy_messenger import sql_canonical_store
-from workspace.tests.integration.legacy_messenger import topic_summarization
-from workspace.services.messenger_workers import projection_wakeup
-from workspace.services.messenger_workers import v2_projection
+from workspace.common import topic_summary_opts
+from workspace.services.messenger_workers import projection_wakeup, v2_projection
+from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
+from workspace.tests.integration.legacy_messenger import (
+    sql_canonical_store,
+    topic_summarization,
+)
 
 LOG = logging.getLogger(__name__)
 EVENT_PRUNE_INTERVAL_SECONDS = 5 * 60
@@ -251,7 +252,7 @@ class MessengerWorkerAgent(basic.BasicService):
         processed_any = False
         deferred = False
         scan_continued = False
-        for task_index in range(self._v2_projection_max_tasks_per_iteration):
+        for _ in range(self._v2_projection_max_tasks_per_iteration):
             try:
                 with database_session_context() as session:
                     contention_before = metrics.get("event_lock_contention", 0.0)

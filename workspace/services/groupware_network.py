@@ -13,7 +13,6 @@ from oslo_config import cfg
 
 from workspace.common import groupware_opts
 
-
 TIMEOUT = 15
 TLSMode = typing.Literal["implicit", "starttls"]
 _TRANSLATED_IPV6 = (

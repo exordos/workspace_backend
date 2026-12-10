@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 INDEX_DEFINITIONS = {
     "messenger_completed_history_idx": "ON messenger_projection_tasks(updated_at,uuid) INCLUDE(project_id,outbox_event_uuid) WHERE status='completed'",
     "zulip_incoming_completed_history_idx": "ON zulip_incoming_events(processed_at,id) WHERE processed_at IS NOT NULL AND error IS NULL",

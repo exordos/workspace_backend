@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 CREATE TEMP TABLE messenger_v2_provider_group_streams (
     project_id uuid NOT NULL,

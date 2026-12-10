@@ -16,36 +16,37 @@
 
 """End-to-end messenger API tests against a real server + test database."""
 
+import concurrent.futures
+import datetime
 import hashlib
 import importlib.util
 import io
-import concurrent.futures
-import datetime
 import json
 import threading
 import uuid as sys_uuid
 
 import pytest
+from oslo_config import cfg
 from restalchemy.common import contexts as ra_contexts
 from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import engines as ra_engines
 from restalchemy.storage.sql import sessions as ra_sessions
-from oslo_config import cfg
 
+from migrations import legacy_messenger_read_state as read_state
 from workspace.common import messenger_reaction_opts
-from workspace.services.messenger_workers import v2_projection as current_projection
-from workspace.tests.integration.legacy_messenger import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import file_storage
-from workspace.tests.integration.legacy_messenger import topic_summarization
-from workspace.tests.integration.legacy_messenger import sql_canonical_store
-from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
 from workspace.messenger_api.dm import message_payloads
-from workspace.tests.integration.legacy_messenger import models as messenger_models
-from migrations import legacy_messenger_read_state as read_state
+from workspace.services.messenger_workers import v2_projection as current_projection
 from workspace.tests.integration import conftest
-
+from workspace.tests.integration.legacy_messenger import events as messenger_events
+from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
+from workspace.tests.integration.legacy_messenger import models as messenger_models
+from workspace.tests.integration.legacy_messenger import (
+    sql_canonical_store,
+    topic_summarization,
+)
 
 pytestmark = pytest.mark.pre_retirement_schema
 
@@ -6944,6 +6945,7 @@ def test_message_reaction_crud_is_user_scoped_and_writes_message_events(api, db)
     for event_row, expected in zip(
         reaction_state_event_rows,
         expected_reaction_events,
+        strict=False,
     ):
         _, action, event_user_uuid, payload = event_row
         expected_action, expected_user_uuid, expected_uuid, expected_emoji = expected
@@ -8321,6 +8323,7 @@ def test_read_state_cleanup_scans_past_full_locked_candidate_page(api, db):
                     project_ids,
                     stream_uuids,
                     topic_uuids,
+                    strict=False,
                 )
             ),
         )
@@ -8348,7 +8351,7 @@ def test_read_state_cleanup_scans_past_full_locked_candidate_page(api, db):
             """,
             (
                 (flag_uuid, api.user_uuid, project_id)
-                for flag_uuid, project_id in zip(flag_uuids, project_ids)
+                for flag_uuid, project_id in zip(flag_uuids, project_ids, strict=False)
             ),
         )
         cursor.execute(

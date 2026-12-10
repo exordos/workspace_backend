@@ -3,10 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License"); you may
 # not use this file except in compliance with the License.
 
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-
+from restalchemy.dm import models, properties, types
 
 DESCRIPTION_MAX_LENGTH = 10000
 

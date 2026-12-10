@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 SET LOCAL lock_timeout = '30s';
 SET LOCAL statement_timeout = '10min';

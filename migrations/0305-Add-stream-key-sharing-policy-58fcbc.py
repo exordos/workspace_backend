@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 USER_STREAM_VIEW = "messenger_api_user_streams_v1"
 STATUS_COLUMN = "    stream.status\n"
 KEY_SHARING_COLUMN = ",\n    stream.allow_key_sharing_by_holders"

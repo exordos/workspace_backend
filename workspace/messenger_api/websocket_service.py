@@ -25,7 +25,6 @@ import uuid as sys_uuid
 
 import psycopg
 import websockets
-
 from gcl_iam import engines as iam_engines
 from gcl_iam import tokens as iam_tokens
 
@@ -33,7 +32,6 @@ from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import websocket_protocol
 from workspace.services.messenger_workers import agents as messenger_worker_agents
-
 
 LOG = logging.getLogger(__name__)
 _STORAGE_RETRY_INITIAL_SECONDS = 0.5

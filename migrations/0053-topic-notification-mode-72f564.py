@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 USER_TOPICS_VIEW_SQL = """
 CREATE OR REPLACE VIEW "m_workspace_user_topics_view" AS
 SELECT

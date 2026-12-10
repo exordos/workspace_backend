@@ -15,10 +15,12 @@ import requests
 from oslo_config import cfg
 
 from workspace.common import groupware_opts
-from workspace.services import groupware_calendar
-from workspace.services import groupware_content
-from workspace.services import groupware_mail
-from workspace.services import groupware_network
+from workspace.services import (
+    groupware_calendar,
+    groupware_content,
+    groupware_mail,
+    groupware_network,
+)
 
 
 def test_mailbox_preserves_wire_names_and_displays_modified_utf7():

@@ -12,10 +12,10 @@ import json
 import uuid as sys_uuid
 
 import pytest
+from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api import sticker_catalog
 from workspace.messenger_api.dm import stickers
-
 
 CLIENT_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000000")
 STICKER_UUID = sys_uuid.UUID("30000000-0000-0000-0000-000000000000")
@@ -60,15 +60,15 @@ def test_manifest_v1_is_strict_about_root_and_item_fields() -> None:
 
 
 def test_manifest_v1_rejects_bad_limits_but_does_not_validate_media_content() -> None:
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.TypeError):
         stickers.StickerManifestItem.from_simple_type(
             _manifest_item(title="x" * (stickers.MAX_TITLE_LENGTH + 1))
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="tags cannot contain more than 64 values"):
         stickers.StickerManifestItem.from_simple_type(
             _manifest_item(tags=["x"] * (stickers.MAX_TAG_COUNT + 1))
         )
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.TypeError):
         stickers.StickerManifestItem.from_simple_type(_manifest_item(width=0))
 
     item = stickers.StickerManifestItem.from_simple_type(
@@ -125,11 +125,11 @@ def test_gate_g0_query_page_and_uuid_limits() -> None:
     assert defaults.page_limit == stickers.DEFAULT_PAGE_LIMIT
     assert defaults.page_marker is None
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="q cannot exceed 200 characters"):
         sticker_catalog.build_list_query(q="x" * (stickers.MAX_QUERY_LENGTH + 1))
     with pytest.raises((TypeError, ValueError)):
         sticker_catalog.build_list_query(page_limit="0")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="uuid cannot contain more than 100 values"):
         sticker_catalog.build_list_query(uuids=[first] * 101)
 
 
@@ -177,7 +177,7 @@ def test_public_card_has_no_storage_fields_and_uses_exact_download_action() -> N
     assert card.media.height == 180
     assert card.is_favorite is True
 
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.TypeError):
         stickers.Sticker(
             title="x",
             alt_text="",
@@ -221,7 +221,7 @@ def test_import_result_has_only_created_and_duplicate_statuses() -> None:
         ],
     )
     assert [item.status for item in result["items"]] == ["created", "duplicate"]
-    with pytest.raises(Exception):
+    with pytest.raises(ra_exc.TypeError):
         stickers.StickerImportItemResult(
             client_id=CLIENT_UUID,
             file="media/20000000-0000-0000-0000-000000000000.gif",

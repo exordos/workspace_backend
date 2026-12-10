@@ -6,8 +6,8 @@
 
 """PostgreSQL-canonical Messenger store implementation."""
 
-import contextlib
 import collections.abc
+import contextlib
 import datetime
 import logging
 import time
@@ -18,14 +18,15 @@ from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.dm import filters as dm_filters
 
-from workspace.tests.integration.legacy_messenger import events as messenger_events
-from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.tests.integration.legacy_messenger import resource_projection
-from workspace.messenger_api.api import store as api_store
-from workspace.tests.integration.legacy_messenger import helpers
-from workspace.tests.integration.legacy_messenger import models
 from migrations import legacy_messenger_read_state as read_state
-
+from workspace.messenger_api import exceptions as messenger_exceptions
+from workspace.messenger_api.api import store as api_store
+from workspace.tests.integration.legacy_messenger import events as messenger_events
+from workspace.tests.integration.legacy_messenger import (
+    helpers,
+    models,
+    resource_projection,
+)
 
 RESOURCE_MODELS: dict[str, typing.Any] = {
     **resource_projection.RESOURCE_MODELS,

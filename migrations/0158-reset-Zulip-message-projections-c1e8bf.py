@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 -- Remove Zulip-originated messages that survived the stream-scoped reset in
 -- native Workspace containers, notably imported direct-message streams.

@@ -20,11 +20,12 @@ from psycopg.types import json as pg_json
 from restalchemy.common import contexts
 from restalchemy.dm import filters
 
-from workspace.bridges.zulip import incoming_operations
-from workspace.bridges.zulip import message_conversion
-from workspace.bridges.zulip import outgoing_operations
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import sticker_storage
+from workspace.bridges.zulip import (
+    incoming_operations,
+    message_conversion,
+    outgoing_operations,
+)
+from workspace.messenger_api import file_storage, sticker_storage
 from workspace.messenger_api.dm import external_models, v2_models
 from workspace.services import zulip_outgoing
 from workspace.services.messenger_workers import v2_projection
@@ -2873,7 +2874,7 @@ def test_receipt_queue_migration_retries_only_recognized_send_errors(
             rows = await service.db.sql(
                 "SELECT * FROM zulip_outgoing_intents ORDER BY id"
             )
-            for item, error in zip(rows, errors):
+            for item, error in zip(rows, errors, strict=False):
                 prepared = await service.operations.prepare(item, account_data)
                 await service.db.sql(
                     "UPDATE zulip_outgoing_intents SET request=%s,status='error',attempts=5,error=%s WHERE id=%s",

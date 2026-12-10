@@ -9,12 +9,9 @@ import types
 import uuid as sys_uuid
 
 import pytest
-
 from restalchemy.dm import filters as dm_filters
 
-from workspace.messenger_api.api import sql_canonical_store
-from workspace.messenger_api.api import store_factory
-
+from workspace.messenger_api.api import sql_canonical_store, store_factory
 
 PROJECT_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 USER_UUID = sys_uuid.UUID("20000000-0000-0000-0000-000000000002")

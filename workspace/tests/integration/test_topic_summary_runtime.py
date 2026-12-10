@@ -16,9 +16,9 @@
 
 """End-to-end messenger API tests against a real server + test database."""
 
+import datetime
 import http.server
 import io
-import datetime
 import json
 import threading
 import uuid as sys_uuid
@@ -26,11 +26,9 @@ import uuid as sys_uuid
 import pytest
 from restalchemy.common import contexts as ra_contexts
 
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import topic_summarization
+from workspace.messenger_api import file_storage, topic_summarization
 from workspace.services.messenger_workers import agents as messenger_worker_agents
 from workspace.tests.integration import conftest
-
 
 V1 = "/v1"
 STREAMS = f"{V1}/messenger/streams/"

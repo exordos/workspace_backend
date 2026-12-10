@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 READ_STATE_SCHEMA_LOCK_KEY = "workspace-read-state-schema-v1"
 
 CANONICAL_USER_STREAM_VIEW = """

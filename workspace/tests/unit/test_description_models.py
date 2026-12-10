@@ -7,9 +7,8 @@ import pytest
 from restalchemy.common import exceptions
 
 from workspace.common import models as common_models
-from workspace.messenger_api.dm import event_payloads
+from workspace.messenger_api.dm import event_payloads, v2_models
 from workspace.messenger_api.dm import models as messenger_models
-from workspace.messenger_api.dm import v2_models
 from workspace.user_api.dm import models as user_models
 
 

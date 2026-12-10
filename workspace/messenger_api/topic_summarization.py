@@ -14,18 +14,16 @@ import typing
 import urllib.parse
 import uuid as sys_uuid
 
-from cryptography.hazmat.primitives.ciphers import aead
-from cryptography import exceptions as cryptography_exceptions
-from oslo_config import cfg
 import requests
+from cryptography import exceptions as cryptography_exceptions
+from cryptography.hazmat.primitives.ciphers import aead
+from oslo_config import cfg
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 
 from workspace.common import topic_summary_opts
 from workspace.messenger_api import file_storage
-from workspace.messenger_api.dm import helpers
-from workspace.messenger_api.dm import models
-
+from workspace.messenger_api.dm import helpers, models
 
 DEFAULT_SYSTEM_PROMPT = (
     "Summarize the topic briefly. Preserve decisions, owners, unresolved "

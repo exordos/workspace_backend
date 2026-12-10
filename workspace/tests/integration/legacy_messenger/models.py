@@ -25,15 +25,13 @@ import uuid as sys_uuid
 from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
+from restalchemy.dm import models, properties, types
 from restalchemy.storage.sql import orm
 
 from workspace.common import file_storage_opts
 from workspace.common import models as common_models
-from workspace.tests.integration.legacy_messenger import base
 from workspace.messenger_api.dm import message_payloads
+from workspace.tests.integration.legacy_messenger import base
 
 
 class ChatType(str, enum.Enum):

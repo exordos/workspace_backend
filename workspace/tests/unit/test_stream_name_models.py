@@ -4,9 +4,7 @@
 import pytest
 from restalchemy.common import exceptions
 
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import event_payloads
-from workspace.messenger_api.dm import v2_models
+from workspace.messenger_api.dm import base, event_payloads, v2_models
 
 
 @pytest.mark.parametrize(

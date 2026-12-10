@@ -7,8 +7,7 @@ import uuid as sys_uuid
 
 import psycopg
 
-from workspace.messenger_api import sticker_catalog
-from workspace.messenger_api import sticker_repository
+from workspace.messenger_api import sticker_catalog, sticker_repository
 
 
 def test_representative_search_volume_uses_tag_and_trigram_indexes(
@@ -66,6 +65,7 @@ def test_representative_search_volume_uses_tag_and_trigram_indexes(
                         [favorite_user_uuid] * len(favorite_uuids),
                         favorite_uuids,
                         favorite_created_at,
+                        strict=False,
                     )
                 ),
             )
@@ -115,7 +115,7 @@ def test_representative_search_volume_uses_tag_and_trigram_indexes(
         expected_order = [
             sticker_uuid
             for _, sticker_uuid in sorted(
-                zip(favorite_created_at, favorite_uuids),
+                zip(favorite_created_at, favorite_uuids, strict=False),
                 reverse=True,
             )
         ]

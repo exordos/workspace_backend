@@ -7,7 +7,6 @@ import typing
 
 from workspace.messenger_api import events as workspace_events
 
-
 MAIL_FOLDER_CREATED_EVENT = workspace_events.MAIL_FOLDER_CREATED_EVENT
 MAIL_FOLDER_UPDATED_EVENT = workspace_events.MAIL_FOLDER_UPDATED_EVENT
 MAIL_FOLDER_DELETED_EVENT = workspace_events.MAIL_FOLDER_DELETED_EVENT

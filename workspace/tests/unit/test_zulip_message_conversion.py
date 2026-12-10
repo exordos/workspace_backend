@@ -12,9 +12,11 @@ import uuid
 
 import pytest
 
-from workspace.bridges.zulip import message_conversion
-from workspace.bridges.zulip import content_cache
-from workspace.bridges.zulip import incoming_operations
+from workspace.bridges.zulip import (
+    content_cache,
+    incoming_operations,
+    message_conversion,
+)
 
 
 @pytest.mark.parametrize(

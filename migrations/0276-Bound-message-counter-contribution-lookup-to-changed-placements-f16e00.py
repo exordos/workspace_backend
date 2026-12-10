@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 PREVIOUS_DESIRED_SQL = """
         SELECT actual.* FROM changes
         JOIN messenger_current_message_counter_contributions AS actual

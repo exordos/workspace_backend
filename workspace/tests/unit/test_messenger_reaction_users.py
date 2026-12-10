@@ -7,9 +7,8 @@ import json
 import types
 import uuid as sys_uuid
 
-from workspace.common import messenger_reaction_opts
 from migrations import legacy_messenger_reaction_users as reaction_users
-
+from workspace.common import messenger_reaction_opts
 
 PROJECT_UUID = sys_uuid.UUID("10000000-0000-0000-0000-000000000001")
 MESSAGE_UUID_1 = sys_uuid.UUID("20000000-0000-0000-0000-000000000001")

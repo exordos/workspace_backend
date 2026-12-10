@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 REACTIONS_BRANCH = "ELSIF TG_TABLE_NAME='bridge_zulip_v5_reactions' THEN"
 PROJECTED_FACT_GUARD = """
                     -- fact_uuid is a derived Workspace link. Neither linking it

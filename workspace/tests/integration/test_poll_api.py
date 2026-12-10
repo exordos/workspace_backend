@@ -8,15 +8,13 @@ import json
 import uuid
 
 import pytest
-
-from workspace.common import mutation_journal_opts
 from restalchemy.common import contexts
 from restalchemy.storage.sql import sessions
 
+from workspace.common import mutation_journal_opts
 from workspace.messenger_api import events, publication
 from workspace.messenger_api.dm import polls
 from workspace.services.messenger_workers import v2_projection
-
 from workspace.tests.integration import conftest
 from workspace.tests.integration import test_messenger_v2 as native
 

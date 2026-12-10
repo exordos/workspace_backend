@@ -22,11 +22,10 @@ from restalchemy.storage.sql import engines
 from restalchemy.storage.sql import migrations as ra_migrations
 
 from workspace.common import database
+from workspace.messenger_api import file_storage, publication
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
 from workspace.messenger_api.dm import models as messenger_models
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import publication
 from workspace.services.messenger_workers import counters, v2_projection
 from workspace.tests.integration import conftest
 

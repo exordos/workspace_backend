@@ -10,7 +10,6 @@ import pytest
 
 from workspace.messenger_api.dm import push_devices
 
-
 PUSH_DEVICES = "/v1/push_devices/"
 
 

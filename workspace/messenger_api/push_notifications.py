@@ -12,7 +12,6 @@ import uuid as sys_uuid
 from workspace.messenger_api import push_hpke as hpke
 from workspace.messenger_api.dm import push_devices
 
-
 LOG = logging.getLogger(__name__)
 
 MESSAGE_CREATE = "notification_message_create"

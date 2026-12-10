@@ -32,12 +32,13 @@ from workspace.common import mutation_journal_opts
 from workspace.messenger_api import publication
 from workspace.messenger_api.api import poll_reads
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import event_payloads
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import message_responses
-from workspace.messenger_api.dm import models
-
+from workspace.messenger_api.dm import (
+    base,
+    event_payloads,
+    message_payloads,
+    message_responses,
+    models,
+)
 
 EVENTS_CHANNEL = "workspace_events"
 MESSAGE_OBJECT_TYPE = "message"

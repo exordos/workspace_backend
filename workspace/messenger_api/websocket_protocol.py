@@ -14,11 +14,10 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-import urllib.parse
 import typing
+import urllib.parse
 
 from workspace.messenger_api import events as messenger_events
-
 
 WORKSPACE_EVENTS_PROTOCOL = "workspace.events.v1"
 BEARER_PROTOCOL_PREFIX = "bearer."

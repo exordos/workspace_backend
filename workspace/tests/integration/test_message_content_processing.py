@@ -11,23 +11,24 @@ import pytest
 from restalchemy.common import contexts
 from restalchemy.storage.sql import migrations as ra_migrations
 
+from migrations import legacy_messenger_read_state as read_state
 from workspace.messenger_api import topic_summarization
-from workspace.tests.integration import legacy_store
+from workspace.messenger_api.api import store as api_store
+from workspace.messenger_api.api import store_factory
+from workspace.tests.integration import (
+    conftest,
+    legacy_store,
+    test_key_announcements,
+    test_messenger_api,
+    test_messenger_v2,
+)
 from workspace.tests.integration.legacy_messenger import (
     store_factory as historical_factory,
 )
 from workspace.tests.integration.legacy_messenger import (
     v2_projection as historical_projection,
 )
-from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.api import store_factory
-from migrations import legacy_messenger_read_state as read_state
-from workspace.tests.integration import conftest
-from workspace.tests.integration import test_key_announcements
-from workspace.tests.integration import test_messenger_api
-from workspace.tests.integration import test_messenger_v2
 from workspace.tests.unit import test_messenger_message_payloads
-
 
 STREAMS = "/v1/messenger/streams/"
 MESSAGES = "/v1/messenger/messages/"

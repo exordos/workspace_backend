@@ -6,7 +6,6 @@ from restalchemy.dm import types_dynamic
 
 from workspace.messenger_api.dm import message_payloads
 
-
 PAYLOAD_EXAMPLES = (
     {"kind": "markdown", "content": "Message text"},
     {

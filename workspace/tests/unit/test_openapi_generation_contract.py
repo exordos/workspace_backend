@@ -10,13 +10,10 @@ from unittest import mock
 import pytest
 import webob
 import yaml
-from restalchemy.api import applications
-from restalchemy.api import constants
-from restalchemy.api import contexts
+from restalchemy.api import applications, constants, contexts
 
 from workspace.messenger_api.dm import base as messenger_dm_base
 from workspace.workspace_api.api import app as workspace_app
-
 
 OPENAPI_VERSION = "3.0.3"
 

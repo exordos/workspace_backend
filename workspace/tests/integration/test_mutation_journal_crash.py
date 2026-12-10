@@ -10,8 +10,8 @@ import subprocess
 import sys
 
 from workspace.services.messenger_workers import mutation_runtime
-from workspace.tests.integration import test_mutation_journal as journal_tests
 from workspace.tests.integration import test_messenger_v2 as native
+from workspace.tests.integration import test_mutation_journal as journal_tests
 
 conversation = journal_tests.conversation
 

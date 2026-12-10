@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # Each fingerprint describes an observer's provider snapshot. Replaying the
 # same shared source row for another observer does not change that snapshot.
 # Real events outside the transaction-scoped replay marker retain the original

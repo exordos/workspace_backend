@@ -20,7 +20,6 @@ import uuid
 
 from restalchemy.storage.sql import migrations
 
-
 FILE_REFERENCE = re.compile(
     r"(?P<prefix>\]\(<?)urn:file:"
     r"(?P<uuid>[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})"

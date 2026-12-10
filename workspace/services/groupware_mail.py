@@ -22,7 +22,6 @@ from imapclient import response_parser
 
 from workspace.services import groupware_network
 
-
 _LIST_RESPONSE = re.compile(rb'^\(([^)]*)\) (?:NIL|"(?:[^"\\]|\\.)*") (.*)$')
 _UTF7_SHIFT = re.compile(rb"&([A-Za-z0-9+,]*)-")
 _FETCH_UID = re.compile(rb"\bUID (\d+)\b", re.IGNORECASE)
@@ -294,7 +293,7 @@ class Mailbox:
                 raise imaplib.IMAP4.error("Invalid mail message sections")
             fields = {
                 key.upper(): value
-                for key, value in zip(items[::2], items[1::2])
+                for key, value in zip(items[::2], items[1::2], strict=False)
                 if isinstance(key, bytes)
             }
             if fields.get(b"UID") == uid:

@@ -14,8 +14,7 @@ import uuid as sys_uuid
 import pytest
 
 from workspace.common import database
-from workspace.services.messenger_workers import agents
-from workspace.services.messenger_workers import projection_wakeup
+from workspace.services.messenger_workers import agents, projection_wakeup
 from workspace.tests.integration import conftest
 
 

@@ -14,11 +14,9 @@ from psycopg.types import json as pg_json
 from restalchemy.common import contexts
 from restalchemy.dm import filters
 
-from workspace.messenger_api.dm import external_models
-
 from workspace.bridges.zulip import incoming_operations
-from workspace.services import zulip_incoming
-from workspace.services import zulip_outgoing
+from workspace.messenger_api.dm import external_models
+from workspace.services import zulip_incoming, zulip_outgoing
 from workspace.tests.integration import conftest
 from workspace.tests.integration import test_zulip_outgoing as outgoing_tests
 

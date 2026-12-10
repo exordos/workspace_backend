@@ -40,31 +40,30 @@ import uuid as sys_uuid
 import wsgiref.simple_server
 
 import psycopg
-from psycopg import sql
 import pytest
 import requests
-
 from gcl_iam import engines as iam_engines
 from gcl_iam import middlewares as iam_mw
-from restalchemy.common import contexts
-from restalchemy.api import applications
-from restalchemy.api import middlewares
+from oslo_config import cfg
+from psycopg import sql
+from restalchemy.api import applications, middlewares
 from restalchemy.api.middlewares import contexts as contexts_mw
+from restalchemy.common import contexts
 from restalchemy.storage.sql import engines
 from restalchemy.storage.sql import migrations as ra_migrations
-from oslo_config import cfg
 
-from workspace.common import file_storage_opts
-from workspace.common import database
-from workspace.common import messenger_reaction_opts
-from workspace.common import topic_summary_opts
+from workspace.common import (
+    database,
+    file_storage_opts,
+    messenger_reaction_opts,
+    topic_summary_opts,
+)
 from workspace.messenger_api.api import context as auth_context
 from workspace.messenger_api.api import middlewares as app_middlewares
-from workspace.messenger_api.api import store_factory
 from workspace.messenger_api.api import store as api_store
+from workspace.messenger_api.api import store_factory
 from workspace.messenger_api.dm import models as messenger_models
 from workspace.workspace_api.api import app as workspace_app
-
 
 # --------------------------------------------------------------------------- #
 # Configuration

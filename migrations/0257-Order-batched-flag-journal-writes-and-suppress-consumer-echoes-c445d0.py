@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 REMOTE_SQL = """
 CREATE OR REPLACE FUNCTION bridge_zulip_v5_track_remote_flags() RETURNS trigger AS $$
             DECLARE

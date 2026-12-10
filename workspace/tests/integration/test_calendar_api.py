@@ -3,7 +3,6 @@
 
 import uuid as sys_uuid
 
-
 CALENDARS = "/v1/calendar/calendars/"
 EVENTS = "/v1/calendar/events/"
 

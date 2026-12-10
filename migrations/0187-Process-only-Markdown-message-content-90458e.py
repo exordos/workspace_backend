@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 CONTENT_FUNCTION = "workspace_message_markdown_content_v1"
 MENTION_VIEWS = (
     "m_workspace_user_messages_view",

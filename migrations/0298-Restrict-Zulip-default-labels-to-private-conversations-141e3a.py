@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 RENAME_SQL = """
     UPDATE messenger_topics topic SET name=%s,updated_at=now()
     FROM messenger_streams stream

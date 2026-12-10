@@ -13,10 +13,10 @@ import pytest
 from restalchemy.common import contexts as ra_contexts
 from restalchemy.storage.sql import migrations as ra_migrations
 
-from workspace.messenger_api.api import context as messenger_context
-from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
 from migrations import legacy_messenger_read_state as read_state
+from workspace.messenger_api.api import context as messenger_context
 from workspace.tests.integration import conftest
+from workspace.tests.integration.legacy_messenger import helpers as messenger_dm_helpers
 
 pytestmark = pytest.mark.pre_retirement_schema
 

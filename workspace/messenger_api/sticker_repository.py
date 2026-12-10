@@ -25,7 +25,6 @@ from restalchemy.common import exceptions as ra_exc
 from workspace.messenger_api import sticker_catalog
 from workspace.messenger_api.dm import stickers as sticker_models
 
-
 SORT_CREATED = "created_at_desc_uuid_desc"
 SORT_FAVORITE = "favorite_created_at_desc_uuid_desc"
 SORT_RANK_UPDATED = "rank_desc_updated_at_desc_uuid_desc"

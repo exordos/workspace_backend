@@ -7,7 +7,6 @@ import os
 import re
 import sys
 
-
 MIN_FREE_BYTES = 1024**3
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 RSYSLOG_ARCHIVE = re.compile(

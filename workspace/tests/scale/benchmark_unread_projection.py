@@ -25,7 +25,6 @@ import psycopg
 from workspace.messenger_api.dm import helpers as messenger_dm_helpers
 from workspace.tests.integration import conftest
 
-
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 MIGRATION_PATH = (
     REPO_ROOT

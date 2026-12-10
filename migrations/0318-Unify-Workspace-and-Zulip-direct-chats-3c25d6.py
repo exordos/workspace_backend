@@ -3,7 +3,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # Keep the Zulip stream for existing duplicates so delivery receipts, provider
 # mapping, and the UUIDs of its topics and message placements remain intact.
 MERGE_PAIRS = """

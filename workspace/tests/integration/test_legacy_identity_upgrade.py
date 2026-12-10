@@ -217,7 +217,7 @@ def test_data_conversion_merges_shared_conversations_without_losing_user_data():
                 (uuid.uuid4(), project, owner, folder),
             )
             for index, (stream, topic, public) in enumerate(
-                zip(streams, topics, publics)
+                zip(streams, topics, publics, strict=False)
             ):
                 db.execute(
                     "INSERT INTO messenger_streams(uuid,project_id,owner_uuid,name) VALUES(%s,%s,%s,'Shared DM')",

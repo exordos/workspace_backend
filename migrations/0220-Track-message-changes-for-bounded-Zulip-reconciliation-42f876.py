@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 ALTER FUNCTION messenger_uuid_v5(uuid, text) SET search_path = pg_catalog, public;
 

@@ -7,7 +7,6 @@ import typing
 
 from restalchemy.common import exceptions
 
-
 TABLES = {
     "starred": "messenger_user_message_stars",
     "pinned": "messenger_user_message_pins",

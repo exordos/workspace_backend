@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 GLOBAL_PARTITION_INDEX_NAME = "messenger_projection_tasks_global_partition_idx"
 USER_PARTITION_INDEX_NAME = "messenger_projection_tasks_user_partition_idx"
 CREATE_INDEX = f"""

@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 -- Provider API v2 originally rejected the second owner of a realm-global
 -- stream. Reissue the monotonic projection reset after the shared-projection

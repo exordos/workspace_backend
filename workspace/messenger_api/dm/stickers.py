@@ -17,12 +17,8 @@
 import re
 import typing
 
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, types, types_dynamic
 from restalchemy.storage.sql import orm
-
 
 STICKER_CATEGORIES = ("gif", "sticker")
 STICKER_FORMATS = ("gif", "webp", "png")

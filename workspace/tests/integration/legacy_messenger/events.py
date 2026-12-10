@@ -25,14 +25,13 @@ import webob
 from restalchemy.api import contexts as ra_contexts
 from restalchemy.api import packers as ra_packers
 from restalchemy.api import resources as ra_resources
-from restalchemy.common import exceptions as ra_exc
 from restalchemy.common import contexts
+from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
-from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.dm import event_payloads
-from workspace.messenger_api.dm import message_payloads
-from workspace.tests.integration.legacy_messenger import models
 
+from workspace.messenger_api.api import store as api_store
+from workspace.messenger_api.dm import event_payloads, message_payloads
+from workspace.tests.integration.legacy_messenger import models
 
 EVENTS_CHANNEL = "workspace_events"
 MESSAGE_OBJECT_TYPE = "message"

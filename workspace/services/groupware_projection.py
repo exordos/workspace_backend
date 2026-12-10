@@ -14,13 +14,13 @@ from workspace.mail_api import events as mail_events
 from workspace.mail_api.dm import models as mail_models
 from workspace.messenger_api import events as workspace_events
 from workspace.messenger_api import file_storage
-from workspace.messenger_api.dm import external_models
-from workspace.messenger_api.dm import helpers
-from workspace.services import groupware_caldav_write
-from workspace.services import groupware_calendar
-from workspace.services import groupware_content
-from workspace.services import groupware_mail
-
+from workspace.messenger_api.dm import external_models, helpers
+from workspace.services import (
+    groupware_caldav_write,
+    groupware_calendar,
+    groupware_content,
+    groupware_mail,
+)
 
 _OUTBOUND_MESSAGE_ID = re.compile(r"^<([0-9a-f-]{36})@([^>]+)>$")
 

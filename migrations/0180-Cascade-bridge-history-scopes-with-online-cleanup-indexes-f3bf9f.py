@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 INDEXES = (
     (
         "m_external_history_imports_scope_cleanup_idx",

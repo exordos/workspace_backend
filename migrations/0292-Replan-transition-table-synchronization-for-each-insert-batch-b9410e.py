@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # New source rows can dwarf their tables' last analyzed size. Replan INSERT
 # repair per batch and keep large batches out of nested loops whose outer
 # history relation may still be estimated as one row. Function-local planner

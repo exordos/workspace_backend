@@ -6,7 +6,6 @@
 import pathlib
 import re
 
-
 PROJECT_ROOT = pathlib.Path(__file__).parents[3]
 DOCS_ROOT = PROJECT_ROOT / "docs"
 LANGUAGES = ("en", "ru", "de", "zh")

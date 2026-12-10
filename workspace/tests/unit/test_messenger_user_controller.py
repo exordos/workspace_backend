@@ -10,6 +10,7 @@ import uuid as sys_uuid
 from unittest import mock
 
 import pytest
+from restalchemy.common import exceptions as ra_exc
 
 from workspace.messenger_api.api import controllers
 from workspace.messenger_api.api import store as api_store
@@ -247,7 +248,7 @@ def test_upload_avatar_rejects_non_image_before_storage():
         controllers.file_storage,
         "save_workspace_file",
     ) as save_file:
-        with pytest.raises(Exception):
+        with pytest.raises(ra_exc.ValidationErrorException):
             controller = controllers.WorkspaceUserController(request)
             controller.avatar_upload._post(
                 controller,

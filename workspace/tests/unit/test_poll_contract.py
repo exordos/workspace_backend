@@ -7,8 +7,7 @@ import uuid
 import pytest
 from restalchemy.common import exceptions as ra_exc
 
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import polls
+from workspace.messenger_api.dm import message_payloads, polls
 
 
 def option():

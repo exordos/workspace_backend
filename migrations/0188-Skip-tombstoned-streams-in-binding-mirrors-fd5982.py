@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 ACTIVE_BINDING = "IF NOT NEW.active THEN"
 VISIBLE_TOPIC = """IF NEW.deleted_at IS NOT NULL OR EXISTS (
         SELECT 1 FROM messenger_streams AS stream

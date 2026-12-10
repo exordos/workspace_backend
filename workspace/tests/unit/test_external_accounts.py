@@ -9,9 +9,8 @@ from unittest import mock
 import pytest
 
 from workspace.messenger_api.api import routes
+from workspace.messenger_api.dm import external_models, models
 from workspace.workspace_api.api import routes as workspace_routes
-from workspace.messenger_api.dm import models
-from workspace.messenger_api.dm import external_models
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,6 @@ import pytest
 from workspace.tests.integration import test_zulip_history as history_tests
 from workspace.tests.integration import test_zulip_incoming as incoming_tests
 
-
 incoming = incoming_tests.incoming
 
 

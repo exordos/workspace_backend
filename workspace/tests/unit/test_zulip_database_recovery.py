@@ -7,8 +7,7 @@ from unittest import mock
 import psycopg
 import pytest
 
-from workspace.services import zulip_incoming
-from workspace.services import zulip_outgoing
+from workspace.services import zulip_incoming, zulip_outgoing
 
 
 @pytest.mark.parametrize("direction", ["incoming", "outgoing"])

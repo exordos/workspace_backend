@@ -5,14 +5,12 @@ import importlib.util
 import uuid
 
 import psycopg
-from psycopg import rows
 import pytest
+from psycopg import rows
 from restalchemy.storage.sql import migrations
 
-from workspace.messenger_api.dm import models
-from workspace.messenger_api.dm import external_models
+from workspace.messenger_api.dm import external_models, models
 from workspace.tests.integration import conftest
-
 
 PREVIOUS = "0281-Join-recipient-preview-and-Zulip-routing-migrations-5db781.py"
 MIGRATION = "0282-Allow-full-provider-identities-for-imported-files-78fba4.py"

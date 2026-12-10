@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = r"""
 -- Migration 0152 shipped in 1.0.0 and is immutable.  This branch starts at
 -- 0151 and is listed first by the join migration, so RestAlchemy prepares the

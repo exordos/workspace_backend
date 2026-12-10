@@ -12,7 +12,6 @@ import typing
 
 from workspace.messenger_api import sticker_storage
 
-
 LOG = logging.getLogger(__name__)
 DEFAULT_LEASE_SECONDS = 30
 MAX_RETRY_DELAY_SECONDS = 1200

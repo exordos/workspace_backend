@@ -5,7 +5,6 @@
 
 import re
 
-
 CONTENTS_SQL = """
 CREATE FUNCTION messenger_workspace_content_hash(p_workspace jsonb)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$

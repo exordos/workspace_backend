@@ -8,7 +8,6 @@ import re
 import uuid
 
 import pytest
-
 from aiohttp import web
 
 from workspace.bridges.zulip import (
@@ -469,7 +468,7 @@ def test_outgoing_poll_preserves_literal_option_prefixes(
     monkeypatch.setattr(outbound, "Server", PollServer)
     body = payload()
     labels = ["-1", "*another option"]
-    for option, label in zip(body["questions"][0]["options"], labels):
+    for option, label in zip(body["questions"][0]["options"], labels, strict=False):
         option["text"] = label
     created = api.post(
         MESSAGES, json={"stream_uuid": str(channel.stream_uuid), "payload": body}

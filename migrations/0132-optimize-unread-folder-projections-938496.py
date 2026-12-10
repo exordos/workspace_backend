@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 EXTERNAL_CHAT_PROJECTION_INDEX = "m_external_chats_v2_selected_projection_idx"
 

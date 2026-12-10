@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 PREVIOUS_MESSAGE_VIEW = """
 CREATE OR REPLACE VIEW messenger_api_user_messages_v1 AS
 SELECT binding.uuid AS binding_uuid,placement.uuid,message.uuid AS canonical_message_uuid,

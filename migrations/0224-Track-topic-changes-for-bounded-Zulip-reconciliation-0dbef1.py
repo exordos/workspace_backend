@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 UPGRADE_SQL = """
 CREATE TABLE bridge_zulip_v5_topic_changes (
     project_id uuid NOT NULL,

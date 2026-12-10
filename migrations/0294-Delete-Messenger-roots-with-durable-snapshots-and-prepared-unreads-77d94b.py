@@ -18,7 +18,6 @@ import re
 
 from restalchemy.storage.sql import migrations
 
-
 DELETION_SQL = """
 -- These locks fence an import page against deletion, including an unknown
 -- provider message. Lock before touching the root, always in UUID order.

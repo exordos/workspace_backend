@@ -14,10 +14,7 @@ import zipfile
 
 import psycopg
 
-from workspace.messenger_api import sticker_import
-from workspace.messenger_api import sticker_repository
-from workspace.messenger_api import sticker_storage
-
+from workspace.messenger_api import sticker_import, sticker_repository, sticker_storage
 
 TEST_DB_URL = os.environ.get(
     "WORKSPACE_TEST_DB_URL",

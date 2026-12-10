@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 # Reuse the same viewer/access contract when restoring the previous semantics.
 USER_MESSAGE_STATES_SQL = """
 CREATE OR REPLACE VIEW bridge_zulip_v5_user_message_states AS

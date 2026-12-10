@@ -19,25 +19,26 @@ from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import filters as sql_filters
 
 from workspace.bridges.zulip import message_conversion
-from workspace.common import emoji
-from workspace.common import mutation_journal_opts
+from workspace.common import emoji, mutation_journal_opts
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.messenger_api import file_storage
-from workspace.messenger_api import message_flags
-from workspace.messenger_api.api import outgoing
-from workspace.messenger_api.api import poll_reads
-from workspace.messenger_api.api import poll_store
-from workspace.messenger_api.api import resource_projection
-from workspace.messenger_api.api import sql_canonical_store
+from workspace.messenger_api import file_storage, message_flags
+from workspace.messenger_api.api import (
+    outgoing,
+    poll_reads,
+    poll_store,
+    resource_projection,
+    sql_canonical_store,
+)
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.dm import base
-from workspace.messenger_api.dm import helpers
-from workspace.messenger_api.dm import message_payloads
-from workspace.messenger_api.dm import models
-from workspace.messenger_api.dm import polls
-from workspace.messenger_api.dm import v2_models
-
+from workspace.messenger_api.dm import (
+    base,
+    helpers,
+    message_payloads,
+    models,
+    polls,
+    v2_models,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             result, session=session
         )
         messages = [_public_fields(row, "messages") for row in rows]
-        for message, snapshot in zip(messages, snapshots):
+        for message, snapshot in zip(messages, snapshots, strict=False):
             poll_reads.apply_page_snapshot(message, snapshot)
         return messages
 

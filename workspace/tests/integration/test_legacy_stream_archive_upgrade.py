@@ -38,7 +38,7 @@ def test_merge_preserves_unarchived_direct_conversation(
                     "INSERT INTO messenger_project_users(project_id,user_uuid) VALUES(%s,%s)",
                     (project, user),
                 )
-            for stream, is_archived in zip(streams, archived):
+            for stream, is_archived in zip(streams, archived, strict=False):
                 db.execute(
                     "INSERT INTO messenger_streams(uuid,project_id,owner_uuid,name,private,direct_user_uuid,is_archived) "
                     "VALUES(%s,%s,%s,'Legacy DM',true,%s,%s)",

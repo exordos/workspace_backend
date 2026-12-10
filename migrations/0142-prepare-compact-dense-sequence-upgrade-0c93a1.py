@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 READ_STATE_SCHEMA_LOCK_KEY = "workspace-read-state-schema-v1"
 PROJECT_DENSE_READ_SEQUENCE_MIGRATION_UUID = (
     "1bca8f2b-147f-4af8-b6e4-8078a3be253b"

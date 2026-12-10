@@ -18,11 +18,7 @@ import enum
 import uuid as sys_uuid
 
 from restalchemy.dm import filters as dm_filters
-from restalchemy.dm import models
-from restalchemy.dm import properties
-from restalchemy.dm import relationships
-from restalchemy.dm import types
-from restalchemy.dm import types_dynamic
+from restalchemy.dm import models, properties, relationships, types, types_dynamic
 from restalchemy.storage.sql import orm
 
 from workspace.common import models as common_models

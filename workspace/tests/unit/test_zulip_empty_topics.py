@@ -5,8 +5,7 @@ import asyncio
 import unittest.mock
 import uuid
 
-from workspace.bridges.zulip import empty_topics
-from workspace.bridges.zulip import outgoing_operations
+from workspace.bridges.zulip import empty_topics, outgoing_operations
 
 
 def test_repair_requires_support_for_empty_subjects_as_well_as_message_ids():

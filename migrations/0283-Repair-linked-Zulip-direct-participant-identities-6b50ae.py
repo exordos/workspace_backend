@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 SCHEMA = """
 CREATE OR REPLACE FUNCTION zulip_direct_message_recipients(
     project_ uuid, provider_ uuid, stream_ uuid, actor_ uuid

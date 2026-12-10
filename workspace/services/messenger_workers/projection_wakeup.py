@@ -10,7 +10,6 @@ import typing
 
 import psycopg
 
-
 LOG = logging.getLogger(__name__)
 CHANNEL = "workspace_projection_tasks"
 

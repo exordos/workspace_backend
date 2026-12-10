@@ -16,7 +16,6 @@
 
 from restalchemy.storage.sql import migrations
 
-
 SYSTEM_FOLDERS = (
     (
         "m_folder_all_view",

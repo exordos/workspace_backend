@@ -6,7 +6,6 @@
 import datetime
 import typing
 
-
 DEFAULT_RETENTION_SECONDS = 3600
 DEFAULT_BATCH_SIZE = 1000
 
