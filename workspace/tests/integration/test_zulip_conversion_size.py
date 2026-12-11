@@ -2,7 +2,6 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
-import base64
 
 import pytest
 
@@ -18,8 +17,8 @@ incoming = incoming_tests.incoming
     [
         ("x" * 6000, False, True),
         ("😀" * 1200, False, True),
-        ("x" * 30_000, True, True),
-        ("😀" * 8000, True, True),
+        ("x\n" * 3000, True, True),
+        ("😀\n" * 3000, True, True),
         ("x" * 40_001, True, False),
     ],
     ids=[
@@ -96,30 +95,28 @@ def test_large_nested_quotes_import_and_replay_without_blocking(
             assert (source in content) == preserve_source
             assert f"/near/{remote})" in content
         else:
-            assert content.startswith("[unknown](urn:forward:")
-            encoded = content.split("?snapshot=", 1)[1].split(")", 1)[0]
-            body = base64.urlsafe_b64decode(encoded + "===").decode()
-            assert body.startswith("> " * 7 + leaf)
-            assert "urn:forward:" not in body
-            assert "/near/108)" in content
+            assert content.startswith(
+                "> [Sender](urn:url:https://zulip.example.com/#narrow/near/108)"
+            )
+            assert "> " * 8 + leaf in content
+            assert content.count("[Sender](urn:url:") == 8
     assert db.execute(
         "SELECT count(DISTINCT content_uuid) FROM messenger_messages "
         "WHERE project_id=%s AND provider_identity IN ('109','110')",
         (account["project_id"],),
-    ).fetchone() == (2,)
+    ).fetchone() == ((2 if oversized else 1),)
     contents = db.execute(
         "SELECT uuid FROM messenger_message_contents WHERE provider_content=%s ORDER BY uuid",
         (source,),
     ).fetchall()
-    if oversized:
-        assert len(contents) == 2
+    assert len(contents) == (2 if oversized else 1)
     assert db.execute(
         "SELECT count(*) FROM bridge_zulip_v5_content_snapshots cache "
         "JOIN messenger_message_contents contents ON contents.uuid=cache.content_uuid "
         "WHERE cache.direction='incoming' AND cache.delivery_uuid IS NULL "
         "AND contents.provider_content=%s",
         (source,),
-    ).fetchone() == (0,)
+    ).fetchone() == (int(direction == "realtime" and not oversized),)
     roots = db.execute(
         "SELECT uuid,content_uuid,content_revision FROM messenger_messages ORDER BY uuid"
     ).fetchall()

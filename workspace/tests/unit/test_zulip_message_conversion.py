@@ -72,7 +72,7 @@ def test_message_reference_fingerprints_cover_accepted_provider_link_forms(fragm
 
 @pytest.mark.parametrize("anchor", ["near", "with"])
 @pytest.mark.parametrize("nested", ["plain", "fence", "blockquote"])
-def test_source_quote_snapshot_is_a_standalone_markdown_block(anchor, nested):
+def test_source_quote_header_is_inside_the_blockquote(anchor, nested):
     origin = "https://zulip.example.test"
     target = f"{origin}/#narrow/{anchor}/101"
     quoted = {
@@ -92,17 +92,37 @@ def test_source_quote_snapshot_is_a_standalone_markdown_block(anchor, nested):
         "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
     }
     result = message_conversion.zulip_to_workspace(message, context)
-    first, _, remaining = result["content"].partition("\n\n")
-    # Clients render a forward snapshot only when its link is the whole block.
-    assert re.fullmatch(
-        r"\[[^\]\n]+\]\(urn:forward:[0-9a-f-]+\?snapshot=[A-Za-z0-9_-]+\)", first
+    quoted_text = "> Supplied text" if nested == "plain" else "> > Supplied text"
+    assert result["content"] == f"> [Alice](urn:url:{target})\n>\n{quoted_text}"
+
+
+def test_imported_quote_has_a_linked_author_at_each_level():
+    origin = "https://zulip.example.test"
+    message = {
+        "id": 201,
+        "content": (
+            f"@_**First Author|7** [said]({origin}/#narrow/near/101):\n"
+            "`````quote\n"
+            f"@_**Second Author|8** [said]({origin}/#narrow/near/102):\n"
+            "````quote\n"
+            f"@_**Third Author|9** [said]({origin}/#narrow/near/103):\n"
+            "```quote\nSelected text\n```\n\nMiddle response\n"
+            "````\n\nFirst response\n`````\n\nOutside the quote"
+        ),
+    }
+    context = {
+        "server_url": origin,
+        "current_message_uuid": "11111111-1111-4111-8111-111111111111",
+        "strict_identities": True,
+        "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
+    }
+    assert message_conversion.zulip_to_workspace(message, context)["content"] == (
+        f"> [First Author](urn:url:{origin}/#narrow/near/101)\n>\n"
+        f"> > [Second Author](urn:url:{origin}/#narrow/near/102)\n> >\n"
+        f"> > > [Third Author](urn:url:{origin}/#narrow/near/103)\n> > >\n"
+        "> > > Selected text\n> >\n> > Middle response\n"
+        ">\n> First response\n\nOutside the quote"
     )
-    assert f"[Alice](urn:url:{target})" in remaining
-    snapshot = base64.urlsafe_b64decode(
-        first.split("?snapshot=", 1)[1][:-1] + "==="
-    ).decode()
-    assert "urn:forward:" not in snapshot
-    assert snapshot == ("Supplied text" if nested == "plain" else "> Supplied text")
 
 
 @pytest.mark.parametrize("syntax", ["link", "bare", "channel", "quote", "nested_quote"])

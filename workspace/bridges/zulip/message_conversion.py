@@ -65,7 +65,7 @@ _STICKER_UUID = (
 _STICKER_LABEL = re.compile(re.escape(STICKER_LABEL_PREFIX) + f"({_STICKER_UUID})")
 _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
-PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v3"
+PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
 
 
 class _ConversionLimitExceeded(Exception):
@@ -567,6 +567,10 @@ def _without_quotes(text: str) -> str:
     return "".join(output)
 
 
+def _blockquote(content: str) -> str:
+    return "\n".join("> " + line if line else ">" for line in content.split("\n"))
+
+
 def _quote_fence(content: str) -> str:
     longest = max((len(item) for item in re.findall(r"`+", content)), default=2)
     marker = "`" * max(3, longest + 1)
@@ -1015,9 +1019,24 @@ class _ZulipToWorkspace:
                     if output and not "".join(output[-2:]).endswith("\n\n"):
                         output.append("\n")
                     message_id = _near_id(header["url"]) if header else None
+                    policy = self.context.get("provider_message_reference_policy")
+                    source = (
+                        self.target(header["url"])
+                        if header is not None and self.context.get("strict_identities")
+                        else None
+                    )
                     if (
+                        policy
+                        and header is not None
+                        and message_id is not None
+                        and source
+                    ):
+                        author = _markdown_link(_escape_label(header["name"]), source)
+                        quoted_body = self.body(content, quoted=True, depth=depth + 1)
+                        output.append(_blockquote(author + "\n\n" + quoted_body))
+                    elif (
                         header is not None
-                        and not self.context.get("provider_message_reference_policy")
+                        and not policy
                         and message_id is not None
                         and urllib.parse.urlsplit(header["url"]).netloc
                         == urllib.parse.urlsplit(self.context["server_url"]).netloc
@@ -1063,35 +1082,16 @@ class _ZulipToWorkspace:
                     else:
                         converted = (
                             self.body(content, quoted=True, depth=depth + 1)
-                            if self.context.get("provider_message_reference_policy")
-                            and header is not None
-                            and message_id is not None
+                            if policy and header is not None and message_id is not None
                             else self.inline(content, quoted=True)
                         )
-                        if quoted and self.context.get(
-                            "provider_message_reference_policy"
-                        ):
-                            # Nested snapshots share this message's identity;
-                            # clients treat those references as a quote cycle.
-                            output.append(
-                                "\n".join(
-                                    "> " + line if line else ">"
-                                    for line in converted.split("\n")
-                                )
-                            )
+                        if quoted and policy:
+                            output.append(_blockquote(converted))
                         else:
                             output.append(self.snapshot(converted))
                         if header is not None and self.context.get("strict_identities"):
-                            source = self.target(header["url"])
                             output.append(
-                                (
-                                    "\n\n"
-                                    if self.context.get(
-                                        "provider_message_reference_policy"
-                                    )
-                                    and message_id is not None
-                                    else "\n"
-                                )
+                                ("\n\n" if policy and message_id is not None else "\n")
                                 + (
                                     _markdown_link(
                                         _escape_label(header["name"]), source
@@ -1129,12 +1129,7 @@ class _ZulipToWorkspace:
                 content = "".join(lines)
                 converted = self.inline(content.removesuffix("\n"), quoted=True)
                 if quoted and self.context.get("provider_message_reference_policy"):
-                    output.append(
-                        "\n".join(
-                            "> " + line if line else ">"
-                            for line in converted.split("\n")
-                        )
-                    )
+                    output.append(_blockquote(converted))
                 else:
                     output.append(self.snapshot(converted))
                 if content.endswith("\n"):
