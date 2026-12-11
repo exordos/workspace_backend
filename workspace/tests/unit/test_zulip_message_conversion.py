@@ -161,8 +161,9 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
     ("cross_channel", "mapped_placement"),
     [(False, None), (True, None), (False, "88888888-8888-4888-8888-888888888888")],
 )
+@pytest.mark.parametrize("same_server", [True, False])
 def test_exporting_an_imported_quote_preserves_its_source_link(
-    cross_channel, mapped_placement
+    cross_channel, mapped_placement, same_server
 ):
     origin = "https://zulip.example.test"
     container = "11111111-1111-4111-8111-111111111111"
@@ -209,20 +210,26 @@ def test_exporting_an_imported_quote_preserves_its_source_link(
         payload["content"].split("?", 1)[1][:-1]
     )
     assert "[Open in Zulip]" not in snapshot
+    mentioned_id = 8 if same_server else 18
     exported = message_conversion.workspace_to_zulip(
         payload,
         {
-            "server_url": origin,
+            "server_url": origin if same_server else "https://another.example.test",
             "project_uuid": QUOTE_PROJECT_UUID,
             "zulip_namespace": QUOTE_PROVIDER_UUID,
             "message_ids": {container: 201},
             "messages": {201: message},
-            "mention_uuids": {"id:8": mentioned},
+            "strict_identities": True,
+            "user_ids": {mentioned: mentioned_id},
         },
     )
+    header = (
+        f"@_**Quoted Author|7** [said]({original_url})"
+        if same_server
+        else f"[Quoted Author]({original_url})"
+    )
     assert exported == (
-        f"@_**Quoted Author|7** [said]({original_url}):\n```quote\n"
-        "@_**Mentioned User|8** in the excerpt\n```"
+        f"{header}:\n```quote\n@_**|{mentioned_id}** in the excerpt\n```"
     )
 
 

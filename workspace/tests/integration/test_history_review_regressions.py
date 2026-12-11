@@ -5,7 +5,9 @@ import asyncio
 
 import pytest
 
-from workspace.bridges.zulip import incoming_operations, outgoing_operations
+import workspace.bridges.zulip.incoming_operations as incoming_operations
+import workspace.bridges.zulip.message_conversion as message_conversion
+import workspace.bridges.zulip.outgoing_operations as outgoing_operations
 from workspace.tests.integration import test_zulip_history as history_tests
 
 incoming = history_tests.incoming
@@ -41,6 +43,55 @@ def test_incoming_content_update_without_edit_time_advances_clock(incoming):
             (content, account["project_id"], identifier),
         ).fetchone()[0]
     assert actual > before
+
+
+def test_quote_remains_visible_after_losing_access_to_source(incoming):
+    api, _, account, _, _ = incoming
+    incoming_tests = history_tests.incoming_tests
+    source_url = (
+        account["settings"]["server_url"]
+        + "/#narrow/channel/43-Source/topic/General/near/101"
+    )
+    excerpt = "Quoted excerpt"
+    incoming_tests.apply(
+        incoming,
+        {
+            "type": "subscription",
+            "op": "add",
+            "subscriptions": [
+                {"stream_id": 42, "name": "Channel"},
+                {"stream_id": 43, "name": "Source", "invite_only": True},
+            ],
+        },
+        {
+            "type": "message",
+            "message": history_tests.message(101, excerpt, stream_id=43),
+        },
+        {
+            "type": "message",
+            "message": history_tests.message(
+                201, f"@_**Sender|7** [said]({source_url}):\n```quote\n{excerpt}\n```"
+            ),
+        },
+    )
+    incoming_tests.drain()
+    base = "/v1/messenger/messages/"
+    quote = next(
+        row for row in api.get(base).json() if row["provider_identity"] == "201"
+    )
+    (reference,) = message_conversion.workspace_references(quote["payload"]["content"])
+    kind, identifier, query = reference
+    assert kind == "forward"
+    assert excerpt in message_conversion.parse_snapshot(query)
+    assert api.get(base + identifier).json()["provider_identity"] == "101"
+
+    incoming_tests.apply(
+        incoming, {"type": "subscription", "op": "remove", "stream_ids": [43]}
+    )
+    incoming_tests.drain()
+
+    assert api.get(base + quote["uuid"]).json()["payload"] == quote["payload"]
+    assert api.get(base + identifier).status_code == 404
 
 
 @pytest.mark.parametrize("lane", ["history", "realtime"])

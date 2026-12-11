@@ -1420,10 +1420,11 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
                     {"kind": "markdown", "content": excerpt},
                     context,
                 )
-                return (
-                    f"@_**{_unescape(label)}|{author}** [said]({url}):\n"
-                    + _quote_fence(excerpt)
-                )
+                if source_message_id(url, context.get("server_url", "")) is not None:
+                    header = f"@_**{_unescape(label)}|{author}** [said]({url})"
+                else:
+                    header = _markdown_link(label, url)
+                return f"{header}:\n{_quote_fence(excerpt)}"
             content = workspace_to_zulip(
                 {"kind": "markdown", "content": snapshot}, context
             )
