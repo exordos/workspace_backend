@@ -317,22 +317,19 @@ async def context(
     reference_policy = (
         message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY if refs["messages"] else {}
     )
-    quote_ids = incoming_operations.quote_source_ids(messages, account)
+    active = {row["provider_identity"]: row["uuid"] for row in streams if row["active"]}
     quote_targets = (
-        {
-            identity: placement
-            for identity, placement in prepared.get("quote_placements", {}).items()
-            if identity in quote_ids
-        }
+        prepared.get("quote_placements", {})
         if prepared is not None
         else await incoming_operations.resolve_quote_placements(
-            functools.partial(incoming_operations.rows, connection), account, quote_ids
+            functools.partial(incoming_operations.rows, connection),
+            account,
+            incoming_operations.quote_source_scopes(messages, account, active),
         )
     )
     references = (
         (reference_policy, quote_targets) if quote_targets else reference_policy
     )
-    active = {row["provider_identity"]: row["uuid"] for row in streams if row["active"]}
     attached_messages = [
         (active[identity], item)
         for item in messages

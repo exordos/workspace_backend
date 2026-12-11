@@ -106,7 +106,7 @@ def test_history_resolves_an_id_only_mention_of_a_channel_peer(incoming):
 
         asyncio.run(scan())
         incoming_tests.drain()
-        row, = api.get("/v1/messenger/messages/").json()
+        (row,) = api.get("/v1/messenger/messages/").json()
         mention = rf"[cassi\-mention\-peer](urn:user:{linked.owner_user_uuid}"
         assert row["payload"]["content"] == f'Hello {mention}) and {mention} "silent")'
     finally:
@@ -1260,8 +1260,8 @@ def test_bulk_page_keeps_excerpt_and_links_to_the_workspace_placement(
             await drain(service, account)
 
     asyncio.run(run())
-    if batch_size == 1:
-        # A newest-first scan sees the quote before the other stream arrives.
+    if source_stream != 42:
+        # A bare near link resolves once the other stream's source is stored.
         request(db, account)
         asyncio.run(run())
     rows = api.get("/v1/messenger/messages/").json()

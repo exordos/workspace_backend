@@ -169,7 +169,9 @@ def test_exporting_an_imported_quote_preserves_its_source_link(
     mentioned = "22222222-2222-4222-8222-222222222222"
     route = "channel/5-Source/topic/Topic/" if cross_channel else ""
     original_url = f"{origin}/#narrow/{route}near/101"
-    source_stream = "77777777-7777-4777-8777-777777777777"
+    source_stream = str(
+        uuid.uuid5(uuid.UUID(QUOTE_PROJECT_UUID), f"{QUOTE_PROVIDER_UUID}:stream:5")
+    )
     message = {
         "id": 201,
         "type": "private",
@@ -186,7 +188,7 @@ def test_exporting_an_imported_quote_preserves_its_source_link(
         "zulip_namespace": QUOTE_PROVIDER_UUID,
         "quote_stream_uuid": QUOTE_STREAM_UUID,
         "stream_ids": {"Source": "5"},
-        "stream_uuids": {"Source": source_stream},
+        "stream_uuids": {"Source": "77777777-7777-4777-8777-777777777777"},
         "quote_placements": {"101": mapped_placement} if mapped_placement else {},
         "current_message_uuid": container,
         "strict_identities": True,

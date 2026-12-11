@@ -346,7 +346,6 @@ class Operations(incoming_operations.Operations):
             (*scope, [row["uuid"] for row in streams]),
         )
         page_ids = {str(item["id"]) for item in messages}
-        quote_ids = incoming_operations.quote_source_ids(messages, account)
         known = await self.db.sql(MESSAGES_SQL, (*scope, sorted(page_ids)))
         identities = {
             row["provider_identity"]: row["uuid"]
@@ -375,10 +374,13 @@ class Operations(incoming_operations.Operations):
                 identifier, incoming_operations._uuid_text(uuid_strings, stream_uuid)
             )
         quote_targets = await incoming_operations.resolve_quote_placements(
-            self.db.sql, account, quote_ids - page_ids
-        )
-        quote_targets.update(
-            {identity: str(public_ids[identity]) for identity in quote_ids & page_ids}
+            self.db.sql,
+            account,
+            incoming_operations.quote_source_scopes(
+                messages,
+                account,
+                {key: value["uuid"] for key, value in stream_map.items()},
+            ),
         )
         prepared = {
             "catalog": people,

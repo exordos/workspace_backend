@@ -66,39 +66,40 @@ def test_private_target_import_does_not_change_a_readers_link(incoming, lane, sy
         return http.request.return_value
 
     http.request.side_effect = provider_request
-    history_tests.incoming_tests.apply(
-        peer,
-        {
-            "type": "subscription",
-            "op": "add",
-            "subscriptions": [
-                {"stream_id": 42, "name": "Channel", "description": ""}
-            ],
-        },
-    )
+    for viewer in (peer, incoming):
+        history_tests.incoming_tests.apply(
+            viewer,
+            {
+                "type": "subscription",
+                "op": "add",
+                "subscriptions": [
+                    {"stream_id": 42, "name": "Channel", "description": ""}
+                ],
+            },
+        )
 
-    async def import_history():
-        history_tests.request(db, peer[2], cutoff_id=201)
-        async with history_tests.worker(peer, {201: probe}) as (service, _):
-            await history_tests.drain(service, peer[2])
+    async def import_history(viewer):
+        history_tests.request(db, viewer[2], cutoff_id=201)
+        async with history_tests.worker(viewer, {201: probe}) as (service, _):
+            await history_tests.drain(service, viewer[2])
 
-    def scan():
+    def scan(viewer):
         if lane == "history":
-            asyncio.run(import_history())
+            asyncio.run(import_history(viewer))
         else:
-            history_tests.incoming_tests.apply(peer, {"type": "message", "message": probe})
+            history_tests.incoming_tests.apply(
+                viewer, {"type": "message", "message": probe}
+            )
 
     def visible_message():
         response = api.get("/v1/messenger/messages/", user=linked.owner_user_uuid)
         assert response.status_code == 200
         return next(
-            item
-            for item in response.json()
-            if item["provider_identity"] == "201"
+            item for item in response.json() if item["provider_identity"] == "201"
         )
 
     try:
-        scan()
+        scan(peer)
         before = visible_message()
         http.request.return_value = {
             "stream": {"stream_id": 43, "name": "Private", "description": ""}
@@ -117,10 +118,18 @@ def test_private_target_import_does_not_change_a_readers_link(incoming, lane, sy
             "WHERE message.project_id=%s AND message.provider_identity='101'",
             (account["project_id"],),
         ).fetchone()[0]
-        assert api.get(
-            f"/v1/messenger/messages/{target}", user=linked.owner_user_uuid
-        ).status_code == 404
-        scan()
+        assert (
+            api.get(
+                f"/v1/messenger/messages/{target}", user=linked.owner_user_uuid
+            ).status_code
+            == 404
+        )
+        scan(peer)
         assert visible_message() == before
+        if syntax in ("quote", "nested_quote"):
+            scan(incoming)
+            assert visible_message() == before
+            scan(peer)
+            assert visible_message() == before
     finally:
         linked.delete()

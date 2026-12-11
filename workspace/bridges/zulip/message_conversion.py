@@ -624,9 +624,6 @@ def _source_quote_stream(url: str, context: dict) -> str:
     )
     if channel is None or not context.get("project_uuid"):
         return context.get("quote_stream_uuid", "-")
-    for name, stream_id in context.get("stream_ids", {}).items():
-        if stream_id == channel[1] and name in context.get("stream_uuids", {}):
-            return context["stream_uuids"][name]
     return str(
         uuid.uuid5(
             uuid.UUID(context["project_uuid"]),
