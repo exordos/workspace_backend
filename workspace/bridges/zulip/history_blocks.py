@@ -323,6 +323,8 @@ async def context(
             functools.partial(incoming_operations.rows, connection), account, quote_ids
         )
     )
+    if quote_targets:
+        references = (references, quote_targets)
     active = {row["provider_identity"]: row["uuid"] for row in streams if row["active"]}
     attached_messages = [
         (active[identity], item)
@@ -403,7 +405,6 @@ async def context(
             files,
         ]
         + ([stickers] if stickers else [])
-        + ([quote_targets] if quote_targets else [])
     )
 
 
