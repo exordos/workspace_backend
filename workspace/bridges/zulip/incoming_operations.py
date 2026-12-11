@@ -716,7 +716,6 @@ def conversion_context(
         "topic_uuids": collections.ChainMap(base["topic_uuids"], topic_uuids),
         "messages": base["messages"],
         "mention_uuids": base["mention_uuids"],
-        "mention_names": base["mention_names"],
         "stream_uuids": collections.ChainMap(
             {stream["name"]: stream_uuid}, base["stream_uuids"]
         ),
@@ -736,12 +735,15 @@ def conversion_context(
             "message_uuids",
             "topic_uuids",
             "mention_uuids",
-            "mention_names",
             "stream_uuids",
             "stream_ids",
             "dm_stream_uuids",
         ):
             context[name] = dict(context[name])
+    content = data["content"]
+    if "@**|" in content or "@_**|" in content:
+        names = base["mention_names"]
+        context["mention_names"] = names if shared else dict(names)
     return context
 
 
@@ -2611,7 +2613,8 @@ class Operations:
             user = str(await self.user(connection, account, remote))
             context["mention_uuids"][f"id:{remote}"] = user
             context["mention_uuids"][f"name:{person['full_name']}"] = user
-            context["mention_names"][user] = person["full_name"]
+            if "mention_names" in context:
+                context["mention_names"][user] = person["full_name"]
         content_snapshots = await rows(
             connection,
             SELECT_CONTENT_SNAPSHOT_SQL,
