@@ -89,7 +89,7 @@ def test_history_resolves_an_id_only_mention_of_a_channel_peer(incoming):
     linked, _ = incoming_tests.peer_account(incoming)
     try:
         db.execute(
-            "UPDATE m_workspace_users SET first_name='Cassi Mention Peer' WHERE uuid=%s",
+            "UPDATE m_workspace_users SET first_name=NULL, username='cassi-mention-peer' WHERE uuid=%s",
             (linked.owner_user_uuid,),
         )
         messages = {101: message(101, "Hello @**|8** and @_**|8**")}
@@ -102,7 +102,7 @@ def test_history_resolves_an_id_only_mention_of_a_channel_peer(incoming):
         asyncio.run(scan())
         incoming_tests.drain()
         row, = api.get("/v1/messenger/messages/").json()
-        mention = f"[Cassi Mention Peer](urn:user:{linked.owner_user_uuid}"
+        mention = rf"[cassi\-mention\-peer](urn:user:{linked.owner_user_uuid}"
         assert row["payload"]["content"] == f'Hello {mention}) and {mention} "silent")'
     finally:
         linked.delete()

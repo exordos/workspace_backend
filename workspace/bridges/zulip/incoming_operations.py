@@ -138,8 +138,7 @@ SELECT_MESSAGE_CLOCKS_SQL = """
       AND provider_identity=ANY(%s::text[])
 """
 SELECT_CATALOG_SQL = """
-    SELECT account.external_account_id, account.owner_user_uuid,
-           COALESCE(NULLIF(users.first_name, ''), users.username) AS first_name
+    SELECT account.external_account_id, account.owner_user_uuid, users.first_name, users.username
     FROM m_external_accounts_v2 account
     JOIN m_workspace_users users ON users.uuid = account.owner_user_uuid
     WHERE account.project_id = %s AND account.provider_uuid = %s
@@ -648,7 +647,7 @@ def conversion_context_base(
         mentions[f"id:{person['external_account_id']}"] = user
         if person["first_name"]:
             mentions[f"name:{person['first_name']}"] = user
-            mention_names[user] = person["first_name"]
+        mention_names[user] = person["first_name"] or person["username"]
     for item in prepared.get("streams", []):
         identifier = _uuid_text(strings, item["uuid"])
         streams[item["name"]] = identifier
