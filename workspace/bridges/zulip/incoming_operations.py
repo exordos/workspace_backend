@@ -138,7 +138,7 @@ SELECT_MESSAGE_CLOCKS_SQL = """
       AND provider_identity=ANY(%s::text[])
 """
 SELECT_CATALOG_SQL = """
-    SELECT account.external_account_id, account.owner_user_uuid, users.first_name
+    SELECT account.external_account_id, account.owner_user_uuid, users.first_name, users.username
     FROM m_external_accounts_v2 account
     JOIN m_workspace_users users ON users.uuid = account.owner_user_uuid
     WHERE account.project_id = %s AND account.provider_uuid = %s
@@ -589,12 +589,17 @@ async def rows(
 def references(messages: list) -> dict:
     people = {str(item["sender_id"]) for item in messages}
     names, remote_topics, named_topics, message_ids = set(), set(), set(), set()
+    id_only_mentions = set()
     for item in messages:
         content = item["content"]
-        for name, remote in re.findall(r"@_?\*\*([^*|]+)(?:\|([0-9]+))?\*\*", content):
+        for name, remote in re.findall(
+            r"@_?\*\*([^*|\n]*)(?:\|([0-9]+))?\*\*", content
+        ):
             if remote:
                 people.add(remote)
-            else:
+                if not name:
+                    id_only_mentions.add(remote)
+            elif name:
                 names.add(name)
         for value in re.findall(r"#\*\*([^*]+)\*\*", content):
             topic, separator, remote = value.rpartition("@")
@@ -610,6 +615,7 @@ def references(messages: list) -> dict:
             remote_topics.add(f"{stream}:{topic}")
     return {
         "people": list(people),
+        "id_only_mentions": sorted(id_only_mentions),
         "names": list(names),
         "remote_topics": list(remote_topics),
         "named_topics": list(named_topics),
@@ -628,12 +634,20 @@ def conversion_context_base(
 ) -> dict:
     """Resolve the immutable catalog once for a history page."""
     strings: dict = {} if uuid_strings is None else uuid_strings
-    mentions, streams, stream_ids, direct, topics = {}, {}, {}, {}, {}
+    mentions, mention_names, streams, stream_ids, direct, topics = (
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+    )
     for person in prepared.get("catalog", []):
         user = _uuid_text(strings, person["owner_user_uuid"])
         mentions[f"id:{person['external_account_id']}"] = user
         if person["first_name"]:
             mentions[f"name:{person['first_name']}"] = user
+        mention_names[user] = person["first_name"] or person["username"]
     for item in prepared.get("streams", []):
         identifier = _uuid_text(strings, item["uuid"])
         streams[item["name"]] = identifier
@@ -650,6 +664,7 @@ def conversion_context_base(
         "own_user_id": account["external_account_id"],
         "messages": {},
         "mention_uuids": types.MappingProxyType(mentions),
+        "mention_names": types.MappingProxyType(mention_names),
         "stream_uuids": types.MappingProxyType(streams),
         "stream_ids": types.MappingProxyType(stream_ids),
         "dm_stream_uuids": types.MappingProxyType(direct),
@@ -725,6 +740,10 @@ def conversion_context(
             "dm_stream_uuids",
         ):
             context[name] = dict(context[name])
+    content = data["content"]
+    if "@**|" in content or "@_**|" in content:
+        names = base["mention_names"]
+        context["mention_names"] = names if shared else dict(names)
     return context
 
 
@@ -2594,6 +2613,8 @@ class Operations:
             user = str(await self.user(connection, account, remote))
             context["mention_uuids"][f"id:{remote}"] = user
             context["mention_uuids"][f"name:{person['full_name']}"] = user
+            if "mention_names" in context:
+                context["mention_names"][user] = person["full_name"]
         content_snapshots = await rows(
             connection,
             SELECT_CONTENT_SNAPSHOT_SQL,

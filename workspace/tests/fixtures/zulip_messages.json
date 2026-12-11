@@ -2925,10 +2925,10 @@
       },
       "strict_identities": true,
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -2936,7 +2936,7 @@
       "content": "[Bob Example](urn:user:7af731c9-ccd4-5318-9a12-bab962ee4679 \"silent\") marked this topic as unresolved."
     },
     "unsupported_features": [],
-    "expected_zulip_content": "@_**Bob Example|12** marked this topic as unresolved.",
+    "expected_zulip_content": "@_**|12** marked this topic as unresolved.",
     "expected_quote_count": 0
   },
   {
@@ -2975,10 +2975,10 @@
       },
       "strict_identities": true,
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3025,10 +3025,10 @@
       },
       "strict_identities": true,
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3036,7 +3036,7 @@
       "content": "[Notification Bot](urn:forward:a53ef2e8-9ce5-5810-9440-400c6cb23b74?snapshot=W0JvYiBFeGFtcGxlXSh1cm46dXNlcjo3YWY3MzFjOS1jY2Q0LTUzMTgtOWExMi1iYWI5NjJlZTQ2NzkgInNpbGVudCIp)"
     },
     "unsupported_features": [],
-    "expected_zulip_content": "@_**Notification Bot|6** [said](https://zulip.example.test/#narrow/channel/42-general/topic/Formatting.20examples/near/1070):\n```quote\n@_**Bob Example|12**\n```",
+    "expected_zulip_content": "@_**Notification Bot|6** [said](https://zulip.example.test/#narrow/channel/42-general/topic/Formatting.20examples/near/1070):\n```quote\n@_**|12**\n```",
     "expected_quote_count": 1
   },
   {
@@ -3072,10 +3072,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3118,10 +3118,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3164,10 +3164,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3210,10 +3210,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       },
       "strict_identities": true,
       "current_message_uuid": "b86acf74-3b26-5e4b-8a62-509ed24a8e54",
@@ -3226,7 +3226,7 @@
       "content": "[unknown](urn:forward:b86acf74-3b26-5e4b-8a62-509ed24a8e54?snapshot=W0JvYiBFeGFtcGxlXSh1cm46dXNlcjo3YWY3MzFjOS1jY2Q0LTUzMTgtOWExMi1iYWI5NjJlZTQ2NzkgInNpbGVudCIp)"
     },
     "unsupported_features": [],
-    "expected_zulip_content": "```quote\n@_**Bob Example|12**\n```"
+    "expected_zulip_content": "```quote\n@_**|12**\n```"
   },
   {
     "name": "literal_silent_user_mentions",
@@ -3261,10 +3261,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {
@@ -3307,10 +3307,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       },
       "user_group_ids": {
         "Engineering": 101
@@ -3358,10 +3358,10 @@
         "name:Bob Example": "7af731c9-ccd4-5318-9a12-bab962ee4679"
       },
       "user_ids": {
-        "7af731c9-ccd4-5318-9a12-bab962ee4679": [
-          "12",
-          "Bob Example"
-        ]
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": 12
+      },
+      "mention_names": {
+        "7af731c9-ccd4-5318-9a12-bab962ee4679": "Bob Example"
       }
     },
     "expected_payload": {

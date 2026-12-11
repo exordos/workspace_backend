@@ -204,10 +204,8 @@ SELECT_DIRECT_PEERS_SQL = """
 """
 
 SELECT_USER_REFERENCE_SQL = """
-    SELECT account.external_account_id,
-           COALESCE(nullif(users.first_name, ''), users.username) AS name
+    SELECT account.external_account_id
     FROM m_external_accounts_v2 account
-    JOIN m_workspace_users users ON users.uuid = account.owner_user_uuid
     WHERE account.project_id = %s
       AND account.owner_user_uuid = %s
       AND account.provider_uuid = %s
@@ -1179,10 +1177,7 @@ class Operations:
                 )
                 if not users:
                     raise ValueError(f"No Zulip user mapping for {identifier}")
-                context["user_ids"][identifier] = (
-                    int(users[0]["external_account_id"]),
-                    users[0]["name"],
-                )
+                context["user_ids"][identifier] = int(users[0]["external_account_id"])
             elif kind in ("message", "quote", "forward"):
                 placements = await self.db.sql(
                     SELECT_MESSAGE_REFERENCE_SQL,
