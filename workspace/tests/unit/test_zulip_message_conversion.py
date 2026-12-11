@@ -93,9 +93,8 @@ def test_source_quote_uses_a_native_card_with_author_and_original_link(anchor, n
     }
     result = message_conversion.zulip_to_workspace(message, context)
     quoted_text = "Supplied text" if nested == "plain" else "> Supplied text"
-    assert result["content"].startswith(
-        f"[Alice](urn:forward:{context['current_message_uuid']}?"
-    )
+    source_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:url:{target}")
+    assert result["content"].startswith(f"[Alice](urn:forward:{source_uuid}?")
     query = result["content"].split("?", 1)[1][:-1]
     assert message_conversion.parse_snapshot(query) == (
         f"[Open in Zulip](urn:url:{target})\n\n{quoted_text}"
@@ -124,9 +123,7 @@ def test_imported_quote_has_a_linked_author_at_each_level():
     }
     result = message_conversion.zulip_to_workspace(message, context)["content"]
     card, _, reply = result.partition("\n\n")
-    assert card.startswith(
-        f"[First Author](urn:forward:{context['current_message_uuid']}?"
-    )
+    assert card.startswith("[First Author](urn:forward:")
     assert reply == "Outside the quote"
     assert message_conversion.parse_snapshot(card.split("?", 1)[1][:-1]) == (
         f"[Open in Zulip](urn:url:{origin}/#narrow/near/101)\n\n"
@@ -170,6 +167,40 @@ def test_exporting_an_imported_quote_preserves_its_source_link():
     )
     assert exported == (
         f"```quote\n[Open in Zulip]({original_url})\n\n"
+        "@_**Mentioned User|8** in the excerpt\n```"
+    )
+
+
+def test_exporting_a_native_snapshot_keeps_its_author_with_a_zulip_link():
+    origin = "https://zulip.example.test"
+    original = "11111111-1111-4111-8111-111111111111"
+    mentioned = "22222222-2222-4222-8222-222222222222"
+    linked_url = f"{origin}/#narrow/near/101"
+    selected = (
+        f"[Open in Zulip](urn:url:{linked_url})\n\n"
+        f'[Mentioned User](urn:user:{mentioned} "silent") in the excerpt'
+    )
+    snapshot = base64.urlsafe_b64encode(selected.encode()).decode().rstrip("=")
+    payload = {
+        "kind": "markdown",
+        "content": f"[Original Author](urn:forward:{original}?snapshot={snapshot})",
+    }
+    context = {
+        "server_url": origin,
+        "message_ids": {original: 201},
+        "messages": {
+            201: {
+                "type": "private",
+                "sender_id": 9,
+                "sender_full_name": "Original Author",
+            },
+        },
+        "mention_uuids": {"id:8": mentioned},
+    }
+
+    assert message_conversion.workspace_to_zulip(payload, context) == (
+        f"@_**Original Author|9** [said]({origin}/#narrow/near/201):\n"
+        f"```quote\n[Open in Zulip]({linked_url})\n\n"
         "@_**Mentioned User|8** in the excerpt\n```"
     )
 

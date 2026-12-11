@@ -695,16 +695,23 @@ class _ZulipToWorkspace:
         return str(uuid.uuid5(namespace, message_id))
 
     def snapshot(
-        self, content: str, author: str = "unknown", message_id: str | None = None
+        self,
+        content: str,
+        author: str = "unknown",
+        message_id: str | None = None,
+        *,
+        source_url: str | None = None,
     ) -> str:
-        if message_id is None:
+        if source_url is not None:
+            # The snapshot has a provider link, not a local message reference.
+            identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, source_url))
+        elif message_id is not None:
+            identifier = self.message_uuid(message_id)
+        else:
             self.uses_current_message = True
-        identifier = (
-            self.message_uuid(message_id)
-            if message_id is not None
-            else self.context.get("current_message_uuid")
-            or self.message_uuid(str(self.message["id"]))
-        )
+            identifier = self.context.get("current_message_uuid") or self.message_uuid(
+                str(self.message["id"])
+            )
         label = _escape_label(author)
         prefix = _markdown_link(label, f"urn:forward:{identifier}?snapshot=")
         data = content.encode()
@@ -1042,7 +1049,9 @@ class _ZulipToWorkspace:
                             original = _markdown_link(_SOURCE_QUOTE_LINK_LABEL, source)
                             output.append(
                                 self.snapshot(
-                                    original + "\n\n" + quoted_body, header["name"]
+                                    original + "\n\n" + quoted_body,
+                                    header["name"],
+                                    source_url=source,
                                 )
                             )
                     elif (
@@ -1342,9 +1351,6 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             if (
                 source is not None
                 and label != "unknown"
-                # An imported quote carries its source link in the snapshot.
-                # Its UUID identifies the enclosing message, with its own author.
-                and not snapshot.startswith(f"[{_SOURCE_QUOTE_LINK_LABEL}](urn:url:")
                 and (
                     _SILENT_USER_LINK.search(snapshot)
                     or any(

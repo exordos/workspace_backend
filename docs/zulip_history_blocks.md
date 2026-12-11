@@ -39,8 +39,11 @@ versioned reference policy enters conversion-cache keys. An authored quote
 uses the existing Workspace quote card, with the original author as its title
 and a link to the source message inside the card. Nested excerpts keep their
 own linked authors as Markdown blockquotes. Anonymous quotes still use
-standalone snapshots. The importer keeps its depth and payload-size limits,
-and converts older quote layouts on the next scan of the affected block.
+standalone snapshots. Imported quote cards derive their snapshot identifier
+from the provider link. Exporting them keeps that link and excerpt without
+attributing them to the author of the enclosing message. The importer keeps
+its depth and payload-size limits and converts older quote layouts on the next
+scan of the affected block.
 
 The worker still downloads source snapshots. A matching newer block does not end
 the scan: edits, reactions and personal flags may change anywhere in history.
