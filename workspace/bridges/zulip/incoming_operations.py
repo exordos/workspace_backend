@@ -715,6 +715,9 @@ def conversion_context(
         ),
         "files": {},
     }
+    if message_conversion._QUOTE_HEADER.search(data.get("content", "")):
+        context["project_uuid"] = _uuid_text(strings, account["project_id"])
+        context["quote_stream_uuid"] = stream_uuid
     if not shared:
         for name in (
             "message_uuids",

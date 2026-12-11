@@ -135,6 +135,9 @@ def test_batch_context_matches_reference_bytes_and_converted_payload(example, pr
     elif profile == "unsupported":
         data["content"] = "```math\nx+y\n```"
     expected = reference_context(account, data, stream, topic, public, prepared)
+    if profile == "quote":
+        expected["project_uuid"] = str(account["project_id"])
+        expected["quote_stream_uuid"] = str(stream["uuid"])
     shared = incoming_operations.conversion_context_base(account, prepared)
     actual = incoming_operations.conversion_context(
         account, data, stream, topic, public, prepared, base=shared

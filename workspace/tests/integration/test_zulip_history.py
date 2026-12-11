@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import copy
 import datetime
+import urllib.parse
 import uuid
 from unittest import mock
 
@@ -1215,7 +1216,7 @@ def test_history_snapshot_preserves_native_reaction_facts_and_aggregates(incomin
     assert result["reactions"] == {"heart": 1}
 
 
-def test_bulk_page_keeps_source_excerpt_and_author_link(incoming):
+def test_bulk_page_keeps_excerpt_and_links_to_the_workspace_placement(incoming):
     api, db, account, _, _ = incoming
     messages = {
         101: message(101, "Source text"),
@@ -1235,11 +1236,12 @@ def test_bulk_page_keeps_source_excerpt_and_author_link(incoming):
     rows = api.get("/v1/messenger/messages/").json()
     by_remote = {row["provider_identity"]: row for row in rows}
     content = by_remote["102"]["payload"]["content"]
-    assert content.startswith("[Sender](urn:forward:")
-    assert message_conversion.parse_snapshot(content.split("?", 1)[1][:-1]) == (
-        "[Open in Zulip](urn:url:https://zulip.example.com/#narrow/near/101)\n\nSource text"
-    )
-
+    assert content.startswith(f"[Sender](urn:forward:{by_remote['101']['uuid']}?")
+    snapshot = message_conversion.parse_snapshot(content.split("?", 1)[1][:-1])
+    marker, _, excerpt = urllib.parse.unquote(snapshot).partition("\n\n")
+    assert marker.startswith("[workspace-zulip-quote-7]: <urn:zulip-source:")
+    assert marker.endswith(":https://zulip.example.com/#narrow/near/101>")
+    assert excerpt == "Source text"
 
 
 @pytest.mark.parametrize("preexisting_attachment", [False, True])

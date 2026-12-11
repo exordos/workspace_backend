@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
+import urllib.parse
 from unittest import mock
 
 import pytest
@@ -80,9 +81,11 @@ def test_source_quote_reconverts_an_already_certified_v3_snapshot(incoming):
     assert asyncio.run(scan()) == 1
     card = content()
     assert card.startswith("[Alice](urn:forward:")
-    assert message_conversion.parse_snapshot(card.split("?", 1)[1][:-1]) == (
-        f"[Open in Zulip](urn:url:{url})\n\nSupplied text"
-    )
+    snapshot = message_conversion.parse_snapshot(card.split("?", 1)[1][:-1])
+    marker, _, excerpt = urllib.parse.unquote(snapshot).partition("\n\n")
+    assert marker.startswith("[workspace-zulip-quote-7]: <urn:zulip-source:")
+    assert marker.endswith(f":{url}>")
+    assert excerpt == "Supplied text"
     assert asyncio.run(scan()) == 0
 
 

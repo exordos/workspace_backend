@@ -42,7 +42,7 @@ _INLINE = (
     r"|(?P<emoji>:[\w+-]+:)"
 )
 _QUOTE_HEADER = re.compile(
-    r"@_?\*\*(?P<name>[^|\n]+)\|\d+\*\* "
+    r"@_?\*\*(?P<name>[^|\n]+)\|(?P<author>\d+)\*\* "
     r"\[[^\]\n]+\]\((?P<url>\S+?)\)"
     r"(?: to @_?\*\*[^\n]+\*\*| in \[[^\n]+\]\([^\n]+\))?:\r?\n"
 )
@@ -65,7 +65,10 @@ _STICKER_UUID = (
 _STICKER_LABEL = re.compile(re.escape(STICKER_LABEL_PREFIX) + f"({_STICKER_UUID})")
 _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
-_SOURCE_QUOTE_LINK_LABEL = "Open in Zulip"
+_SOURCE_QUOTE_DEFINITION = re.compile(
+    r"^\[workspace-zulip-quote-(\d+)\]: "
+    r"<urn:zulip-source:([\da-f-]{36}|-):([^<>\s]+)>\n\n"
+)
 PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
 
 
@@ -586,6 +589,63 @@ def _near_id(url: str) -> str | None:
     return match[1] if match else None
 
 
+def _source_quote_uuid(url: str, stream_uuid: str, context: dict) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    server = urllib.parse.urlsplit(context["server_url"])
+    message_id = _near_id(url)
+    if (
+        context.get("project_uuid")
+        and stream_uuid != "-"
+        and (parsed.scheme, parsed.netloc) == (server.scheme, server.netloc)
+        and message_id is not None
+    ):
+        canonical = uuid.uuid5(
+            uuid.UUID(context["project_uuid"]),
+            f"{context['zulip_namespace']}:message:{message_id}",
+        )
+        return str(uuid.uuid5(canonical, stream_uuid))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, url))
+
+
+def _source_quote_stream(url: str, context: dict) -> str:
+    channel = re.search(
+        r"(?:^|/)(?:channel|stream)/(\d+)(?:[-/]|$)",
+        urllib.parse.urlsplit(url).fragment,
+    )
+    if channel is None or not context.get("project_uuid"):
+        return context.get("quote_stream_uuid", "-")
+    for name, stream_id in context.get("stream_ids", {}).items():
+        if stream_id == channel[1] and name in context.get("stream_uuids", {}):
+            return context["stream_uuids"][name]
+    return str(
+        uuid.uuid5(
+            uuid.UUID(context["project_uuid"]),
+            f"{context['zulip_namespace']}:stream:{channel[1]}",
+        )
+    )
+
+
+def source_quote(
+    identifier: str, snapshot: str, context: dict
+) -> tuple[str, str, str] | None:
+    definition = _SOURCE_QUOTE_DEFINITION.match(snapshot)
+    if definition is None:
+        return None
+    address = urllib.parse.unquote(definition[3])
+    url = parse_url(address)
+    if (
+        url is None
+        or url.scheme not in ("http", "https")
+        or not url.netloc
+        or url.username is not None
+        or re.search(r"[\s<>\x00-\x1f\x7f]", address)
+        or _near_id(address) is None
+        or identifier != _source_quote_uuid(address, definition[2], context)
+    ):
+        return None
+    return definition[1], address, snapshot[definition.end() :]
+
+
 def encode_hash(value: str) -> str:
     return urllib.parse.quote(value, safe="!*'-_").replace(".", ".2E").replace("%", ".")
 
@@ -704,19 +764,17 @@ class _ZulipToWorkspace:
         author: str = "unknown",
         message_id: str | None = None,
         *,
-        source_url: str | None = None,
+        source_uuid: str | None = None,
     ) -> str:
-        if message_id is not None:
+        if source_uuid is not None:
+            identifier = source_uuid
+            self.uses_current_message = True
+        elif message_id is not None:
             identifier = self.message_uuid(message_id)
         else:
             self.uses_current_message = True
             identifier = self.context.get("current_message_uuid") or self.message_uuid(
                 str(self.message["id"])
-            )
-        if source_url is not None:
-            # Keep each excerpt distinct from its enclosing message and other quotes.
-            identifier = str(
-                uuid.uuid5(uuid.UUID(identifier), f"{source_url}\n{content}")
             )
         label = _escape_label(author)
         prefix = _markdown_link(label, f"urn:forward:{identifier}?snapshot=")
@@ -1044,21 +1102,28 @@ class _ZulipToWorkspace:
                         and header is not None
                         and message_id is not None
                         and source
+                        and source.startswith("urn:url:")
                     ):
                         quoted_body = self.body(content, quoted=True, depth=depth + 1)
                         if quoted and self.compact_quotes:
-                            author = _markdown_link(
-                                _escape_label(header["name"]), source
-                            )
+                            author = _escape_label(header["name"])
                             output.append(_blockquote(author + "\n\n" + quoted_body))
                         else:
                             self.has_nested_quote_cards |= quoted
-                            original = _markdown_link(_SOURCE_QUOTE_LINK_LABEL, source)
+                            url = source.removeprefix("urn:url:")
+                            stream_uuid = _source_quote_stream(url, self.context)
+                            encoded = urllib.parse.quote(url, safe="")
+                            definition = (
+                                f"[workspace-zulip-quote-{header['author']}]: "
+                                f"<urn:zulip-source:{stream_uuid}:{encoded}>"
+                            )
                             output.append(
                                 self.snapshot(
-                                    original + "\n\n" + quoted_body,
+                                    definition + "\n\n" + quoted_body,
                                     header["name"],
-                                    source_url=source,
+                                    source_uuid=_source_quote_uuid(
+                                        url, stream_uuid, self.context
+                                    ),
                                 )
                             )
                     elif (
@@ -1345,6 +1410,17 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             snapshot = parse_snapshot(query)
             if snapshot is None:
                 return None
+            original = source_quote(identifier, snapshot, context)
+            if original is not None:
+                author, url, excerpt = original
+                excerpt = workspace_to_zulip(
+                    {"kind": "markdown", "content": excerpt},
+                    context,
+                )
+                return (
+                    f"@_**{_unescape(label)}|{author}** [said]({url}):\n"
+                    + _quote_fence(excerpt)
+                )
             content = workspace_to_zulip(
                 {"kind": "markdown", "content": snapshot}, context
             )
