@@ -97,10 +97,11 @@ def test_source_quote_uses_a_native_card_with_author_and_original_link(anchor, n
     }
     result = message_conversion.zulip_to_workspace(message, context)
     quoted_text = "Supplied text" if nested == "plain" else "> Supplied text"
-    assert result["content"].startswith("[Alice](urn:forward:")
+    source_uuid = uuid.uuid5(uuid.NAMESPACE_URL, target)
+    assert result["content"].startswith(f"[Alice](urn:forward:{source_uuid}?")
     query = result["content"].split("?", 1)[1][:-1]
     assert urllib.parse.unquote(message_conversion.parse_snapshot(query)) == (
-        f"[workspace-zulip-quote-7]: <urn:zulip-source:-:{target}>\n\n{quoted_text}"
+        f"[workspace-zulip-quote-7]: <urn:zulip-source:{source_uuid}:{target}>\n\n{quoted_text}"
     )
 
 
@@ -141,9 +142,10 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
         assert prefix.startswith(f"[{author}](urn:forward:")
         excerpt = message_conversion.parse_snapshot(query[:-1])
         link, _, body = excerpt.partition("\n\n")
+        source_uuid = prefix.split("urn:forward:")[1]
         assert (
             urllib.parse.unquote(link)
-            == f"[workspace-zulip-quote-{author_id}]: <urn:zulip-source:{QUOTE_STREAM_UUID}:{url}>"
+            == f"[workspace-zulip-quote-{author_id}]: <urn:zulip-source:{source_uuid}:{url}>"
         )
         card, _, text = body.partition("\n\n")
         assert (text or card) == tail
@@ -155,8 +157,13 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
     assert exported.endswith("`````\n\nOutside the quote")
 
 
-@pytest.mark.parametrize("cross_channel", [False, True])
-def test_exporting_an_imported_quote_preserves_its_source_link(cross_channel):
+@pytest.mark.parametrize(
+    ("cross_channel", "mapped_placement"),
+    [(False, None), (True, None), (False, "88888888-8888-4888-8888-888888888888")],
+)
+def test_exporting_an_imported_quote_preserves_its_source_link(
+    cross_channel, mapped_placement
+):
     origin = "https://zulip.example.test"
     container = "11111111-1111-4111-8111-111111111111"
     mentioned = "22222222-2222-4222-8222-222222222222"
@@ -180,6 +187,7 @@ def test_exporting_an_imported_quote_preserves_its_source_link(cross_channel):
         "quote_stream_uuid": QUOTE_STREAM_UUID,
         "stream_ids": {"Source": "5"},
         "stream_uuids": {"Source": source_stream},
+        "quote_placements": {"101": mapped_placement} if mapped_placement else {},
         "current_message_uuid": container,
         "strict_identities": True,
         "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
@@ -189,7 +197,7 @@ def test_exporting_an_imported_quote_preserves_its_source_link(cross_channel):
     canonical = uuid.uuid5(
         uuid.UUID(QUOTE_PROJECT_UUID), f"{QUOTE_PROVIDER_UUID}:message:101"
     )
-    original_uuid = uuid.uuid5(
+    original_uuid = mapped_placement or uuid.uuid5(
         canonical, source_stream if cross_channel else QUOTE_STREAM_UUID
     )
     assert payload["content"].startswith(
@@ -281,9 +289,10 @@ def test_shared_provider_links_do_not_depend_on_local_target_knowledge(syntax):
     assert after == before
     converted = after["content"]
     if syntax in ("quote", "nested_quote"):
+        source_uuid = uuid.uuid5(uuid.NAMESPACE_URL, target)
         converted = message_conversion.parse_snapshot(converted.split("?", 1)[1][:-1])
         assert (
-            f"[workspace-zulip-quote-7]: <urn:zulip-source:-:{target}>"
+            f"[workspace-zulip-quote-7]: <urn:zulip-source:{source_uuid}:{target}>"
             in urllib.parse.unquote(converted)
         )
     else:

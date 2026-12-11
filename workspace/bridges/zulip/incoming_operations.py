@@ -92,6 +92,31 @@ SELECT_PLACEMENTS_SQL = """
     SELECT * FROM messenger_message_placements
     WHERE project_id = %s AND message_uuid = %s
 """
+SELECT_PROVIDER_PLACEMENTS_SQL = """
+    WITH scope(project_id,provider_uuid,identities) AS (
+        VALUES (%s::uuid,%s::uuid,%s::text[])
+    ), matches AS (
+        SELECT message.project_id,message.uuid,message.provider_identity
+        FROM scope JOIN messenger_messages message ON message.project_id=scope.project_id
+            AND message.provider_uuid=scope.provider_uuid
+            AND message.provider_identity=ANY(scope.identities)
+        UNION
+        -- A sent local message can have a durable delivery receipt before its
+        -- realtime echo fills the canonical provider identity.
+        SELECT message.project_id,message.uuid,delivery.zulip_message_id::text
+        FROM scope JOIN messenger_providers provider ON provider.uuid=scope.provider_uuid
+        JOIN bridge_zulip_v5_deliveries delivery ON delivery.project_id=scope.project_id
+            AND delivery.hostname=provider.hostname
+            AND delivery.zulip_message_id=ANY(scope.identities::bigint[])
+        JOIN messenger_messages message ON message.project_id=delivery.project_id
+            AND message.uuid=delivery.message_uuid AND message.provider_uuid=scope.provider_uuid
+    )
+    SELECT matches.provider_identity,matches.uuid,placement.uuid AS placement_uuid,
+           placement.stream_uuid
+    FROM matches
+    LEFT JOIN messenger_message_placements placement
+      ON placement.project_id=matches.project_id AND placement.message_uuid=matches.uuid
+"""
 SELECT_PREVIOUS_PLACEMENTS_SQL = """
     SELECT placement.* FROM messenger_message_placements placement
     JOIN messenger_zulip_streams_v1 stream
@@ -623,6 +648,45 @@ def _uuid_text(cache: dict, identifier: object) -> str:
     return cache[identifier]
 
 
+def quote_source_ids(messages: list, account: dict) -> set[str]:
+    if not messages:
+        return set()
+    server = account["settings"]["server_url"]
+    return {
+        identity
+        for item in messages
+        for header in message_conversion._QUOTE_HEADER.finditer(item["content"])
+        if (identity := message_conversion.source_message_id(header["url"], server))
+        is not None
+    }
+
+
+def quote_placements(found: list, identities: set[str]) -> dict[str, str]:
+    placements: dict[str, set[str]] = {}
+    for row in found:
+        identity = row["provider_identity"]
+        placement = row["placement_uuid"]
+        if identity in identities and placement is not None:
+            placements.setdefault(identity, set()).add(str(placement))
+    return {
+        identity: next(iter(targets))
+        for identity, targets in placements.items()
+        if len(targets) == 1
+    }
+
+
+async def resolve_quote_placements(
+    query: typing.Any, account: dict, identities: set[str]
+) -> dict[str, str]:
+    if not identities:
+        return {}
+    found = await query(
+        SELECT_PROVIDER_PLACEMENTS_SQL,
+        (account["project_id"], account["provider_uuid"], sorted(identities)),
+    )
+    return quote_placements(found, identities)
+
+
 def conversion_context_base(
     account: dict, prepared: dict, *, uuid_strings: dict | None = None
 ) -> dict:
@@ -654,6 +718,7 @@ def conversion_context_base(
         "stream_ids": types.MappingProxyType(stream_ids),
         "dm_stream_uuids": types.MappingProxyType(direct),
         "message_uuids": types.MappingProxyType({}),
+        "quote_placements": prepared.get("quote_placements", {}),
         "topic_uuids": types.MappingProxyType(topics),
         "uuid_strings": strings,
     }
@@ -718,6 +783,14 @@ def conversion_context(
     if message_conversion._QUOTE_HEADER.search(data.get("content", "")):
         context["project_uuid"] = _uuid_text(strings, account["project_id"])
         context["quote_stream_uuid"] = stream_uuid
+        if base["quote_placements"]:
+            placements = {
+                identity: placement
+                for identity in quote_source_ids([data], account)
+                if (placement := base["quote_placements"].get(identity)) is not None
+            }
+            if placements:
+                context["quote_placements"] = placements
     if not shared:
         for name in (
             "message_uuids",
@@ -1847,6 +1920,9 @@ class Operations:
                 else:
                     prepared["people"][identifier] = result["user"]
         references_ = references(prepared["messages"])
+        prepared["quote_placements"] = await resolve_quote_placements(
+            self.db.sql, account, quote_source_ids(prepared["messages"], account)
+        )
         prepared["catalog"] = await self.db.sql(
             SELECT_CATALOG_SQL,
             (

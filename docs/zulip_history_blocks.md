@@ -24,11 +24,12 @@ are never shared between accounts, even when canonical messages are shared.
 
 Shared imported messages keep provider message links as `urn:url:` links to
 Zulip, including message ID references in channel tokens. Quotes retain a snapshot
-of the text supplied in the source message. Conversion does not look up local
-targets or fetch their original bodies. This keeps payloads stable across
-accounts. Opening a quote in Workspace resolves the referenced message through
-the current reader's message access checks. The provider link is restored in
-the quote header when the snapshot is sent to Zulip.
+of the text supplied in the source message. The importer looks up the original
+Workspace placement by the provider ID, using an existing delivery receipt
+when the message originated in Workspace. The lookup is shared across accounts
+and does not fetch the original body. Opening the card uses the current reader's
+message access checks. The provider link is restored in the quote header when
+the snapshot is sent to Zulip.
 
 The source-reference policy changes the context fingerprint only for blocks
 containing message references. Those blocks are reconverted on their next scan,
@@ -41,7 +42,9 @@ Authored nested excerpts use the same card. If nested cards exceed the
 payload-size limit, the importer retries with compact blockquotes inside the
 outer card. Anonymous quotes use standalone snapshots or Markdown blockquotes
 inside a quote. The importer keeps its depth and payload-size limits and
-converts older quote layouts on the next scan of the affected block.
+converts older quote layouts on the next scan of the affected block. The
+receipt also tracks the quoted placement, so a later scan can repair navigation
+when the original arrives after the quote.
 
 The worker still downloads source snapshots. A matching newer block does not end
 the scan: edits, reactions and personal flags may change anywhere in history.

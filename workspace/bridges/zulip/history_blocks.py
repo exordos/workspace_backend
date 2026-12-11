@@ -311,6 +311,18 @@ async def context(
     references = (
         message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY if refs["messages"] else {}
     )
+    quote_ids = incoming_operations.quote_source_ids(messages, account)
+    quote_targets = (
+        {
+            identity: placement
+            for identity, placement in prepared.get("quote_placements", {}).items()
+            if identity in quote_ids
+        }
+        if prepared is not None
+        else await incoming_operations.resolve_quote_placements(
+            functools.partial(incoming_operations.rows, connection), account, quote_ids
+        )
+    )
     active = {row["provider_identity"]: row["uuid"] for row in streams if row["active"]}
     attached_messages = [
         (active[identity], item)
@@ -391,6 +403,7 @@ async def context(
             files,
         ]
         + ([stickers] if stickers else [])
+        + ([quote_targets] if quote_targets else [])
     )
 
 

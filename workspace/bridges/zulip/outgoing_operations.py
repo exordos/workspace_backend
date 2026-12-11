@@ -1160,11 +1160,9 @@ class Operations:
             message_payloads.markdown_content(payload)
         ):
             if kind == "forward":
-                context["project_uuid"] = str(intent["project_id"])
-                context["zulip_namespace"] = str(account["provider_uuid"])
                 snapshot = message_conversion.parse_snapshot(query)
                 if snapshot is None or message_conversion.source_quote(
-                    identifier, snapshot, context
+                    identifier, snapshot
                 ):
                     continue
             references.add((kind, identifier))

@@ -67,7 +67,7 @@ _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
 _SOURCE_QUOTE_DEFINITION = re.compile(
     r"^\[workspace-zulip-quote-(\d+)\]: "
-    r"<urn:zulip-source:([\da-f-]{36}|-):([^<>\s]+)>\n\n"
+    r"<urn:zulip-source:([\da-f-]{36}):([^<>\s]+)>\n\n"
 )
 PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
 
@@ -589,16 +589,25 @@ def _near_id(url: str) -> str | None:
     return match[1] if match else None
 
 
-def _source_quote_uuid(url: str, stream_uuid: str, context: dict) -> str:
-    parsed = urllib.parse.urlsplit(url)
-    server = urllib.parse.urlsplit(context["server_url"])
-    message_id = _near_id(url)
-    if (
-        context.get("project_uuid")
-        and stream_uuid != "-"
-        and (parsed.scheme, parsed.netloc) == (server.scheme, server.netloc)
-        and message_id is not None
+def source_message_id(url: str, server_url: str) -> str | None:
+    parsed = parse_url(url, server_url.rstrip("/") + "/")
+    server = urllib.parse.urlsplit(server_url)
+    if parsed is None or (parsed.scheme, parsed.netloc) != (
+        server.scheme,
+        server.netloc,
     ):
+        return None
+    identity = _near_id(parsed.geturl())
+    if identity is not None and len(identity) <= 19:
+        numeric_identity = int(identity)
+        if 0 < numeric_identity < 2**63:
+            return str(numeric_identity)
+    return None
+
+
+def _source_quote_uuid(url: str, stream_uuid: str, context: dict) -> str:
+    message_id = source_message_id(url, context["server_url"])
+    if context.get("project_uuid") and stream_uuid != "-" and message_id is not None:
         canonical = uuid.uuid5(
             uuid.UUID(context["project_uuid"]),
             f"{context['zulip_namespace']}:message:{message_id}",
@@ -625,11 +634,9 @@ def _source_quote_stream(url: str, context: dict) -> str:
     )
 
 
-def source_quote(
-    identifier: str, snapshot: str, context: dict
-) -> tuple[str, str, str] | None:
+def source_quote(identifier: str, snapshot: str) -> tuple[str, str, str] | None:
     definition = _SOURCE_QUOTE_DEFINITION.match(snapshot)
-    if definition is None:
+    if definition is None or identifier != definition[2]:
         return None
     address = urllib.parse.unquote(definition[3])
     url = parse_url(address)
@@ -640,7 +647,6 @@ def source_quote(
         or url.username is not None
         or re.search(r"[\s<>\x00-\x1f\x7f]", address)
         or _near_id(address) is None
-        or identifier != _source_quote_uuid(address, definition[2], context)
     ):
         return None
     return definition[1], address, snapshot[definition.end() :]
@@ -1112,18 +1118,19 @@ class _ZulipToWorkspace:
                             self.has_nested_quote_cards |= quoted
                             url = source.removeprefix("urn:url:")
                             stream_uuid = _source_quote_stream(url, self.context)
+                            source_uuid = self.context.get("quote_placements", {}).get(
+                                source_message_id(url, self.context["server_url"])
+                            ) or _source_quote_uuid(url, stream_uuid, self.context)
                             encoded = urllib.parse.quote(url, safe="")
                             definition = (
                                 f"[workspace-zulip-quote-{header['author']}]: "
-                                f"<urn:zulip-source:{stream_uuid}:{encoded}>"
+                                f"<urn:zulip-source:{source_uuid}:{encoded}>"
                             )
                             output.append(
                                 self.snapshot(
                                     definition + "\n\n" + quoted_body,
                                     header["name"],
-                                    source_uuid=_source_quote_uuid(
-                                        url, stream_uuid, self.context
-                                    ),
+                                    source_uuid=source_uuid,
                                 )
                             )
                     elif (
@@ -1410,7 +1417,7 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             snapshot = parse_snapshot(query)
             if snapshot is None:
                 return None
-            original = source_quote(identifier, snapshot, context)
+            original = source_quote(identifier, snapshot)
             if original is not None:
                 author, url, excerpt = original
                 excerpt = workspace_to_zulip(
