@@ -43,9 +43,10 @@ _INLINE = (
     r"|(?P<emoji>:[\w+-]+:)"
 )
 _QUOTE_HEADER = re.compile(
-    r"@_?\*\*(?P<name>[^|\n]+)\|(?P<author>\d+)\*\* "
-    r"\[[^\]\n]+\]\((?P<url>\S+?)\)"
+    r"(?:@_?\*\*(?P<name>[^|\n]+)\|(?P<author>\d+)\*\* \[[^\]\n]+\]"
+    r"|\[(?P<linked_name>(?:\\[^\n]|[^\[\]\\\n])+)\])\((?P<url>\S+?)\)"
     r"(?: to @_?\*\*[^\n]+\*\*| in \[[^\n]+\]\([^\n]+\))?:\r?\n"
+    r"(?= {0,3}(?:`{3,}|~{3,})[ \t]*quote[ \t]*\r?\n)"
 )
 _FENCE = re.compile(
     r" {0,3}(?P<marker>`{3,}(?=[^`\r\n]*\r?\n)|~{3,})"
@@ -67,7 +68,7 @@ _STICKER_LABEL = re.compile(re.escape(STICKER_LABEL_PREFIX) + f"({_STICKER_UUID}
 _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
 _SOURCE_QUOTE_DEFINITION = re.compile(
-    r"^\[workspace-zulip-quote-(\d+)\]: "
+    r"^\[workspace-zulip-quote-(\d*)\]: "
     r"<urn:zulip-source:([\da-f-]{36}):([^<>\s]+)>\n\n"
 )
 PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
@@ -1094,6 +1095,11 @@ class _ZulipToWorkspace:
                     if output and not "".join(output[-2:]).endswith("\n\n"):
                         output.append("\n")
                     message_id = _near_id(header["url"]) if header else None
+                    author_name = (
+                        header["name"] or _unescape(header["linked_name"])
+                        if header
+                        else ""
+                    )
                     policy = self.context.get("provider_message_reference_policy")
                     source = (
                         self.target(header["url"])
@@ -1109,7 +1115,7 @@ class _ZulipToWorkspace:
                     ):
                         quoted_body = self.body(content, quoted=True, depth=depth + 1)
                         if quoted and self.compact_quotes:
-                            author = _escape_label(header["name"])
+                            author = _escape_label(author_name)
                             output.append(_blockquote(author + "\n\n" + quoted_body))
                         else:
                             self.has_nested_quote_cards |= quoted
@@ -1120,13 +1126,13 @@ class _ZulipToWorkspace:
                             ) or _source_quote_uuid(url, stream_uuid, self.context)
                             encoded = urllib.parse.quote(url, safe="")
                             definition = (
-                                f"[workspace-zulip-quote-{header['author']}]: "
+                                f"[workspace-zulip-quote-{header['author'] or ''}]: "
                                 f"<urn:zulip-source:{source_uuid}:{encoded}>"
                             )
                             output.append(
                                 self.snapshot(
                                     definition + "\n\n" + quoted_body,
-                                    header["name"],
+                                    author_name,
                                     source_uuid=source_uuid,
                                 )
                             )
@@ -1151,7 +1157,7 @@ class _ZulipToWorkspace:
                             output.append(
                                 self.snapshot(
                                     self.body(content, quoted=True, depth=depth + 1),
-                                    header["name"],
+                                    author_name,
                                     message_id,
                                 )
                             )
@@ -1163,7 +1169,7 @@ class _ZulipToWorkspace:
                                 # Text fragments are plain text in clients; a
                                 # snapshot keeps the clickable user reference.
                                 output.append(
-                                    self.snapshot(selected, header["name"], message_id)
+                                    self.snapshot(selected, author_name, message_id)
                                 )
                             else:
                                 if partial:
@@ -1171,9 +1177,7 @@ class _ZulipToWorkspace:
                                         selected, safe=""
                                     )
                                 output.append(
-                                    _markdown_link(
-                                        _escape_label(header["name"]), target
-                                    )
+                                    _markdown_link(_escape_label(author_name), target)
                                 )
                     else:
                         converted = (
@@ -1189,9 +1193,7 @@ class _ZulipToWorkspace:
                             output.append(
                                 ("\n\n" if policy and message_id is not None else "\n")
                                 + (
-                                    _markdown_link(
-                                        _escape_label(header["name"]), source
-                                    )
+                                    _markdown_link(_escape_label(author_name), source)
                                     if source is not None
                                     else header[0].rstrip("\r\n")
                                 )
@@ -1420,7 +1422,7 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
                     {"kind": "markdown", "content": excerpt},
                     context,
                 )
-                if source_message_id(url, context.get("server_url", "")) is not None:
+                if author and source_message_id(url, context.get("server_url", "")):
                     header = f"@_**{_unescape(label)}|{author}** [said]({url})"
                 else:
                     header = _markdown_link(label, url)

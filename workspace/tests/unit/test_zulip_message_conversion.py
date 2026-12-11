@@ -114,7 +114,7 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
         "content": (
             f"@_**First Author|7** [said]({first}):\n"
             "`````quote\n"
-            f"@_**Second Author|8** [said]({second}):\n"
+            f"@_**Second [Ops]|8** [said]({second}):\n"
             "````quote\n"
             f"@_**Third Author|9** [said]({third}):\n"
             "```quote\nSelected text\n```\n\nMiddle response\n"
@@ -135,7 +135,7 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
     assert reply == "Outside the quote"
     for author_id, author, url, tail in (
         (7, "First Author", first, "First response"),
-        (8, "Second Author", second, "Middle response"),
+        (8, r"Second \[Ops\]", second, "Middle response"),
         (9, "Third Author", third, "Selected text"),
     ):
         prefix, query = card.split("?", 1)
@@ -155,6 +155,32 @@ def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source
     assert exported.count("[said](") == 3
     assert "[workspace-zulip-quote-" not in exported
     assert exported.endswith("`````\n\nOutside the quote")
+
+    destination = {**context, "server_url": "https://another.example.test"}
+    cross_server = message_conversion.workspace_to_zulip(
+        {"kind": "markdown", "content": result}, destination
+    )
+    reimported = message_conversion.zulip_to_workspace(
+        {**message, "content": cross_server}, destination
+    )
+    refs = message_conversion.workspace_message_references(reimported["content"])
+    sources = [
+        message_conversion.source_quote(
+            identifier, message_conversion.parse_snapshot(query)
+        )
+        for kind, identifier, query in refs
+        if kind == "forward"
+    ]
+    assert all(source is not None for source in sources)
+    assert [source[:2] for source in sources] == [
+        ("", first),
+        ("", second),
+        ("", third),
+    ]
+    assert (
+        message_conversion.workspace_to_zulip(reimported, destination) == cross_server
+    )
+    assert message_conversion.workspace_to_zulip(reimported, context) == cross_server
 
 
 @pytest.mark.parametrize(
