@@ -34,6 +34,13 @@ The deadline limits the start of a new POST. A request already in flight can
 have an uncertain result; this policy cannot recall a message the provider
 accepted. It preserves receipt reconciliation for that case.
 
+## User mentions
+
+The sender resolves a Workspace mention to the Zulip user ID in the linked
+organization. It sends `@**|ID**` for an active mention and `@_**|ID**` for a
+silent mention. Zulip chooses the current display name. Live events and history
+imports look up the same ID in their catalog when the Markdown omits the name.
+
 ## Retry and receipt handling
 
 Retry and dependency deadlines are stored in `next_attempt_at`. The minimum

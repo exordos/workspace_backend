@@ -172,7 +172,8 @@ async def context(
         else await incoming_operations.rows(
             connection,
             """
-        SELECT account.external_account_id,account.owner_user_uuid,users.first_name
+        SELECT account.external_account_id,account.owner_user_uuid,
+               COALESCE(NULLIF(users.first_name, ''), users.username) AS first_name
         FROM m_external_accounts_v2 account JOIN m_workspace_users users ON users.uuid=account.owner_user_uuid
         WHERE account.project_id=%s AND account.provider_uuid=%s
           AND (account.external_account_id=ANY(%s::text[]) OR users.first_name=ANY(%s::text[]))
@@ -391,6 +392,11 @@ async def context(
             files,
         ]
         + ([stickers] if stickers else [])
+        + (
+            [{"id_only_mentions": refs["id_only_mentions"]}]
+            if refs["id_only_mentions"]
+            else []
+        )
     )
 
 

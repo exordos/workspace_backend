@@ -258,18 +258,15 @@ def test_silent_user_link_exports_without_turning_into_an_active_mention(title, 
     context = {
         "strict_identities": strict,
         "mention_uuids": {"id:8": identifier},
-        "user_ids": {identifier: ("8", "Admin Example")},
+        "user_ids": {identifier: 8},
     }
-    assert (
-        message_conversion.workspace_to_zulip(
-            {
-                "kind": "markdown",
-                "content": f"[Admin Example](urn:user:{identifier} {title})",
-            },
-            context,
-        )
-        == "@_**Admin Example|8**"
-    )
+    assert message_conversion.workspace_to_zulip(
+        {
+            "kind": "markdown",
+            "content": f"[Admin Example](urn:user:{identifier} {title})",
+        },
+        context,
+    ) == ("@_**|8**" if strict else "@_**Admin Example|8**")
 
 
 @pytest.mark.parametrize(
@@ -281,7 +278,7 @@ def test_silent_reference_variants_resolve_the_same_profile(source):
         "server_url": "https://zulip.example.test",
         "original_url": "https://zulip.example.test/#narrow/near/2",
         "mention_uuids": {"id:8": identifier, "name:Admin Example": identifier},
-        "user_ids": {identifier: ("8", "Admin Example")},
+        "mention_names": {identifier: "Admin Example"},
     }
     assert message_conversion.zulip_to_workspace(
         {"id": 2, "content": source}, context
@@ -289,6 +286,45 @@ def test_silent_reference_variants_resolve_the_same_profile(source):
         "kind": "markdown",
         "content": f'[Admin Example](urn:user:{identifier} "silent")',
     }
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_id_only_mention_round_trips_with_the_catalog_display_name(silent):
+    user = uuid.UUID("11111111-1111-4111-8111-111111111111")
+    raw = "@_**|187**" if silent else "@**|187**"
+    message = {"id": 2, "sender_id": 7, "type": "private", "content": raw}
+    assert set(incoming_operations.references([message])["people"]) == {"7", "187"}
+
+    context = incoming_operations.conversion_context(
+        {
+            "settings": {"server_url": "https://zulip.example.test"},
+            "provider_uuid": uuid.UUID(int=1),
+            "external_account_id": "7",
+        },
+        message,
+        {"uuid": uuid.UUID(int=2), "provider_identity": "dm:example", "name": "Chat"},
+        {},
+        uuid.UUID(int=3),
+        {
+            "catalog": [
+                {
+                    "owner_user_uuid": user,
+                    "external_account_id": "187",
+                    "first_name": "misterV",
+                }
+            ]
+        },
+    )
+    title = ' "silent"' if silent else ""
+    payload = {"kind": "markdown", "content": f"[misterV](urn:user:{user}{title})"}
+    assert message_conversion.zulip_to_workspace(message, context) == payload
+    payload["content"] = f"[workspace nickname](urn:user:{user}{title})"
+    assert (
+        message_conversion.workspace_to_zulip(
+            payload, {"strict_identities": True, "user_ids": {str(user): 187}}
+        )
+        == raw
+    )
 
 
 def test_id_only_reference_without_a_persisted_name_keeps_the_original_source():
@@ -494,7 +530,6 @@ def test_malformed_urls_preserve_text_and_other_references(url, formatting):
     context = {
         "server_url": "https://zulip.example.test",
         "mention_uuids": {"id:12": user_uuid},
-        "user_ids": {user_uuid: (12, "Bob")},
         "files": {file_url: file_urn},
     }
     content = f"{source}\n@**Bob|12** [report]({file_url})"
