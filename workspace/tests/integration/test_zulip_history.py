@@ -2,7 +2,6 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
-import base64
 import contextlib
 import copy
 import datetime
@@ -1211,7 +1210,7 @@ def test_history_snapshot_preserves_native_reaction_facts_and_aggregates(incomin
     assert result["reactions"] == {"heart": 1}
 
 
-def test_bulk_page_keeps_source_quote_snapshot_and_link(incoming):
+def test_bulk_page_keeps_source_excerpt_and_author_link(incoming):
     api, db, account, _, _ = incoming
     messages = {
         101: message(101, "Source text"),
@@ -1231,10 +1230,11 @@ def test_bulk_page_keeps_source_quote_snapshot_and_link(incoming):
     rows = api.get("/v1/messenger/messages/").json()
     by_remote = {row["provider_identity"]: row for row in rows}
     content = by_remote["102"]["payload"]["content"]
-    snapshot = base64.urlsafe_b64encode(b"Source text").decode().rstrip("=")
-    assert f"urn:forward:{by_remote['102']['uuid']}?snapshot={snapshot}" in content
-    assert "urn:url:https://zulip.example.com/#narrow/near/101" in content
-    assert "urn:quote:" not in content
+    assert content == (
+        "> [Sender](urn:url:https://zulip.example.com/#narrow/near/101)\n"
+        ">\n> Source text"
+    )
+
 
 
 @pytest.mark.parametrize("preexisting_attachment", [False, True])
