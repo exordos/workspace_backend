@@ -136,6 +136,44 @@ def test_imported_quote_has_a_linked_author_at_each_level():
     )
 
 
+def test_exporting_an_imported_quote_preserves_its_source_link():
+    origin = "https://zulip.example.test"
+    container = "11111111-1111-4111-8111-111111111111"
+    mentioned = "22222222-2222-4222-8222-222222222222"
+    original_url = f"{origin}/#narrow/near/101"
+    message = {
+        "id": 201,
+        "type": "private",
+        "sender_id": 9,
+        "sender_full_name": "Reply Author",
+        "content": (
+            f"@_**Quoted Author|7** [said]({original_url}):\n"
+            "```quote\n@**Mentioned User|8** in the excerpt\n```"
+        ),
+    }
+    context = {
+        "server_url": origin,
+        "current_message_uuid": container,
+        "strict_identities": True,
+        "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
+        "mention_uuids": {"id:8": mentioned},
+    }
+    payload = message_conversion.zulip_to_workspace(message, context)
+    exported = message_conversion.workspace_to_zulip(
+        payload,
+        {
+            "server_url": origin,
+            "message_ids": {container: 201},
+            "messages": {201: message},
+            "mention_uuids": {"id:8": mentioned},
+        },
+    )
+    assert exported == (
+        f"```quote\n[Open in Zulip]({original_url})\n\n"
+        "@_**Mentioned User|8** in the excerpt\n```"
+    )
+
+
 @pytest.mark.parametrize("syntax", ["link", "bare", "channel", "quote", "nested_quote"])
 def test_shared_provider_links_do_not_depend_on_local_target_knowledge(syntax):
     origin = "https://zulip.example.test"

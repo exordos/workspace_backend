@@ -65,6 +65,7 @@ _STICKER_UUID = (
 _STICKER_LABEL = re.compile(re.escape(STICKER_LABEL_PREFIX) + f"({_STICKER_UUID})")
 _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
+_SOURCE_QUOTE_LINK_LABEL = "Open in Zulip"
 PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
 
 
@@ -1038,7 +1039,7 @@ class _ZulipToWorkspace:
                             )
                             output.append(_blockquote(author + "\n\n" + quoted_body))
                         else:
-                            original = _markdown_link("Open in Zulip", source)
+                            original = _markdown_link(_SOURCE_QUOTE_LINK_LABEL, source)
                             output.append(
                                 self.snapshot(
                                     original + "\n\n" + quoted_body, header["name"]
@@ -1341,6 +1342,9 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             if (
                 source is not None
                 and label != "unknown"
+                # An imported quote carries its source link in the snapshot.
+                # Its UUID identifies the enclosing message, with its own author.
+                and not snapshot.startswith(f"[{_SOURCE_QUOTE_LINK_LABEL}](urn:url:")
                 and (
                     _SILENT_USER_LINK.search(snapshot)
                     or any(
