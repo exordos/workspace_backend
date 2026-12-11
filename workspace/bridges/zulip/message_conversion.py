@@ -591,9 +591,13 @@ def encode_hash(value: str) -> str:
 
 
 class _ZulipToWorkspace:
-    def __init__(self, message: dict, context: dict) -> None:
+    def __init__(
+        self, message: dict, context: dict, *, compact_quotes: bool = False
+    ) -> None:
         self.message = message
         self.context = context
+        self.compact_quotes = compact_quotes
+        self.has_nested_quote_cards = False
         self.unsupported = False
         self.uses_current_message = False
         linkifiers = context.get("linkifier_urls", {})
@@ -702,15 +706,17 @@ class _ZulipToWorkspace:
         *,
         source_url: str | None = None,
     ) -> str:
-        if source_url is not None:
-            # The snapshot has a provider link, not a local message reference.
-            identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, source_url))
-        elif message_id is not None:
+        if message_id is not None:
             identifier = self.message_uuid(message_id)
         else:
             self.uses_current_message = True
             identifier = self.context.get("current_message_uuid") or self.message_uuid(
                 str(self.message["id"])
+            )
+        if source_url is not None:
+            # Keep each excerpt distinct from its enclosing message and other quotes.
+            identifier = str(
+                uuid.uuid5(uuid.UUID(identifier), f"{source_url}\n{content}")
             )
         label = _escape_label(author)
         prefix = _markdown_link(label, f"urn:forward:{identifier}?snapshot=")
@@ -1040,12 +1046,13 @@ class _ZulipToWorkspace:
                         and source
                     ):
                         quoted_body = self.body(content, quoted=True, depth=depth + 1)
-                        if quoted:
+                        if quoted and self.compact_quotes:
                             author = _markdown_link(
                                 _escape_label(header["name"]), source
                             )
                             output.append(_blockquote(author + "\n\n" + quoted_body))
                         else:
+                            self.has_nested_quote_cards |= quoted
                             original = _markdown_link(_SOURCE_QUOTE_LINK_LABEL, source)
                             output.append(
                                 self.snapshot(
@@ -1176,17 +1183,21 @@ def zulip_to_workspace_cached(
     message: dict, context: dict
 ) -> tuple[dict[str, str], bool]:
     """Return the payload and whether it is independent of this message's identity."""
-    converter = _ZulipToWorkspace(message, context)
-    try:
-        if len(message["content"]) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
-            raise _ConversionLimitExceeded
-        content = converter.body(message["content"])
-        if converter.unsupported:
-            content = content.rstrip() + "\n\n" + converter.original_link()
-        if len(content) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
-            raise _ConversionLimitExceeded
-    except _ConversionLimitExceeded:
-        content = converter.oversized_message()
+    for compact_quotes in (False, True):
+        converter = _ZulipToWorkspace(message, context, compact_quotes=compact_quotes)
+        try:
+            if len(message["content"]) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+                raise _ConversionLimitExceeded
+            content = converter.body(message["content"])
+            if converter.unsupported:
+                content = content.rstrip() + "\n\n" + converter.original_link()
+            if len(content) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+                raise _ConversionLimitExceeded
+        except _ConversionLimitExceeded:
+            if not compact_quotes and converter.has_nested_quote_cards:
+                continue
+            content = converter.oversized_message()
+        break
     payload = message_payloads.MarkdownPayload(content=content)
     reusable = not (
         converter.unsupported

@@ -93,24 +93,25 @@ def test_source_quote_uses_a_native_card_with_author_and_original_link(anchor, n
     }
     result = message_conversion.zulip_to_workspace(message, context)
     quoted_text = "Supplied text" if nested == "plain" else "> Supplied text"
-    source_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:url:{target}")
-    assert result["content"].startswith(f"[Alice](urn:forward:{source_uuid}?")
+    assert result["content"].startswith("[Alice](urn:forward:")
     query = result["content"].split("?", 1)[1][:-1]
     assert message_conversion.parse_snapshot(query) == (
         f"[Open in Zulip](urn:url:{target})\n\n{quoted_text}"
     )
 
 
-def test_imported_quote_has_a_linked_author_at_each_level():
+@pytest.mark.parametrize("source_ids", [("101", "102", "103"), ("101", "101", "101")])
+def test_imported_quote_uses_native_cards_with_source_links_at_each_level(source_ids):
     origin = "https://zulip.example.test"
+    first, second, third = (f"{origin}/#narrow/near/{source}" for source in source_ids)
     message = {
         "id": 201,
         "content": (
-            f"@_**First Author|7** [said]({origin}/#narrow/near/101):\n"
+            f"@_**First Author|7** [said]({first}):\n"
             "`````quote\n"
-            f"@_**Second Author|8** [said]({origin}/#narrow/near/102):\n"
+            f"@_**Second Author|8** [said]({second}):\n"
             "````quote\n"
-            f"@_**Third Author|9** [said]({origin}/#narrow/near/103):\n"
+            f"@_**Third Author|9** [said]({third}):\n"
             "```quote\nSelected text\n```\n\nMiddle response\n"
             "````\n\nFirst response\n`````\n\nOutside the quote"
         ),
@@ -123,14 +124,27 @@ def test_imported_quote_has_a_linked_author_at_each_level():
     }
     result = message_conversion.zulip_to_workspace(message, context)["content"]
     card, _, reply = result.partition("\n\n")
-    assert card.startswith("[First Author](urn:forward:")
     assert reply == "Outside the quote"
-    assert message_conversion.parse_snapshot(card.split("?", 1)[1][:-1]) == (
-        f"[Open in Zulip](urn:url:{origin}/#narrow/near/101)\n\n"
-        f"> [Second Author](urn:url:{origin}/#narrow/near/102)\n>\n"
-        f"> > [Third Author](urn:url:{origin}/#narrow/near/103)\n> >\n"
-        "> > Selected text\n>\n> Middle response\n\nFirst response"
+    snapshots = set()
+    for author, url, tail in (
+        ("First Author", first, "First response"),
+        ("Second Author", second, "Middle response"),
+        ("Third Author", third, "Selected text"),
+    ):
+        prefix, query = card.split("?", 1)
+        assert prefix.startswith(f"[{author}](urn:forward:")
+        snapshots.add(prefix.split("urn:forward:")[1])
+        excerpt = message_conversion.parse_snapshot(query[:-1])
+        link, _, body = excerpt.partition("\n\n")
+        assert link == f"[Open in Zulip](urn:url:{url})"
+        card, _, text = body.partition("\n\n")
+        assert (text or card) == tail
+    assert len(snapshots) == 3
+    exported = message_conversion.workspace_to_zulip(
+        {"kind": "markdown", "content": result}, context
     )
+    assert exported.count("[Open in Zulip]") == 3
+    assert exported.endswith("`````\n\nOutside the quote")
 
 
 def test_exporting_an_imported_quote_preserves_its_source_link():

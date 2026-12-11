@@ -37,13 +37,14 @@ their previous fingerprints. Receipt rows and cursors stay in place.
 Both `near/ID` and `with/ID` provider links participate in invalidation. The same
 versioned reference policy enters conversion-cache keys. An authored quote
 uses the existing Workspace quote card, with the original author as its title
-and a link to the source message inside the card. Nested excerpts keep their
-own linked authors as Markdown blockquotes. Anonymous quotes still use
-standalone snapshots. Imported quote cards derive their snapshot identifier
-from the provider link. Exporting them keeps that link and excerpt without
-attributing them to the author of the enclosing message. The importer keeps
-its depth and payload-size limits and converts older quote layouts on the next
-scan of the affected block.
+and a link to the source message inside the card. Authored nested excerpts use
+the same card at each level. If nested cards exceed the payload-size limit,
+the importer retries with compact, linked blockquotes inside the outer card.
+Anonymous quotes use standalone snapshots or Markdown blockquotes inside a
+quote. Imported quote cards derive their snapshot identifier from the enclosing
+message, provider link and excerpt. Exporting them preserves the original
+link and excerpt. The importer keeps its depth and payload-size limits and
+converts older quote layouts on the next scan of the affected block.
 
 The worker still downloads source snapshots. A matching newer block does not end
 the scan: edits, reactions and personal flags may change anywhere in history.
