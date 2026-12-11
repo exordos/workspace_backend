@@ -72,7 +72,7 @@ def test_message_reference_fingerprints_cover_accepted_provider_link_forms(fragm
 
 @pytest.mark.parametrize("anchor", ["near", "with"])
 @pytest.mark.parametrize("nested", ["plain", "fence", "blockquote"])
-def test_source_quote_header_is_inside_the_blockquote(anchor, nested):
+def test_source_quote_uses_a_native_card_with_author_and_original_link(anchor, nested):
     origin = "https://zulip.example.test"
     target = f"{origin}/#narrow/{anchor}/101"
     quoted = {
@@ -92,8 +92,14 @@ def test_source_quote_header_is_inside_the_blockquote(anchor, nested):
         "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
     }
     result = message_conversion.zulip_to_workspace(message, context)
-    quoted_text = "> Supplied text" if nested == "plain" else "> > Supplied text"
-    assert result["content"] == f"> [Alice](urn:url:{target})\n>\n{quoted_text}"
+    quoted_text = "Supplied text" if nested == "plain" else "> Supplied text"
+    assert result["content"].startswith(
+        f"[Alice](urn:forward:{context['current_message_uuid']}?"
+    )
+    query = result["content"].split("?", 1)[1][:-1]
+    assert message_conversion.parse_snapshot(query) == (
+        f"[Open in Zulip](urn:url:{target})\n\n{quoted_text}"
+    )
 
 
 def test_imported_quote_has_a_linked_author_at_each_level():
@@ -116,12 +122,17 @@ def test_imported_quote_has_a_linked_author_at_each_level():
         "strict_identities": True,
         "provider_message_reference_policy": message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY,
     }
-    assert message_conversion.zulip_to_workspace(message, context)["content"] == (
-        f"> [First Author](urn:url:{origin}/#narrow/near/101)\n>\n"
-        f"> > [Second Author](urn:url:{origin}/#narrow/near/102)\n> >\n"
-        f"> > > [Third Author](urn:url:{origin}/#narrow/near/103)\n> > >\n"
-        "> > > Selected text\n> >\n> > Middle response\n"
-        ">\n> First response\n\nOutside the quote"
+    result = message_conversion.zulip_to_workspace(message, context)["content"]
+    card, _, reply = result.partition("\n\n")
+    assert card.startswith(
+        f"[First Author](urn:forward:{context['current_message_uuid']}?"
+    )
+    assert reply == "Outside the quote"
+    assert message_conversion.parse_snapshot(card.split("?", 1)[1][:-1]) == (
+        f"[Open in Zulip](urn:url:{origin}/#narrow/near/101)\n\n"
+        f"> [Second Author](urn:url:{origin}/#narrow/near/102)\n>\n"
+        f"> > [Third Author](urn:url:{origin}/#narrow/near/103)\n> >\n"
+        "> > Selected text\n>\n> Middle response\n\nFirst response"
     )
 
 
@@ -154,9 +165,12 @@ def test_shared_provider_links_do_not_depend_on_local_target_knowledge(syntax):
     context["messages"]["101"] = {"content": "Private target body"}
     after = message_conversion.zulip_to_workspace(message, context)
     assert after == before
-    assert f"urn:url:{target}" in after["content"]
-    assert "urn:message:" not in after["content"]
-    assert "urn:quote:" not in after["content"]
+    converted = after["content"]
+    if syntax in ("quote", "nested_quote"):
+        converted = message_conversion.parse_snapshot(converted.split("?", 1)[1][:-1])
+    assert f"urn:url:{target}" in converted
+    assert "urn:message:" not in converted
+    assert "urn:quote:" not in converted
 
 
 FILE_COUNTS = {

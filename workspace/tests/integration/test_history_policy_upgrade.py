@@ -78,7 +78,11 @@ def test_source_quote_reconverts_an_already_certified_v3_snapshot(incoming):
         assert asyncio.run(scan()) == 1
     assert content().startswith("[unknown](urn:forward:")
     assert asyncio.run(scan()) == 1
-    assert content() == f"> [Alice](urn:url:{url})\n>\n> Supplied text"
+    card = content()
+    assert card.startswith("[Alice](urn:forward:")
+    assert message_conversion.parse_snapshot(card.split("?", 1)[1][:-1]) == (
+        f"[Open in Zulip](urn:url:{url})\n\nSupplied text"
+    )
     assert asyncio.run(scan()) == 0
 
 

@@ -10,7 +10,12 @@ from unittest import mock
 
 import pytest
 
-from workspace.bridges.zulip import history, incoming_operations, outgoing_operations
+from workspace.bridges.zulip import (
+    history,
+    incoming_operations,
+    message_conversion,
+    outgoing_operations,
+)
 from workspace.messenger_api import file_storage
 from workspace.services import zulip_history
 from workspace.tests.integration import conftest
@@ -1230,9 +1235,9 @@ def test_bulk_page_keeps_source_excerpt_and_author_link(incoming):
     rows = api.get("/v1/messenger/messages/").json()
     by_remote = {row["provider_identity"]: row for row in rows}
     content = by_remote["102"]["payload"]["content"]
-    assert content == (
-        "> [Sender](urn:url:https://zulip.example.com/#narrow/near/101)\n"
-        ">\n> Source text"
+    assert content.startswith("[Sender](urn:forward:")
+    assert message_conversion.parse_snapshot(content.split("?", 1)[1][:-1]) == (
+        "[Open in Zulip](urn:url:https://zulip.example.com/#narrow/near/101)\n\nSource text"
     )
 
 

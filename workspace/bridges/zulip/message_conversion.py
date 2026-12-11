@@ -1031,9 +1031,19 @@ class _ZulipToWorkspace:
                         and message_id is not None
                         and source
                     ):
-                        author = _markdown_link(_escape_label(header["name"]), source)
                         quoted_body = self.body(content, quoted=True, depth=depth + 1)
-                        output.append(_blockquote(author + "\n\n" + quoted_body))
+                        if quoted:
+                            author = _markdown_link(
+                                _escape_label(header["name"]), source
+                            )
+                            output.append(_blockquote(author + "\n\n" + quoted_body))
+                        else:
+                            original = _markdown_link("Open in Zulip", source)
+                            output.append(
+                                self.snapshot(
+                                    original + "\n\n" + quoted_body, header["name"]
+                                )
+                            )
                     elif (
                         header is not None
                         and not policy
