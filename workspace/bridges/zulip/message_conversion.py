@@ -6,7 +6,8 @@
 """Convert Markdown without fetching identities, attachments, or quoted messages.
 
 Context contains server_url and original_url, plus optional mention_uuids
-(id:<Zulip ID> or name:<name>), stream_uuids (name), topic_uuids (channel>topic),
+(id:<Zulip ID> or name:<name>), mention_names (Workspace UUID -> name),
+stream_uuids (name), topic_uuids (channel>topic),
 message_uuids (Zulip ID), stream_ids (name -> Zulip ID), dm_stream_uuids
 (provider identity -> visible Workspace stream UUID), files (URL -> Workspace
 file URN), stickers (upload URL -> catalog UUID -> verification result),
@@ -977,11 +978,10 @@ class _ZulipToWorkspace:
                     output.append(self.notice(f"unresolved user {name}"))
                 else:
                     if not name:
-                        identity = self.context.get("user_ids", {}).get(mapped)
-                        if identity is None:
+                        name = self.context.get("mention_names", {}).get(mapped)
+                        if not name:
                             output.append(self.notice(f"unresolved user {value}"))
                             continue
-                        name = identity[1]
                     output.append(
                         _markdown_link(
                             _escape_label(name),
@@ -1376,8 +1376,7 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
                     raise ValueError(
                         f"No unambiguous Zulip user mapping for {identifier}"
                     )
-                user_id, name = context["user_ids"][identifier]
-                return f"{prefix}**{name}|{user_id}**"
+                return f"{prefix}**|{context['user_ids'][identifier]}**"
             key = _reverse_lookup(context, "mention_uuids", identifier)
             name = _unescape(label)
             return (

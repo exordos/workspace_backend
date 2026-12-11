@@ -89,6 +89,30 @@ def message(identifier=101, content="Hello", **changes):
     }
 
 
+def test_history_resolves_an_id_only_mention_of_a_channel_peer(incoming):
+    api, db, account, *_ = incoming
+    linked, _ = incoming_tests.peer_account(incoming)
+    try:
+        db.execute(
+            "UPDATE m_workspace_users SET first_name=NULL, username='cassi-mention-peer' WHERE uuid=%s",
+            (linked.owner_user_uuid,),
+        )
+        messages = {101: message(101, "Hello @**|8** and @_**|8**")}
+        request(db, account, cutoff_id=101)
+
+        async def scan():
+            async with worker(incoming, messages) as (service, _):
+                await drain(service, account)
+
+        asyncio.run(scan())
+        incoming_tests.drain()
+        row, = api.get("/v1/messenger/messages/").json()
+        mention = rf"[cassi\-mention\-peer](urn:user:{linked.owner_user_uuid}"
+        assert row["payload"]["content"] == f'Hello {mention}) and {mention} "silent")'
+    finally:
+        linked.delete()
+
+
 def request(db, account, registration=None, cutoff_id=1000000, cutoff_at=None):
     db.execute(
         history.REQUEST_SQL,

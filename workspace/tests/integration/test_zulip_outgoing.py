@@ -1622,6 +1622,33 @@ def direct_outgoing(outgoing, db):
     peer.delete()
 
 
+@pytest.mark.parametrize("silent", [False, True])
+def test_send_mentions_the_linked_zulip_user_by_id(
+    direct_outgoing, db, _test_database_url, silent
+):
+    outgoing, peer = direct_outgoing
+    _, account, _, remote, _, _ = outgoing
+    db.execute(
+        "UPDATE m_workspace_users SET first_name='workspace display name' WHERE uuid=%s",
+        (peer.owner_user_uuid,),
+    )
+    title = ' "silent"' if silent else ""
+    remote["content"] = f"[workspace nickname](urn:user:{peer.owner_user_uuid}{title})"
+    create(outgoing)
+
+    async def run():
+        async with sender(account, _test_database_url) as (service, server):
+            await drain(service)
+            sent = [
+                data["content"]
+                for method, path, data in server.calls
+                if method == "POST" and path == "/api/v1/messages"
+            ]
+            assert sent == (["@_**|9**"] if silent else ["@**|9**"])
+
+    asyncio.run(run())
+
+
 def test_private_send_captures_imported_peer_without_local_binding(
     direct_outgoing, db, _test_database_url
 ):

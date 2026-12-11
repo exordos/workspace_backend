@@ -5146,7 +5146,8 @@ def test_shared_retry_keeps_intention_and_accepts_the_senders_late_receipt(incom
         linked.delete()
 
 
-def test_shared_content_edits_refresh_each_recipients_mention_state(incoming):
+@pytest.mark.parametrize("mention", ["@**peer|8**", "@**|8**"])
+def test_shared_content_edits_refresh_each_recipients_mention_state(incoming, mention):
     api, db, account, http, url = incoming
     original = event(identifier=201)
     apply(incoming, original)
@@ -5160,7 +5161,7 @@ def test_shared_content_edits_refresh_each_recipients_mention_state(incoming):
         try:
             for step, content in enumerate(
                 (
-                    "Hello @**peer|8**",
+                    f"Hello {mention}",
                     "Mention removed",
                 ),
                 1,

@@ -172,7 +172,7 @@ async def context(
         else await incoming_operations.rows(
             connection,
             """
-        SELECT account.external_account_id,account.owner_user_uuid,users.first_name
+        SELECT account.external_account_id,account.owner_user_uuid,users.first_name,users.username
         FROM m_external_accounts_v2 account JOIN m_workspace_users users ON users.uuid=account.owner_user_uuid
         WHERE account.project_id=%s AND account.provider_uuid=%s
           AND (account.external_account_id=ANY(%s::text[]) OR users.first_name=ANY(%s::text[]))
@@ -181,6 +181,12 @@ async def context(
             (*scope, sorted(people), sorted(refs["names"])),
         )
     )
+    id_only_mentions = set(refs["id_only_mentions"])
+    mention_names = {
+        row["external_account_id"]: row["first_name"] or row["username"]
+        for row in catalog
+        if row["external_account_id"] in id_only_mentions
+    }
     catalog = sorted(
         [
             {
@@ -406,6 +412,7 @@ async def context(
             files,
         ]
         + ([stickers] if stickers else [])
+        + ([{"id_only_mention_names": mention_names}] if id_only_mentions else [])
     )
 
 

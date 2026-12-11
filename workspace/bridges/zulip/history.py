@@ -89,7 +89,7 @@ TRANSACTION_SQL = """
 """
 DEFER_COUNTERS_SQL = "SELECT set_config('workspace.zulip_history_account',%s,true)"
 PEOPLE_SQL = """
-    SELECT account.external_account_id,account.owner_user_uuid,users.first_name
+    SELECT account.external_account_id,account.owner_user_uuid,users.first_name,users.username
     FROM m_external_accounts_v2 account
     JOIN m_workspace_users users ON users.uuid=account.owner_user_uuid
     WHERE account.project_id=%s AND account.provider_uuid=%s
