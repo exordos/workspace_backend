@@ -102,31 +102,7 @@ STREAMS_SQL = """
      AND member.user_uuid=%s
     WHERE stream.project_id=%s AND stream.provider_uuid=%s
 """
-MESSAGES_SQL = """
-    WITH scope(project_id,provider_uuid,identities) AS (
-        VALUES (%s::uuid,%s::uuid,%s::text[])
-    ), matches AS (
-        SELECT message.project_id,message.uuid,message.provider_identity
-        FROM scope JOIN messenger_messages message ON message.project_id=scope.project_id
-            AND message.provider_uuid=scope.provider_uuid
-            AND message.provider_identity=ANY(scope.identities)
-        UNION
-        -- A sent local message can have a durable delivery receipt before its
-        -- realtime echo fills the canonical provider identity.
-        SELECT message.project_id,message.uuid,delivery.zulip_message_id::text
-        FROM scope JOIN messenger_providers provider ON provider.uuid=scope.provider_uuid
-        JOIN bridge_zulip_v5_deliveries delivery ON delivery.project_id=scope.project_id
-            AND delivery.hostname=provider.hostname
-            AND delivery.zulip_message_id=ANY(scope.identities::bigint[])
-        JOIN messenger_messages message ON message.project_id=delivery.project_id
-            AND message.uuid=delivery.message_uuid AND message.provider_uuid=scope.provider_uuid
-    )
-    SELECT matches.provider_identity,matches.uuid,placement.uuid AS placement_uuid,
-           placement.stream_uuid
-    FROM matches
-    LEFT JOIN messenger_message_placements placement
-      ON placement.project_id=matches.project_id AND placement.message_uuid=matches.uuid
-"""
+MESSAGES_SQL = incoming_operations.SELECT_PROVIDER_PLACEMENTS_SQL
 FILES_SQL = """
     SELECT * FROM m_workspace_files WHERE project_id=%s AND provider_uuid=%s
       AND provider_identity=ANY(%s::text[])
@@ -369,10 +345,13 @@ class Operations(incoming_operations.Operations):
         """,
             (*scope, [row["uuid"] for row in streams]),
         )
-        known = await self.db.sql(
-            MESSAGES_SQL, (*scope, [str(m["id"]) for m in messages])
-        )
-        identities = {row["provider_identity"]: row["uuid"] for row in known}
+        page_ids = {str(item["id"]) for item in messages}
+        known = await self.db.sql(MESSAGES_SQL, (*scope, sorted(page_ids)))
+        identities = {
+            row["provider_identity"]: row["uuid"]
+            for row in known
+            if row["provider_identity"] in page_ids
+        }
         placements = {
             (row["uuid"], row["stream_uuid"]): row["placement_uuid"] for row in known
         }
@@ -394,7 +373,21 @@ class Operations(incoming_operations.Operations):
             ) or uuid.uuid5(
                 identifier, incoming_operations._uuid_text(uuid_strings, stream_uuid)
             )
-        prepared = {"catalog": people, "streams": streams, "topics": topics}
+        quote_targets = await incoming_operations.resolve_quote_placements(
+            self.db.sql,
+            account,
+            incoming_operations.quote_source_scopes(
+                messages,
+                account,
+                {key: value["uuid"] for key, value in stream_map.items()},
+            ),
+        )
+        prepared = {
+            "catalog": people,
+            "streams": streams,
+            "topics": topics,
+            "quote_placements": quote_targets,
+        }
         stickers = await incoming_stickers.catalog(self.db.sql, account, messages)
         files, context_files = await self.prepare_files(
             account, messages, stream_map, users, stickers
@@ -636,6 +629,7 @@ class Operations(incoming_operations.Operations):
             # New topics are used for their own placements, but cross-message
             # references were converted with the pre-merge resolver snapshot.
             "topics": topics,
+            "quote_placements": quote_targets,
             "files": context_files,
             "stickers": stickers,
             "edited": {

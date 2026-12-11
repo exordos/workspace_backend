@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
+import urllib.parse
 from unittest import mock
 
 import pytest
@@ -12,7 +13,7 @@ from workspace.tests.integration import test_zulip_history as history_tests
 incoming = history_tests.incoming
 
 
-def test_reference_free_block_keeps_its_v2_receipt(incoming):
+def test_reference_free_block_keeps_its_v3_receipt(incoming):
     _, db, account, *_ = incoming
     messages = {201: history_tests.message(201, "No source references")}
 
@@ -26,13 +27,13 @@ def test_reference_free_block_keeps_its_v2_receipt(incoming):
                 return merge.call_count
 
     with mock.patch.object(
-        message_conversion, "PROVIDER_MESSAGE_REFERENCE_POLICY", "source-snapshots-v2"
+        message_conversion, "PROVIDER_MESSAGE_REFERENCE_POLICY", "source-snapshots-v3"
     ):
         assert asyncio.run(scan()) == 1
     assert asyncio.run(scan()) == 0
 
 
-def test_source_quote_reconverts_an_already_certified_v2_snapshot(incoming):
+def test_source_quote_reconverts_an_already_certified_v3_snapshot(incoming):
     api, db, account, *_ = incoming
     url = account["settings"]["server_url"] + "/#narrow/with/101"
     messages = {
@@ -42,14 +43,12 @@ def test_source_quote_reconverts_an_already_certified_v2_snapshot(incoming):
     }
     convert = message_conversion.zulip_to_workspace_cached
 
-    def previous_layout(*args, **kwargs):
-        result, reusable = convert(*args, **kwargs)
-        return {
-            **result,
-            "content": result["content"].replace(
-                f"\n\n[Alice](urn:url:{url})", f"\n[Alice](urn:url:{url})", 1
-            ),
-        }, reusable
+    def previous_layout(message, context):
+        result, reusable = convert(message, context)
+        if message["id"] == 201:
+            quote = f"[unknown](urn:forward:{context['current_message_uuid']}?snapshot=U3VwcGxpZWQgdGV4dA)"
+            result["content"] = f"{quote}\n\n[Alice](urn:url:{url})"
+        return result, reusable
 
     async def scan():
         history_tests.request(db, account, cutoff_id=201)
@@ -71,17 +70,22 @@ def test_source_quote_reconverts_an_already_certified_v2_snapshot(incoming):
         mock.patch.object(
             message_conversion,
             "PROVIDER_MESSAGE_REFERENCE_POLICY",
-            "source-snapshots-v2",
+            "source-snapshots-v3",
         ),
         mock.patch.object(
             message_conversion, "zulip_to_workspace_cached", side_effect=previous_layout
         ),
     ):
         assert asyncio.run(scan()) == 1
-    assert "urn:url:" in content().partition("\n\n")[0]
+    assert content().startswith("[unknown](urn:forward:")
     assert asyncio.run(scan()) == 1
-    assert "urn:url:" not in content().partition("\n\n")[0]
-    assert f"\n\n[Alice](urn:url:{url})" in content()
+    card = content()
+    assert card.startswith("[Alice](urn:forward:")
+    snapshot = message_conversion.parse_snapshot(card.split("?", 1)[1][:-1])
+    marker, _, excerpt = urllib.parse.unquote(snapshot).partition("\n\n")
+    assert marker.startswith("[workspace-zulip-quote-7]: <urn:zulip-source:")
+    assert marker.endswith(f":{url}>")
+    assert excerpt == "Supplied text"
     assert asyncio.run(scan()) == 0
 
 

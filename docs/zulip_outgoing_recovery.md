@@ -41,6 +41,12 @@ organization. It sends `@**|ID**` for an active mention and `@_**|ID**` for a
 silent mention. Zulip chooses the current display name. Live events and history
 imports look up the same ID in their catalog when the Markdown omits the name.
 
+Imported quotes use the source author's Zulip ID in the header when sent back
+to the source server. On a different server, the header links the author's
+display name to the original message without exporting the source author's ID.
+When Workspace imports that form, it keeps the author label and source link in
+the quote card, including for nested quotes.
+
 ## Retry and receipt handling
 
 Retry and dependency deadlines are stored in `next_attempt_at`. The minimum

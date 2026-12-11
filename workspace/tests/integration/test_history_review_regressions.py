@@ -5,7 +5,9 @@ import asyncio
 
 import pytest
 
-from workspace.bridges.zulip import incoming_operations, outgoing_operations
+import workspace.bridges.zulip.incoming_operations as incoming_operations
+import workspace.bridges.zulip.message_conversion as message_conversion
+import workspace.bridges.zulip.outgoing_operations as outgoing_operations
 from workspace.tests.integration import test_zulip_history as history_tests
 
 incoming = history_tests.incoming
@@ -43,6 +45,55 @@ def test_incoming_content_update_without_edit_time_advances_clock(incoming):
     assert actual > before
 
 
+def test_quote_remains_visible_after_losing_access_to_source(incoming):
+    api, _, account, _, _ = incoming
+    incoming_tests = history_tests.incoming_tests
+    source_url = (
+        account["settings"]["server_url"]
+        + "/#narrow/channel/43-Source/topic/General/near/101"
+    )
+    excerpt = "Quoted excerpt"
+    incoming_tests.apply(
+        incoming,
+        {
+            "type": "subscription",
+            "op": "add",
+            "subscriptions": [
+                {"stream_id": 42, "name": "Channel"},
+                {"stream_id": 43, "name": "Source", "invite_only": True},
+            ],
+        },
+        {
+            "type": "message",
+            "message": history_tests.message(101, excerpt, stream_id=43),
+        },
+        {
+            "type": "message",
+            "message": history_tests.message(
+                201, f"@_**Sender|7** [said]({source_url}):\n```quote\n{excerpt}\n```"
+            ),
+        },
+    )
+    incoming_tests.drain()
+    base = "/v1/messenger/messages/"
+    quote = next(
+        row for row in api.get(base).json() if row["provider_identity"] == "201"
+    )
+    (reference,) = message_conversion.workspace_references(quote["payload"]["content"])
+    kind, identifier, query = reference
+    assert kind == "forward"
+    assert excerpt in message_conversion.parse_snapshot(query)
+    assert api.get(base + identifier).json()["provider_identity"] == "101"
+
+    incoming_tests.apply(
+        incoming, {"type": "subscription", "op": "remove", "stream_ids": [43]}
+    )
+    incoming_tests.drain()
+
+    assert api.get(base + quote["uuid"]).json()["payload"] == quote["payload"]
+    assert api.get(base + identifier).status_code == 404
+
+
 @pytest.mark.parametrize("lane", ["history", "realtime"])
 @pytest.mark.parametrize("syntax", ["link", "channel", "quote", "nested_quote"])
 def test_private_target_import_does_not_change_a_readers_link(incoming, lane, syntax):
@@ -66,39 +117,40 @@ def test_private_target_import_does_not_change_a_readers_link(incoming, lane, sy
         return http.request.return_value
 
     http.request.side_effect = provider_request
-    history_tests.incoming_tests.apply(
-        peer,
-        {
-            "type": "subscription",
-            "op": "add",
-            "subscriptions": [
-                {"stream_id": 42, "name": "Channel", "description": ""}
-            ],
-        },
-    )
+    for viewer in (peer, incoming):
+        history_tests.incoming_tests.apply(
+            viewer,
+            {
+                "type": "subscription",
+                "op": "add",
+                "subscriptions": [
+                    {"stream_id": 42, "name": "Channel", "description": ""}
+                ],
+            },
+        )
 
-    async def import_history():
-        history_tests.request(db, peer[2], cutoff_id=201)
-        async with history_tests.worker(peer, {201: probe}) as (service, _):
-            await history_tests.drain(service, peer[2])
+    async def import_history(viewer):
+        history_tests.request(db, viewer[2], cutoff_id=201)
+        async with history_tests.worker(viewer, {201: probe}) as (service, _):
+            await history_tests.drain(service, viewer[2])
 
-    def scan():
+    def scan(viewer):
         if lane == "history":
-            asyncio.run(import_history())
+            asyncio.run(import_history(viewer))
         else:
-            history_tests.incoming_tests.apply(peer, {"type": "message", "message": probe})
+            history_tests.incoming_tests.apply(
+                viewer, {"type": "message", "message": probe}
+            )
 
     def visible_message():
         response = api.get("/v1/messenger/messages/", user=linked.owner_user_uuid)
         assert response.status_code == 200
         return next(
-            item
-            for item in response.json()
-            if item["provider_identity"] == "201"
+            item for item in response.json() if item["provider_identity"] == "201"
         )
 
     try:
-        scan()
+        scan(peer)
         before = visible_message()
         http.request.return_value = {
             "stream": {"stream_id": 43, "name": "Private", "description": ""}
@@ -117,10 +169,18 @@ def test_private_target_import_does_not_change_a_readers_link(incoming, lane, sy
             "WHERE message.project_id=%s AND message.provider_identity='101'",
             (account["project_id"],),
         ).fetchone()[0]
-        assert api.get(
-            f"/v1/messenger/messages/{target}", user=linked.owner_user_uuid
-        ).status_code == 404
-        scan()
+        assert (
+            api.get(
+                f"/v1/messenger/messages/{target}", user=linked.owner_user_uuid
+            ).status_code
+            == 404
+        )
+        scan(peer)
         assert visible_message() == before
+        if syntax in ("quote", "nested_quote"):
+            scan(incoming)
+            assert visible_message() == before
+            scan(peer)
+            assert visible_message() == before
     finally:
         linked.delete()

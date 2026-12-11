@@ -2,16 +2,21 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
-import base64
 import contextlib
 import copy
 import datetime
+import urllib.parse
 import uuid
 from unittest import mock
 
 import pytest
 
-from workspace.bridges.zulip import history, incoming_operations, outgoing_operations
+from workspace.bridges.zulip import (
+    history,
+    incoming_operations,
+    message_conversion,
+    outgoing_operations,
+)
 from workspace.messenger_api import file_storage
 from workspace.services import zulip_history
 from workspace.tests.integration import conftest
@@ -101,7 +106,7 @@ def test_history_resolves_an_id_only_mention_of_a_channel_peer(incoming):
 
         asyncio.run(scan())
         incoming_tests.drain()
-        row, = api.get("/v1/messenger/messages/").json()
+        (row,) = api.get("/v1/messenger/messages/").json()
         mention = rf"[cassi\-mention\-peer](urn:user:{linked.owner_user_uuid}"
         assert row["payload"]["content"] == f'Hello {mention}) and {mention} "silent")'
     finally:
@@ -1235,10 +1240,13 @@ def test_history_snapshot_preserves_native_reaction_facts_and_aggregates(incomin
     assert result["reactions"] == {"heart": 1}
 
 
-def test_bulk_page_keeps_source_quote_snapshot_and_link(incoming):
+@pytest.mark.parametrize(("source_stream", "batch_size"), [(42, 3), (43, 3), (43, 1)])
+def test_bulk_page_keeps_excerpt_and_links_to_the_workspace_placement(
+    incoming, source_stream, batch_size
+):
     api, db, account, _, _ = incoming
     messages = {
-        101: message(101, "Source text"),
+        101: message(101, "Source text", stream_id=source_stream),
         102: message(
             102,
             "@_**Sender|7** [said](https://zulip.example.com/#narrow/near/101):\n"
@@ -1248,17 +1256,23 @@ def test_bulk_page_keeps_source_quote_snapshot_and_link(incoming):
     request(db, account)
 
     async def run():
-        async with worker(incoming, messages) as (service, _):
+        async with worker(incoming, messages, batch_size=batch_size) as (service, _):
             await drain(service, account)
 
     asyncio.run(run())
+    if source_stream != 42:
+        # A bare near link resolves once the other stream's source is stored.
+        request(db, account)
+        asyncio.run(run())
     rows = api.get("/v1/messenger/messages/").json()
     by_remote = {row["provider_identity"]: row for row in rows}
     content = by_remote["102"]["payload"]["content"]
-    snapshot = base64.urlsafe_b64encode(b"Source text").decode().rstrip("=")
-    assert f"urn:forward:{by_remote['102']['uuid']}?snapshot={snapshot}" in content
-    assert "urn:url:https://zulip.example.com/#narrow/near/101" in content
-    assert "urn:quote:" not in content
+    assert content.startswith(f"[Sender](urn:forward:{by_remote['101']['uuid']}?")
+    snapshot = message_conversion.parse_snapshot(content.split("?", 1)[1][:-1])
+    marker, _, excerpt = urllib.parse.unquote(snapshot).partition("\n\n")
+    assert marker.startswith("[workspace-zulip-quote-7]: <urn:zulip-source:")
+    assert marker.endswith(":https://zulip.example.com/#narrow/near/101>")
+    assert excerpt == "Source text"
 
 
 @pytest.mark.parametrize("preexisting_attachment", [False, True])
@@ -1620,7 +1634,10 @@ def test_history_reuses_a_locally_created_topic_before_its_provider_receipt(inco
     ]
 
 
-def test_history_reuses_a_delivered_local_message_before_its_realtime_echo(incoming):
+@pytest.mark.parametrize("lane", ["echo", "history_quote", "realtime_quote"])
+def test_history_reuses_a_delivered_local_message_before_its_realtime_echo(
+    incoming, lane
+):
     api, db, account, _, _ = incoming
     incoming_tests.apply(incoming, incoming_tests.event("Seed"))
     seed = api.get("/v1/messenger/messages/").json()[0]
@@ -1671,17 +1688,33 @@ def test_history_reuses_a_delivered_local_message_before_its_realtime_echo(incom
         )
     incoming_tests.drain()
     before = incoming_tests.client_events(incoming)
-    request(db, account)
+    if lane == "echo":
+        messages = {102: message(102, "*Original*", flags=["read"])}
+    else:
+        url = account["settings"]["server_url"] + "/#narrow/near/102"
+        messages = {
+            103: message(
+                103, f"@_**Sender|7** [said]({url}):\n```quote\n*Original*\n```"
+            )
+        }
 
     async def run():
-        async with worker(
-            incoming, {102: message(102, "*Original*", flags=["read"])}
-        ) as (service, _):
+        async with worker(incoming, messages) as (service, _):
             await drain(service, account)
 
-    asyncio.run(run())
+    if lane == "realtime_quote":
+        incoming_tests.apply(incoming, {"type": "message", "message": messages[103]})
+    else:
+        request(db, account)
+        asyncio.run(run())
     incoming_tests.drain()
     rows = api.get("/v1/messenger/messages/").json()
+    if lane != "echo":
+        quoted = next(row for row in rows if row["provider_identity"] == "103")
+        assert quoted["payload"]["content"].startswith(
+            f"[Sender](urn:forward:{local['uuid']}?"
+        )
+        return
     assert len(rows) == 2
     imported = next(row for row in rows if row["provider_identity"] == "102")
     assert imported["uuid"] == local["uuid"]

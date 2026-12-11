@@ -2,10 +2,11 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import asyncio
-import base64
+import urllib.parse
 
 import pytest
 
+from workspace.bridges.zulip import message_conversion
 from workspace.tests.integration import test_zulip_history as history_tests
 from workspace.tests.integration import test_zulip_incoming as incoming_tests
 
@@ -96,17 +97,18 @@ def test_large_nested_quotes_import_and_replay_without_blocking(
             assert (source in content) == preserve_source
             assert f"/near/{remote})" in content
         else:
-            assert content.startswith("[unknown](urn:forward:")
-            encoded = content.split("?snapshot=", 1)[1].split(")", 1)[0]
-            body = base64.urlsafe_b64decode(encoded + "===").decode()
-            assert body.startswith("> " * 7 + leaf)
-            assert "urn:forward:" not in body
-            assert "/near/108)" in content
+            assert content.startswith("[Sender](urn:forward:")
+            body = message_conversion.parse_snapshot(content.split("?", 1)[1][:-1])
+            marker = urllib.parse.unquote(body.splitlines()[0])
+            assert marker.startswith("[workspace-zulip-quote-7]: <urn:zulip-source:")
+            assert marker.endswith(":https://zulip.example.com/#narrow/near/108>")
+            assert "> " * 7 + leaf in body
+            assert body.count(" Sender\n") == 7
     assert db.execute(
         "SELECT count(DISTINCT content_uuid) FROM messenger_messages "
         "WHERE project_id=%s AND provider_identity IN ('109','110')",
         (account["project_id"],),
-    ).fetchone() == (2,)
+    ).fetchone() == (2 if oversized else 1,)
     contents = db.execute(
         "SELECT uuid FROM messenger_message_contents WHERE provider_content=%s ORDER BY uuid",
         (source,),

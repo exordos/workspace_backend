@@ -1142,13 +1142,6 @@ class Operations:
 
     async def convert(self, intent: dict, account: dict) -> dict:
         payload = intent["data"]["payload"]
-        references = {
-            (kind, identifier)
-            for kind, identifier, query in message_conversion.workspace_message_references(
-                message_payloads.markdown_content(payload)
-            )
-            if kind != "forward" or message_conversion.parse_snapshot(query) is not None
-        }
         context: dict[str, typing.Any] = {
             "server_url": account["settings"]["server_url"],
             "strict_identities": True,
@@ -1160,6 +1153,17 @@ class Operations:
             "messages": {},
             "files": {},
         }
+        references = set()
+        for kind, identifier, query in message_conversion.workspace_message_references(
+            message_payloads.markdown_content(payload)
+        ):
+            if kind == "forward":
+                snapshot = message_conversion.parse_snapshot(query)
+                if snapshot is None or message_conversion.source_quote(
+                    identifier, snapshot
+                ):
+                    continue
+            references.add((kind, identifier))
         if payload["kind"] == "poll" and not poll_conversion.compatible(payload):
             data = intent["data"]
             context["workspace_message_url"] = poll_conversion.message_url(
@@ -1169,7 +1173,7 @@ class Operations:
                 data["topic_uuid"],
                 data["placement_uuid"],
             )
-        for kind, identifier in set(references):
+        for kind, identifier in references:
             if kind == "user":
                 users = await self.db.sql(
                     SELECT_USER_REFERENCE_SQL,

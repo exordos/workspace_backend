@@ -43,9 +43,10 @@ _INLINE = (
     r"|(?P<emoji>:[\w+-]+:)"
 )
 _QUOTE_HEADER = re.compile(
-    r"@_?\*\*(?P<name>[^|\n]+)\|\d+\*\* "
-    r"\[[^\]\n]+\]\((?P<url>\S+?)\)"
+    r"(?:@_?\*\*(?P<name>[^|\n]+)\|(?P<author>\d+)\*\* \[[^\]\n]+\]"
+    r"|\[(?P<linked_name>(?:\\[^\n]|[^\[\]\\\n])+)\])\((?P<url>\S+?)\)"
     r"(?: to @_?\*\*[^\n]+\*\*| in \[[^\n]+\]\([^\n]+\))?:\r?\n"
+    r"(?= {0,3}(?:`{3,}|~{3,})[ \t]*quote[ \t]*\r?\n)"
 )
 _FENCE = re.compile(
     r" {0,3}(?P<marker>`{3,}(?=[^`\r\n]*\r?\n)|~{3,})"
@@ -66,7 +67,11 @@ _STICKER_UUID = (
 _STICKER_LABEL = re.compile(re.escape(STICKER_LABEL_PREFIX) + f"({_STICKER_UUID})")
 _STICKER_URN_PREFIX = "urn:sticker:"
 _STICKER_URN = re.compile(_STICKER_URN_PREFIX + f"({_STICKER_UUID})")
-PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v3"
+_SOURCE_QUOTE_DEFINITION = re.compile(
+    r"^\[workspace-zulip-quote-(\d*)\]: "
+    r"<urn:zulip-source:([\da-f-]{36}):([^<>\s]+)>\n\n"
+)
+PROVIDER_MESSAGE_REFERENCE_POLICY = "source-snapshots-v4"
 
 
 class _ConversionLimitExceeded(Exception):
@@ -568,6 +573,10 @@ def _without_quotes(text: str) -> str:
     return "".join(output)
 
 
+def _blockquote(content: str) -> str:
+    return "\n".join("> " + line if line else ">" for line in content.split("\n"))
+
+
 def _quote_fence(content: str) -> str:
     longest = max((len(item) for item in re.findall(r"`+", content)), default=2)
     marker = "`" * max(3, longest + 1)
@@ -582,14 +591,78 @@ def _near_id(url: str) -> str | None:
     return match[1] if match else None
 
 
+def source_message_id(url: str, server_url: str) -> str | None:
+    parsed = parse_url(url, server_url.rstrip("/") + "/")
+    server = urllib.parse.urlsplit(server_url)
+    if parsed is None or (parsed.scheme, parsed.netloc) != (
+        server.scheme,
+        server.netloc,
+    ):
+        return None
+    identity = _near_id(parsed.geturl())
+    if identity is not None and len(identity) <= 19:
+        numeric_identity = int(identity)
+        if 0 < numeric_identity < 2**63:
+            return str(numeric_identity)
+    return None
+
+
+def _source_quote_uuid(url: str, stream_uuid: str, context: dict) -> str:
+    message_id = source_message_id(url, context["server_url"])
+    if context.get("project_uuid") and stream_uuid != "-" and message_id is not None:
+        canonical = uuid.uuid5(
+            uuid.UUID(context["project_uuid"]),
+            f"{context['zulip_namespace']}:message:{message_id}",
+        )
+        return str(uuid.uuid5(canonical, stream_uuid))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, url))
+
+
+def _source_quote_stream(url: str, context: dict) -> str:
+    channel = re.search(
+        r"(?:^|/)(?:channel|stream)/(\d+)(?:[-/]|$)",
+        urllib.parse.urlsplit(url).fragment,
+    )
+    if channel is None or not context.get("project_uuid"):
+        return context.get("quote_stream_uuid", "-")
+    return str(
+        uuid.uuid5(
+            uuid.UUID(context["project_uuid"]),
+            f"{context['zulip_namespace']}:stream:{channel[1]}",
+        )
+    )
+
+
+def source_quote(identifier: str, snapshot: str) -> tuple[str, str, str] | None:
+    definition = _SOURCE_QUOTE_DEFINITION.match(snapshot)
+    if definition is None or identifier != definition[2]:
+        return None
+    address = urllib.parse.unquote(definition[3])
+    url = parse_url(address)
+    if (
+        url is None
+        or url.scheme not in ("http", "https")
+        or not url.netloc
+        or url.username is not None
+        or re.search(r"[\s<>\x00-\x1f\x7f]", address)
+        or _near_id(address) is None
+    ):
+        return None
+    return definition[1], address, snapshot[definition.end() :]
+
+
 def encode_hash(value: str) -> str:
     return urllib.parse.quote(value, safe="!*'-_").replace(".", ".2E").replace("%", ".")
 
 
 class _ZulipToWorkspace:
-    def __init__(self, message: dict, context: dict) -> None:
+    def __init__(
+        self, message: dict, context: dict, *, compact_quotes: bool = False
+    ) -> None:
         self.message = message
         self.context = context
+        self.compact_quotes = compact_quotes
+        self.has_nested_quote_cards = False
         self.unsupported = False
         self.uses_current_message = False
         linkifiers = context.get("linkifier_urls", {})
@@ -691,16 +764,23 @@ class _ZulipToWorkspace:
         return str(uuid.uuid5(namespace, message_id))
 
     def snapshot(
-        self, content: str, author: str = "unknown", message_id: str | None = None
+        self,
+        content: str,
+        author: str = "unknown",
+        message_id: str | None = None,
+        *,
+        source_uuid: str | None = None,
     ) -> str:
-        if message_id is None:
+        if source_uuid is not None:
+            identifier = source_uuid
             self.uses_current_message = True
-        identifier = (
-            self.message_uuid(message_id)
-            if message_id is not None
-            else self.context.get("current_message_uuid")
-            or self.message_uuid(str(self.message["id"]))
-        )
+        elif message_id is not None:
+            identifier = self.message_uuid(message_id)
+        else:
+            self.uses_current_message = True
+            identifier = self.context.get("current_message_uuid") or self.message_uuid(
+                str(self.message["id"])
+            )
         label = _escape_label(author)
         prefix = _markdown_link(label, f"urn:forward:{identifier}?snapshot=")
         data = content.encode()
@@ -1015,9 +1095,50 @@ class _ZulipToWorkspace:
                     if output and not "".join(output[-2:]).endswith("\n\n"):
                         output.append("\n")
                     message_id = _near_id(header["url"]) if header else None
+                    author_name = (
+                        header["name"] or _unescape(header["linked_name"])
+                        if header
+                        else ""
+                    )
+                    policy = self.context.get("provider_message_reference_policy")
+                    source = (
+                        self.target(header["url"])
+                        if header is not None and self.context.get("strict_identities")
+                        else None
+                    )
                     if (
+                        policy
+                        and header is not None
+                        and message_id is not None
+                        and source
+                        and source.startswith("urn:url:")
+                    ):
+                        quoted_body = self.body(content, quoted=True, depth=depth + 1)
+                        if quoted and self.compact_quotes:
+                            author = _escape_label(author_name)
+                            output.append(_blockquote(author + "\n\n" + quoted_body))
+                        else:
+                            self.has_nested_quote_cards |= quoted
+                            url = source.removeprefix("urn:url:")
+                            stream_uuid = _source_quote_stream(url, self.context)
+                            source_uuid = self.context.get("quote_placements", {}).get(
+                                source_message_id(url, self.context["server_url"])
+                            ) or _source_quote_uuid(url, stream_uuid, self.context)
+                            encoded = urllib.parse.quote(url, safe="")
+                            definition = (
+                                f"[workspace-zulip-quote-{header['author'] or ''}]: "
+                                f"<urn:zulip-source:{source_uuid}:{encoded}>"
+                            )
+                            output.append(
+                                self.snapshot(
+                                    definition + "\n\n" + quoted_body,
+                                    author_name,
+                                    source_uuid=source_uuid,
+                                )
+                            )
+                    elif (
                         header is not None
-                        and not self.context.get("provider_message_reference_policy")
+                        and not policy
                         and message_id is not None
                         and urllib.parse.urlsplit(header["url"]).netloc
                         == urllib.parse.urlsplit(self.context["server_url"]).netloc
@@ -1036,7 +1157,7 @@ class _ZulipToWorkspace:
                             output.append(
                                 self.snapshot(
                                     self.body(content, quoted=True, depth=depth + 1),
-                                    header["name"],
+                                    author_name,
                                     message_id,
                                 )
                             )
@@ -1048,7 +1169,7 @@ class _ZulipToWorkspace:
                                 # Text fragments are plain text in clients; a
                                 # snapshot keeps the clickable user reference.
                                 output.append(
-                                    self.snapshot(selected, header["name"], message_id)
+                                    self.snapshot(selected, author_name, message_id)
                                 )
                             else:
                                 if partial:
@@ -1056,46 +1177,23 @@ class _ZulipToWorkspace:
                                         selected, safe=""
                                     )
                                 output.append(
-                                    _markdown_link(
-                                        _escape_label(header["name"]), target
-                                    )
+                                    _markdown_link(_escape_label(author_name), target)
                                 )
                     else:
                         converted = (
                             self.body(content, quoted=True, depth=depth + 1)
-                            if self.context.get("provider_message_reference_policy")
-                            and header is not None
-                            and message_id is not None
+                            if policy and header is not None and message_id is not None
                             else self.inline(content, quoted=True)
                         )
-                        if quoted and self.context.get(
-                            "provider_message_reference_policy"
-                        ):
-                            # Nested snapshots share this message's identity;
-                            # clients treat those references as a quote cycle.
-                            output.append(
-                                "\n".join(
-                                    "> " + line if line else ">"
-                                    for line in converted.split("\n")
-                                )
-                            )
+                        if quoted and policy:
+                            output.append(_blockquote(converted))
                         else:
                             output.append(self.snapshot(converted))
                         if header is not None and self.context.get("strict_identities"):
-                            source = self.target(header["url"])
                             output.append(
-                                (
-                                    "\n\n"
-                                    if self.context.get(
-                                        "provider_message_reference_policy"
-                                    )
-                                    and message_id is not None
-                                    else "\n"
-                                )
+                                ("\n\n" if policy and message_id is not None else "\n")
                                 + (
-                                    _markdown_link(
-                                        _escape_label(header["name"]), source
-                                    )
+                                    _markdown_link(_escape_label(author_name), source)
                                     if source is not None
                                     else header[0].rstrip("\r\n")
                                 )
@@ -1129,12 +1227,7 @@ class _ZulipToWorkspace:
                 content = "".join(lines)
                 converted = self.inline(content.removesuffix("\n"), quoted=True)
                 if quoted and self.context.get("provider_message_reference_policy"):
-                    output.append(
-                        "\n".join(
-                            "> " + line if line else ">"
-                            for line in converted.split("\n")
-                        )
-                    )
+                    output.append(_blockquote(converted))
                 else:
                     output.append(self.snapshot(converted))
                 if content.endswith("\n"):
@@ -1161,17 +1254,21 @@ def zulip_to_workspace_cached(
     message: dict, context: dict
 ) -> tuple[dict[str, str], bool]:
     """Return the payload and whether it is independent of this message's identity."""
-    converter = _ZulipToWorkspace(message, context)
-    try:
-        if len(message["content"]) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
-            raise _ConversionLimitExceeded
-        content = converter.body(message["content"])
-        if converter.unsupported:
-            content = content.rstrip() + "\n\n" + converter.original_link()
-        if len(content) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
-            raise _ConversionLimitExceeded
-    except _ConversionLimitExceeded:
-        content = converter.oversized_message()
+    for compact_quotes in (False, True):
+        converter = _ZulipToWorkspace(message, context, compact_quotes=compact_quotes)
+        try:
+            if len(message["content"]) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+                raise _ConversionLimitExceeded
+            content = converter.body(message["content"])
+            if converter.unsupported:
+                content = content.rstrip() + "\n\n" + converter.original_link()
+            if len(content) > message_payloads.MARKDOWN_CONTENT_MAX_LENGTH:
+                raise _ConversionLimitExceeded
+        except _ConversionLimitExceeded:
+            if not compact_quotes and converter.has_nested_quote_cards:
+                continue
+            content = converter.oversized_message()
+        break
     payload = message_payloads.MarkdownPayload(content=content)
     reusable = not (
         converter.unsupported
@@ -1318,6 +1415,18 @@ def workspace_to_zulip(payload: dict, context: dict) -> str:
             snapshot = parse_snapshot(query)
             if snapshot is None:
                 return None
+            original = source_quote(identifier, snapshot)
+            if original is not None:
+                author, url, excerpt = original
+                excerpt = workspace_to_zulip(
+                    {"kind": "markdown", "content": excerpt},
+                    context,
+                )
+                if author and source_message_id(url, context.get("server_url", "")):
+                    header = f"@_**{_unescape(label)}|{author}** [said]({url})"
+                else:
+                    header = _markdown_link(label, url)
+                return f"{header}:\n{_quote_fence(excerpt)}"
             content = workspace_to_zulip(
                 {"kind": "markdown", "content": snapshot}, context
             )

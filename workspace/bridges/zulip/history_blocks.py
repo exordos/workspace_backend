@@ -314,10 +314,22 @@ async def context(
     )
     # Only blocks containing source message references need the new policy.
     # Unrelated receipts keep their existing context fingerprint.
-    references = (
+    reference_policy = (
         message_conversion.PROVIDER_MESSAGE_REFERENCE_POLICY if refs["messages"] else {}
     )
     active = {row["provider_identity"]: row["uuid"] for row in streams if row["active"]}
+    quote_targets = (
+        prepared.get("quote_placements", {})
+        if prepared is not None
+        else await incoming_operations.resolve_quote_placements(
+            functools.partial(incoming_operations.rows, connection),
+            account,
+            incoming_operations.quote_source_scopes(messages, account, active),
+        )
+    )
+    references = (
+        (reference_policy, quote_targets) if quote_targets else reference_policy
+    )
     attached_messages = [
         (active[identity], item)
         for item in messages
