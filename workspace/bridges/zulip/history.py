@@ -347,7 +347,7 @@ class Operations(incoming_operations.Operations):
         )
         page_ids = {str(item["id"]) for item in messages}
         quote_ids = incoming_operations.quote_source_ids(messages, account)
-        known = await self.db.sql(MESSAGES_SQL, (*scope, sorted(page_ids | quote_ids)))
+        known = await self.db.sql(MESSAGES_SQL, (*scope, sorted(page_ids)))
         identities = {
             row["provider_identity"]: row["uuid"]
             for row in known
@@ -374,7 +374,9 @@ class Operations(incoming_operations.Operations):
             ) or uuid.uuid5(
                 identifier, incoming_operations._uuid_text(uuid_strings, stream_uuid)
             )
-        quote_targets = incoming_operations.quote_placements(known, quote_ids)
+        quote_targets = await incoming_operations.resolve_quote_placements(
+            self.db.sql, account, quote_ids - page_ids
+        )
         quote_targets.update(
             {identity: str(public_ids[identity]) for identity in quote_ids & page_ids}
         )

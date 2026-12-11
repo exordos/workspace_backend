@@ -117,6 +117,16 @@ SELECT_PROVIDER_PLACEMENTS_SQL = """
     LEFT JOIN messenger_message_placements placement
       ON placement.project_id=matches.project_id AND placement.message_uuid=matches.uuid
 """
+SELECT_VISIBLE_QUOTE_PLACEMENTS_SQL = f"""
+    SELECT target.*
+    FROM ({SELECT_PROVIDER_PLACEMENTS_SQL}) AS target
+    JOIN LATERAL (
+        SELECT uuid FROM messenger_api_user_messages_v1
+        WHERE project_id=%s AND user_uuid=%s
+          AND uuid=target.placement_uuid AND visible
+        OFFSET 0
+    ) AS accessible ON true
+"""
 SELECT_PREVIOUS_PLACEMENTS_SQL = """
     SELECT placement.* FROM messenger_message_placements placement
     JOIN messenger_zulip_streams_v1 stream
@@ -681,8 +691,14 @@ async def resolve_quote_placements(
     if not identities:
         return {}
     found = await query(
-        SELECT_PROVIDER_PLACEMENTS_SQL,
-        (account["project_id"], account["provider_uuid"], sorted(identities)),
+        SELECT_VISIBLE_QUOTE_PLACEMENTS_SQL,
+        (
+            account["project_id"],
+            account["provider_uuid"],
+            sorted(identities),
+            account["project_id"],
+            account["owner_user_uuid"],
+        ),
     )
     return quote_placements(found, identities)
 

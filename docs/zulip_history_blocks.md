@@ -26,10 +26,10 @@ Shared imported messages keep provider message links as `urn:url:` links to
 Zulip, including message ID references in channel tokens. Quotes retain a snapshot
 of the text supplied in the source message. The importer looks up the original
 Workspace placement by the provider ID, using an existing delivery receipt
-when the message originated in Workspace. The lookup is shared across accounts
-and does not fetch the original body. Opening the card uses the current reader's
-message access checks. The provider link is restored in the quote header when
-the snapshot is sent to Zulip.
+when the message originated in Workspace. A placement must be visible to the
+importing account. The importer does not fetch the original body. Opening the
+card checks access for the current reader. The provider link is restored in
+the quote header when the snapshot is sent to Zulip.
 
 The source-reference policy changes the context fingerprint only for blocks
 containing message references. Those blocks are reconverted on their next scan,
