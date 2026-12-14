@@ -191,3 +191,8 @@ class PollClosedError(PollConflictError):
 
 class PollRevoteForbiddenError(PollConflictError):
     message = "The poll does not allow changing this vote"
+
+
+class ReportConflictError(ra_exc.RestAlchemyException):
+    message = "Report UUID already used for a different target or report body"
+    code = 409

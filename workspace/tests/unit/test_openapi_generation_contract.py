@@ -935,3 +935,54 @@ def test_poll_openapi_matches_the_create_actions_and_voter_page():
         "option_uuid",
     }
     assert "X-Pagination-Marker" in voters["responses"][200]["headers"]
+
+
+def test_reports_have_one_write_only_contract_for_each_visible_target():
+    spec = _build_openapi(workspace_app)
+    published = yaml.safe_load(
+        (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "docs/public_workspace_api.yaml"
+        ).read_text()
+    )
+    assert _component_schema(published, "RestAlchemyError") == _component_schema(
+        spec, "RestAlchemyError"
+    )
+    for target in (
+        "messages/{WorkspaceUserMessageUuid}",
+        "streams/{WorkspaceUserStreamUuid}",
+        "stream_topics/{WorkspaceUserTopicUuid}",
+    ):
+        url = f"/v1/messenger/{target}/actions/report/invoke"
+        path = spec["paths"][url]
+        assert published["paths"][url] == path
+        assert set(path) == {"post"}
+        operation = path["post"]
+        assert operation["security"] == [{"bearerAuth": []}]
+        assert operation["requestBody"]["required"] is True
+        body = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert body["additionalProperties"] is False
+        assert set(body["required"]) == {"report_uuid", "reason"}
+        fields = body["properties"]
+        assert set(fields) == {"report_uuid", "reason", "comment"}
+        assert fields["report_uuid"]["format"] == "uuid"
+        assert set(fields["reason"]["enum"]) == {
+            "spam",
+            "fraud",
+            "harassment",
+            "inappropriate_content",
+            "other",
+        }
+        assert fields["comment"]["maxLength"] == 2000
+        responses = operation["responses"]
+        assert {200, 400, 404, 409} <= responses.keys()
+        receipt = responses[200]["content"]["application/json"]["schema"]
+        assert (
+            set(receipt["properties"])
+            == set(receipt["required"])
+            == {
+                "report_uuid",
+                "created_at",
+            }
+        )
+        assert receipt["properties"]["created_at"]["format"] == "date-time"

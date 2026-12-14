@@ -12,6 +12,20 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    RestAlchemyError:
+      type: object
+      required:
+      - type
+      - code
+      - message
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+        code:
+          type: integer
+        message:
+          type: string
     Error:
       title: error
       description: Error occurred while processing request
@@ -10303,6 +10317,84 @@ paths:
       operationId: Read_v1_messenger_messages_WorkspaceUserMessageUuid_actions_read_invoke
       security:
       - bearerAuth: []
+  /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/report/invoke:
+    post:
+      summary: Report a visible item privately
+      tags:
+      - WorkspaceUserMessage
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserMessageUuid'
+      responses:
+        200:
+          description: Receipt for a new report or an identical retry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  report_uuid:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                required:
+                - report_uuid
+                - created_at
+        400:
+          description: Invalid report body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: The target is missing or inaccessible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        409:
+          description: Report UUID reused with different data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Report_v1_messenger_messages_WorkspaceUserMessageUuid_actions_report_invoke
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                report_uuid:
+                  type: string
+                  example: 00000000-0000-0000-0000-000000000000
+                  format: uuid
+                reason:
+                  type: string
+                  enum:
+                  - fraud
+                  - harassment
+                  - inappropriate_content
+                  - other
+                  - spam
+                  example: spam
+                comment:
+                  type: string
+                  example: any_string
+                  maxLength: 2000
+              example:
+                report_uuid: 00000000-0000-0000-0000-000000000000
+                reason: spam
+                comment: any_string
+              required:
+              - report_uuid
+              - reason
+              additionalProperties: false
+      security:
+      - bearerAuth: []
   /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/read_up_to/invoke:
     post:
       summary: Read_up_to WorkspaceUserMessage
@@ -10889,6 +10981,84 @@ paths:
                   message:
                     type: string
       operationId: Read_v1_messenger_stream_topics_WorkspaceUserTopicUuid_actions_read_invoke
+      security:
+      - bearerAuth: []
+  /v1/messenger/stream_topics/{WorkspaceUserTopicUuid}/actions/report/invoke:
+    post:
+      summary: Report a visible item privately
+      tags:
+      - WorkspaceUserTopic
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserTopicUuid'
+      responses:
+        200:
+          description: Receipt for a new report or an identical retry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  report_uuid:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                required:
+                - report_uuid
+                - created_at
+        400:
+          description: Invalid report body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: The target is missing or inaccessible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        409:
+          description: Report UUID reused with different data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Report_v1_messenger_stream_topics_WorkspaceUserTopicUuid_actions_report_invoke
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                report_uuid:
+                  type: string
+                  example: 00000000-0000-0000-0000-000000000000
+                  format: uuid
+                reason:
+                  type: string
+                  enum:
+                  - fraud
+                  - harassment
+                  - inappropriate_content
+                  - other
+                  - spam
+                  example: spam
+                comment:
+                  type: string
+                  example: any_string
+                  maxLength: 2000
+              example:
+                report_uuid: 00000000-0000-0000-0000-000000000000
+                reason: spam
+                comment: any_string
+              required:
+              - report_uuid
+              - reason
+              additionalProperties: false
       security:
       - bearerAuth: []
   /v1/messenger/stream_topics/{WorkspaceUserTopicUuid}/actions/set_default/invoke:
@@ -11512,6 +11682,84 @@ paths:
                   message:
                     type: string
       operationId: Read_v1_messenger_streams_WorkspaceUserStreamUuid_actions_read_invoke
+      security:
+      - bearerAuth: []
+  /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/report/invoke:
+    post:
+      summary: Report a visible item privately
+      tags:
+      - WorkspaceUserStream
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserStreamUuid'
+      responses:
+        200:
+          description: Receipt for a new report or an identical retry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  report_uuid:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                required:
+                - report_uuid
+                - created_at
+        400:
+          description: Invalid report body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: The target is missing or inaccessible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        409:
+          description: Report UUID reused with different data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Report_v1_messenger_streams_WorkspaceUserStreamUuid_actions_report_invoke
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                report_uuid:
+                  type: string
+                  example: 00000000-0000-0000-0000-000000000000
+                  format: uuid
+                reason:
+                  type: string
+                  enum:
+                  - fraud
+                  - harassment
+                  - inappropriate_content
+                  - other
+                  - spam
+                  example: spam
+                comment:
+                  type: string
+                  example: any_string
+                  maxLength: 2000
+              example:
+                report_uuid: 00000000-0000-0000-0000-000000000000
+                reason: spam
+                comment: any_string
+              required:
+              - report_uuid
+              - reason
+              additionalProperties: false
       security:
       - bearerAuth: []
   /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/unarchive/invoke:

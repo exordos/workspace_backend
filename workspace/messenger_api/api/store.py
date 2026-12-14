@@ -39,8 +39,10 @@ class MessengerStore(typing.Protocol):
     ) -> list[dict[str, typing.Any]]:
         """Read one stable ``(created_at, uuid)`` keyset page."""
 
-    def resolve_message_uuid(self, message_uuid: sys_uuid.UUID) -> sys_uuid.UUID:
-        """Resolve a visible message to its public placement UUID for routing."""
+    def resolve_message_reference(
+        self, message_uuid: sys_uuid.UUID
+    ) -> dict[str, typing.Any]:
+        """Resolve a visible message to its placement UUID and creation time."""
 
     def poll_voters(
         self,
