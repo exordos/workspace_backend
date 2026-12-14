@@ -6,7 +6,10 @@
 import copy
 import typing
 
+from restalchemy.openapi import utils as oa_utils
+
 from workspace.messenger_api.dm import message_payloads, polls
+from workspace.messenger_api.dm import reports as messenger_reports
 
 PAGINATION_LIMIT_PARAMETER = {
     "name": "page_limit",
@@ -532,6 +535,32 @@ def add_message_encryption_contract(
             "description": "Invalid payload, encryption metadata, kind, or stream role.",
         }
     return specification
+
+
+def report_schema() -> oa_utils.Schema:
+    body = messenger_reports.BODY.to_openapi_spec({})
+    body["required"] = messenger_reports.REQUIRED
+    body["additionalProperties"] = False
+    receipt = _object_schema(
+        {
+            "report_uuid": {"type": "string", "format": "uuid"},
+            "created_at": {"type": "string", "format": "date-time"},
+        },
+        ["report_uuid", "created_at"],
+    )
+    return oa_utils.Schema(
+        summary="Report a visible item privately",
+        request_body=_request_body(body),
+        responses={
+            200: {
+                "description": "Receipt for a new report or an identical retry.",
+                "content": {"application/json": {"schema": receipt}},
+            },
+            400: _restalchemy_error_response("Invalid report body."),
+            404: _restalchemy_error_response("The target is missing or inaccessible."),
+            409: _restalchemy_error_response("Report UUID reused with different data."),
+        },
+    )
 
 
 def add_poll_contract(specification: dict, root: str) -> dict:

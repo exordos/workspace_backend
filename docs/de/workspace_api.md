@@ -297,6 +297,7 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | Die Angabe `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | Setzen Sie den Stream-Benachrichtigungsmodus des aktuellen Benutzers. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/read/invoke` | Alle nicht gelesenen Stream-Nachrichten werden für den aktuellen Benutzer als gelesen markiert. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/report/invoke` | [Report](#reports) a visible stream. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/` | Liste der Strombindungen. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | - Holen Sie eine Strömung. |
 | `PUT` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | Aktualisieren Sie eine Strombindung. |
@@ -315,12 +316,14 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 | `GET`, `PUT`, `DELETE` | `/api/workspace/v1/messenger/topic_summary_endpoints/{endpoint_uuid}` | Lesen, Aktualisieren oder Löschen eines globalen Zusammenfassungsendpunktes; erfordert `workspace.topic_summary_endpoint.manage`. |
 | `GET`, `PUT` | `/api/workspace/v1/messenger/topic_summary_settings/{project_uuid}` | Lesen Sie beide Zusammenfassungs-Gates oder aktualisieren Sie beide mit `workspace.topic_summary_settings.manage`. |
 | `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/read/invoke` | Alle ungelesenen Themennachrichten werden für den aktuellen Benutzer als gelesen markiert. |
+| `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/report/invoke` | [Report](#reports) a visible topic. |
 | `GET` | `/api/workspace/v1/messenger/messages/` | Liste der für den aktuellen IAM Benutzer sichtbaren Nachrichten. |
 | `POST` | `/api/workspace/v1/messenger/messages/` | Erstellen Sie eine Nachricht. |
 | `GET` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Erhalten Sie eine Nachricht. |
 | `PUT` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Aktualisieren Sie eine Nachricht. |
 | `DELETE` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Löschen Sie eine Nachricht. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read/invoke` | Die Nachricht wird für den aktuellen Benutzer als gelesen markiert. |
+| `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/report/invoke` | [Report](#reports) a visible message. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read_up_to/invoke` | Ungelesenen Nachrichten in demselben Thema bis zu dieser Nachricht als gelesen markieren. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/star/invoke` | Sternmeldung für den aktuellen Benutzer. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/unstar/invoke` | Unstar-Nachricht für den aktuellen Benutzer. |
@@ -1546,6 +1549,45 @@ Nebenwirkungen in Echtzeit:
 | Star oder Unstar-Nachricht | `message.updated` | `message` | Vollständige Benutzernachricht für den aktuellen Benutzer, wenn die Flagge geändert wird. |
 | Nachricht löschen | `message.deleted` | `message` | Löschungen von Nachrichten `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name` und `provider_uuid`, `provider_identity`, die an jeden Stream-Benutzer gesendet wurden. |
 | Nichtgelesenes Nachrichten löschen | `topic.updated`, `stream.updated` | `topic`, `stream` | Aktualisierte unverlesene Snapshots für Benutzer, bei denen die gelöschte Nachricht nicht gelesen wurde; Benutzeroberfläche leitet Ordneraggregate aus dem Stream-Snapshot ab. |
+
+## Reports {#reports}
+
+Use the target's public `uuid` from Messenger. For a message this identifies
+its placement in the topic. The server checks visibility on every request
+and takes the project and reporter from IAM.
+
+```http
+POST /api/workspace/v1/messenger/messages/a93dca35-3061-4748-bda4-7f6f8c660ea5/actions/report/invoke
+Content-Type: application/json
+
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "reason": "spam",
+  "comment": "Repeated advertisements"
+}
+```
+
+All three actions require a client-generated `report_uuid` and a `reason`
+of `spam`, `fraud`, `harassment`, `inappropriate_content` or `other`.
+The optional `comment` accepts up to 2,000 characters. Omit it when unused.
+Invalid bodies return `400`. Missing or inaccessible targets return `404`.
+
+A successful submission returns `200 OK`. Retrying the same report as the
+same user in the same project returns the original receipt. Reusing the key
+for another target, reason or comment returns `409` and preserves the first row.
+A renamed stream or topic keeps its identity. Deleting it and creating another
+with the same UUID makes it a new target and requires a new report key.
+
+```json
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "created_at": "2026-12-14T09:00:00Z"
+}
+```
+
+Reports store a reference only. They retain no snapshot of the original
+content after edits or deletion. They are private database records with
+no public read endpoint, events, provider delivery or moderation actions.
 
 ## Entwürfe {#drafts}
 

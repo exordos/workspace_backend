@@ -297,6 +297,7 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | Установка `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | Установите режим уведомления потока текущего пользователя. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/read/invoke` | Отметьте все нечитаемые сообщения потока как прочитаные для текущего пользователя. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/report/invoke` | [Report](#reports) a visible stream. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/` | Список связей потока. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | Сделайте привязку. |
 | `PUT` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | Обновление связывания потока. |
@@ -315,12 +316,14 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `GET`, `PUT`, `DELETE` | `/api/workspace/v1/messenger/topic_summary_endpoints/{endpoint_uuid}` | Читать, обновлять или удалять конечную точку глобального резюме; требуется `workspace.topic_summary_endpoint.manage`. |
 | `GET`, `PUT` | `/api/workspace/v1/messenger/topic_summary_settings/{project_uuid}` | Прочитайте оба резюме или обновите оба с помощью `workspace.topic_summary_settings.manage`. |
 | `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/read/invoke` | Отметьте все нечитаемые сообщения темы как прочитаные для текущего пользователя. |
+| `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/report/invoke` | [Report](#reports) a visible topic. |
 | `GET` | `/api/workspace/v1/messenger/messages/` | Перечислите сообщения, видимые текущему пользователю IAM. |
 | `POST` | `/api/workspace/v1/messenger/messages/` | Создать сообщение. |
 | `GET` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Передай сообщение. |
 | `PUT` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Обновление полезной нагрузки сообщения. |
 | `DELETE` | `/api/workspace/v1/messenger/messages/{message_uuid}` | Удалить сообщение. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read/invoke` | Заметьте сообщение как прочитано для текущего пользователя. |
+| `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/report/invoke` | [Report](#reports) a visible message. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read_up_to/invoke` | Отметьте нечитаемые сообщения в той же теме до этого сообщения как прочитаные. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/star/invoke` | Звездное сообщение для текущего пользователя. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/unstar/invoke` | Сообщение отключения звезды для текущего пользователя. |
@@ -1544,6 +1547,45 @@ Workspace и не синхронизирована с внешним поста�
 | Звездочка или незвездочка | `message.updated` | `message` | Полный снимок сообщения пользователя для текущего пользователя при изменении флага. |
 | Удалить сообщение | `message.deleted` | `message` | Удалённое сообщение `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`, `provider_uuid`, `provider_identity`, отправленное каждому пользователю потока. |
 | Удалить нечитаемое сообщение | `topic.updated`, `stream.updated` | `topic`, `stream` | Обновленные нечитаемые снимки для пользователей, где удаленное сообщение не было прочитано; пользовательский интерфейс получает агрегаты папок из потокового снимка. |
+
+## Reports {#reports}
+
+Use the target's public `uuid` from Messenger. For a message this identifies
+its placement in the topic. The server checks visibility on every request
+and takes the project and reporter from IAM.
+
+```http
+POST /api/workspace/v1/messenger/messages/a93dca35-3061-4748-bda4-7f6f8c660ea5/actions/report/invoke
+Content-Type: application/json
+
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "reason": "spam",
+  "comment": "Repeated advertisements"
+}
+```
+
+All three actions require a client-generated `report_uuid` and a `reason`
+of `spam`, `fraud`, `harassment`, `inappropriate_content` or `other`.
+The optional `comment` accepts up to 2,000 characters. Omit it when unused.
+Invalid bodies return `400`. Missing or inaccessible targets return `404`.
+
+A successful submission returns `200 OK`. Retrying the same report as the
+same user in the same project returns the original receipt. Reusing the key
+for another target, reason or comment returns `409` and preserves the first row.
+A renamed stream or topic keeps its identity. Deleting it and creating another
+with the same UUID makes it a new target and requires a new report key.
+
+```json
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "created_at": "2026-12-14T09:00:00Z"
+}
+```
+
+Reports store a reference only. They retain no snapshot of the original
+content after edits or deletion. They are private database records with
+no public read endpoint, events, provider delivery or moderation actions.
 
 ## Проекты {#drafts}
 

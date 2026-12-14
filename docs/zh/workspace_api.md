@@ -297,6 +297,7 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/unarchive/invoke` | 设置 `is_archived: false`. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/notifications/invoke` | 设置当前用户的流通知模式. |
 | `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/read/invoke` | 标记所有未读的流消息为当前用户读. |
+| `POST` | `/api/workspace/v1/messenger/streams/{stream_uuid}/actions/report/invoke` | [Report](#reports) a visible stream. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/` | 列出流链接. |
 | `GET` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | 让一个流绑定. |
 | `PUT` | `/api/workspace/v1/messenger/stream_bindings/{binding_uuid}` | 更新一个流绑定. |
@@ -315,12 +316,14 @@ GET /api/workspace/v1/events/?epoch_version%3E=123&epoch_generation=781203&page_
 | `GET`, `PUT`, `DELETE` | `/api/workspace/v1/messenger/topic_summary_endpoints/{endpoint_uuid}` | 读取,更新或删除一个全球总结终点;需要 `workspace.topic_summary_endpoint.manage`. |
 | `GET`, `PUT` | `/api/workspace/v1/messenger/topic_summary_settings/{project_uuid}` | 阅读两个总结门口或更新两个 `workspace.topic_summary_settings.manage`. |
 | `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/read/invoke` | 标记所有未读的主题消息为当前用户读. |
+| `POST` | `/api/workspace/v1/messenger/stream_topics/{topic_uuid}/actions/report/invoke` | [Report](#reports) a visible topic. |
 | `GET` | `/api/workspace/v1/messenger/messages/` | 目前 IAM 用户可见的列表消息. |
 | `POST` | `/api/workspace/v1/messenger/messages/` | 创建一个消息. |
 | `GET` | `/api/workspace/v1/messenger/messages/{message_uuid}` | 接收一个消息. |
 | `PUT` | `/api/workspace/v1/messenger/messages/{message_uuid}` | 更新一个消息载荷. |
 | `DELETE` | `/api/workspace/v1/messenger/messages/{message_uuid}` | 删除一个消息. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read/invoke` | 标记消息为当前用户读. |
+| `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/report/invoke` | [Report](#reports) a visible message. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/read_up_to/invoke` | 标记未读的消息在同一主题上,直到这个消息. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/star/invoke` | 目前用户的星星消息. |
 | `POST` | `/api/workspace/v1/messenger/messages/{message_uuid}/actions/unstar/invoke` | 目前用户的不明星消息. |
@@ -1537,6 +1540,45 @@ Authorization: Bearer <access_token>
 | 星或不星的消息 | `message.updated` | `message` | 当旗更改时,当前用户的全用户消息快照. |
 | 删除消息 | `message.deleted` | `message` | 删除消息 `uuid`, `stream_uuid`, `topic_uuid`, `author_uuid`, `source_name`,和 `provider_uuid`, `provider_identity`,发送给每个流用户. |
 | 删除未读的消息 | `topic.updated`, `stream.updated` | `topic`, `stream` | 更新未读数的快照,用于未读删除消息的用户; UI 从流快照中导出文件总和. |
+
+## Reports {#reports}
+
+Use the target's public `uuid` from Messenger. For a message this identifies
+its placement in the topic. The server checks visibility on every request
+and takes the project and reporter from IAM.
+
+```http
+POST /api/workspace/v1/messenger/messages/a93dca35-3061-4748-bda4-7f6f8c660ea5/actions/report/invoke
+Content-Type: application/json
+
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "reason": "spam",
+  "comment": "Repeated advertisements"
+}
+```
+
+All three actions require a client-generated `report_uuid` and a `reason`
+of `spam`, `fraud`, `harassment`, `inappropriate_content` or `other`.
+The optional `comment` accepts up to 2,000 characters. Omit it when unused.
+Invalid bodies return `400`. Missing or inaccessible targets return `404`.
+
+A successful submission returns `200 OK`. Retrying the same report as the
+same user in the same project returns the original receipt. Reusing the key
+for another target, reason or comment returns `409` and preserves the first row.
+A renamed stream or topic keeps its identity. Deleting it and creating another
+with the same UUID makes it a new target and requires a new report key.
+
+```json
+{
+  "report_uuid": "53045ac2-9fd8-49c3-abf0-846e6a530d10",
+  "created_at": "2026-12-14T09:00:00Z"
+}
+```
+
+Reports store a reference only. They retain no snapshot of the original
+content after edits or deletion. They are private database records with
+no public read endpoint, events, provider delivery or moderation actions.
 
 ## 项目 {#drafts}
 

@@ -205,8 +205,11 @@ class MessengerV2Store(sql_canonical_store.SQLCanonicalMessengerStore):
             poll_reads.apply_page_snapshot(message, snapshot)
         return messages
 
-    def resolve_message_uuid(self, message_uuid: sys_uuid.UUID) -> sys_uuid.UUID:
-        return self._message(message_uuid).uuid
+    def resolve_message_reference(
+        self, message_uuid: sys_uuid.UUID
+    ) -> dict[str, typing.Any]:
+        message = self._message(message_uuid)
+        return {"uuid": message.uuid, "created_at": message.created_at}
 
     def get_resource(
         self,

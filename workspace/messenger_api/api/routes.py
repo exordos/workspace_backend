@@ -142,7 +142,43 @@ class FolderRoute(routes.Route):
     ]
 
 
-class WorkspaceStreamRoute(routes.Route):
+class RequiredJSONAction(routes.Action):
+    def do(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        if self._req.method == "POST":
+            if (
+                self._req.content_type != constants.DEFAULT_CONTENT_TYPE
+                or not self._req.body
+            ):
+                raise ra_exc.ValidationErrorException()
+            # RESTAlchemy selects JSON action arguments by exact media type.
+            self._req.headers["Content-Type"] = constants.DEFAULT_CONTENT_TYPE
+        return super().do(resource, **kwargs)
+
+
+class MessageReportAction(RequiredJSONAction):
+    __controller__ = controllers.MessageReportController
+
+
+class StreamReportAction(RequiredJSONAction):
+    __controller__ = controllers.StreamReportController
+
+
+class TopicReportAction(RequiredJSONAction):
+    __controller__ = controllers.TopicReportController
+
+
+class ReportableRoute(routes.Route):
+    @classmethod
+    def get_actions_by_names(
+        cls,
+        names: typing.Iterable[str],
+    ) -> list[typing.Any]:
+        return [
+            getattr(cls.get_action(name).get_controller_class(), name) for name in names
+        ]
+
+
+class WorkspaceStreamRoute(ReportableRoute):
     __controller__ = controllers.WorkspaceStreamController
     __allow_methods__ = [
         routes.CREATE,
@@ -162,15 +198,7 @@ class WorkspaceStreamRoute(routes.Route):
         invoke=True,
     )
     read = routes.action(WorkspaceStreamReadAction, invoke=True)
-
-    @classmethod
-    def get_actions_by_names(
-        cls,
-        names: typing.Iterable[str],
-    ) -> list[typing.Any]:
-        return [
-            getattr(cls.get_action(name).get_controller_class(), name) for name in names
-        ]
+    report = routes.action(StreamReportAction, invoke=True)
 
 
 class WorkspaceStreamBindingRoute(routes.Route):
@@ -188,22 +216,11 @@ class PollVoterRoute(routes.Route):
     __allow_methods__ = [routes.FILTER]
 
 
-class PollAction(routes.Action):
+class PollAction(RequiredJSONAction):
     __controller__ = controllers.WorkspaceMessageController
 
-    def do(self, resource: typing.Any, **kwargs: typing.Any) -> typing.Any:
-        if self._req.method == "POST":
-            if (
-                self._req.content_type != constants.DEFAULT_CONTENT_TYPE
-                or not self._req.body
-            ):
-                raise ra_exc.ValidationErrorException()
-            # RESTAlchemy selects JSON action arguments by exact media type.
-            self._req.headers["Content-Type"] = constants.DEFAULT_CONTENT_TYPE
-        return super().do(resource, **kwargs)
 
-
-class WorkspaceMessageRoute(routes.Route):
+class WorkspaceMessageRoute(ReportableRoute):
     __controller__ = controllers.WorkspaceMessageController
     __allow_methods__ = [
         routes.CREATE,
@@ -219,6 +236,7 @@ class WorkspaceMessageRoute(routes.Route):
     update_settings = routes.action(PollAction, invoke=True)
     add_poll_option = routes.action(PollAction, invoke=True)
     read = routes.action(WorkspaceMessageReadAction, invoke=True)
+    report = routes.action(MessageReportAction, invoke=True)
     read_up_to = routes.action(WorkspaceMessageReadUpToAction, invoke=True)
     star = routes.action(WorkspaceMessageStarAction, invoke=True)
     unstar = routes.action(WorkspaceMessageUnstarAction, invoke=True)
@@ -318,7 +336,7 @@ class WorkspaceUserAvatarResetAction(routes.Action):
     __controller__ = controllers.WorkspaceUserController
 
 
-class WorkspaceStreamTopicRoute(routes.Route):
+class WorkspaceStreamTopicRoute(ReportableRoute):
     __controller__ = controllers.WorkspaceStreamTopicController
     __allow_methods__ = [
         routes.CREATE,
@@ -345,6 +363,7 @@ class WorkspaceStreamTopicRoute(routes.Route):
         invoke=True,
     )
     read = routes.action(WorkspaceStreamTopicReadAction, invoke=True)
+    report = routes.action(TopicReportAction, invoke=True)
 
 
 class WorkspaceUserRoute(routes.Route):

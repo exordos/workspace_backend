@@ -35,6 +35,7 @@ from workspace.messenger_api import (
 )
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
+from workspace.messenger_api.api import openapi_contract
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import (
     external_models,
@@ -45,6 +46,7 @@ from workspace.messenger_api.dm import (
     push_devices,
     v2_models,
 )
+from workspace.messenger_api.dm import reports as messenger_reports
 from workspace.services import groupware_accounts
 
 LOG = logging.getLogger(__name__)
@@ -328,6 +330,46 @@ class StoreResourceController(ra_controllers.BaseResourceControllerPaginated):
                 action,
                 values or {},
             )
+
+
+class ReportJSONPacker(ra_packers.JSONPacker):
+    def unpack(self, value: typing.Any) -> dict:
+        # Validate before RESTAlchemy binds the keys as action arguments.
+        return messenger_reports.parse_body(super().unpack(value))
+
+
+class ReportController(ra_controllers.Controller):
+    """The parent route has resolved the target in the caller's visible scope."""
+
+    __packer__ = ReportJSONPacker
+    target_type: str
+
+    @ra_actions.post
+    def report(self, resource: dict, **kwargs: typing.Any) -> dict:
+        context = self.get_context()
+        return messenger_reports.record(
+            contexts.Context().get_session(),
+            context.project_id,
+            context.user_uuid,
+            self.target_type,
+            resource,
+            kwargs,
+        )
+
+
+ReportController.report.openapi_schema = openapi_contract.report_schema()
+
+
+class MessageReportController(ReportController):
+    target_type = "message"
+
+
+class StreamReportController(ReportController):
+    target_type = "stream"
+
+
+class TopicReportController(ReportController):
+    target_type = "topic"
 
 
 class PushDeviceResource(ra_resources.ResourceByRAModel):
@@ -987,7 +1029,7 @@ class WorkspaceMessageController(StoreResourceController):
     def get_resource_by_uuid(
         self, uuid: str, parent_resource: typing.Any = None
     ) -> typing.Any:
-        # Actions and child collections need only the accessible placement ID.
+        # Actions and child collections need only a visible message reference.
         # A resource lookup for a relationship still returns the full message.
         if self.request.path_info_peek() not in {"actions", "poll_voters"}:
             return super().get_resource_by_uuid(uuid, parent_resource)
@@ -995,7 +1037,7 @@ class WorkspaceMessageController(StoreResourceController):
             "uuid", uuid, self.get_resource().get_id_type()
         )
         with api_store.open_store(self._get_project_id(), self._get_user_uuid()) as db:
-            return {"uuid": db.resolve_message_uuid(identifier)}
+            return db.resolve_message_reference(identifier)
 
     def _is_queryable_field(self, model_field_name: str) -> bool:
         # poll_state is personalized after the SQL page has been selected.

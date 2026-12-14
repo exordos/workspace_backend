@@ -606,8 +606,14 @@ class SQLCanonicalReadStore:
             for draft_uuid in draft_uuids
         ]
 
-    def resolve_message_uuid(self, message_uuid: sys_uuid.UUID) -> sys_uuid.UUID:
-        return sys_uuid.UUID(str(self.get_resource("messages", message_uuid)["uuid"]))
+    def resolve_message_reference(
+        self, message_uuid: sys_uuid.UUID
+    ) -> dict[str, typing.Any]:
+        message = self.get_resource("messages", message_uuid)
+        return {
+            "uuid": sys_uuid.UUID(str(message["uuid"])),
+            "created_at": message["created_at"],
+        }
 
     def get_resource(
         self,
