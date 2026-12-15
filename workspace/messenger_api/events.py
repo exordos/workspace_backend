@@ -598,6 +598,7 @@ def create_message_events(
     recipients: typing.Any,
     session: typing.Any = None,
     compact: typing.Any = False,
+    reply_authors: typing.AbstractSet[sys_uuid.UUID] = frozenset(),
 ) -> typing.Any:
     if not recipients:
         return []
@@ -645,7 +646,8 @@ def create_message_events(
             "read": recipient_uuid == author_uuid,
             "is_own": recipient_uuid == author_uuid,
             "mentioned": (
-                f"](urn:user:{str(recipient_uuid).lower()})" in normalized_content
+                recipient_uuid in reply_authors
+                or f"](urn:user:{str(recipient_uuid).lower()})" in normalized_content
             ),
         }
         for recipient_uuid in recipients

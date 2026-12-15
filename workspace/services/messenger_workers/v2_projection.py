@@ -31,7 +31,7 @@ from restalchemy.dm import filters as dm_filters
 
 from workspace.common import messenger_reaction_opts
 from workspace.messenger_api import events as messenger_events
-from workspace.messenger_api import file_storage, publication
+from workspace.messenger_api import file_storage, publication, reply_mentions
 from workspace.messenger_api.api import resource_projection
 from workspace.messenger_api.dm import message_payloads, synchronization, v2_models
 from workspace.services.messenger_workers import owned_projection
@@ -1479,6 +1479,27 @@ def _process_fanout(
         )
         accepted_recipients.append(user_uuid)
     recipient_uuids = accepted_recipients
+    reply_authors = reply_mentions.resolve_authors(session, project_id, message)
+    mentioned_recipients = [user for user in recipient_uuids if user in reply_authors]
+    if mentioned_recipients:
+        # Content projection can run before fanout has inserted these bindings.
+        session.execute(
+            """
+            INSERT INTO messenger_user_message_mentions
+                (project_id,user_uuid,placement_uuid,stream_uuid,topic_uuid)
+            SELECT project_id,user_uuid,placement_uuid,%s,%s
+            FROM messenger_user_message_bindings
+            WHERE project_id=%s AND placement_uuid=%s AND user_uuid=ANY(%s::uuid[])
+            ON CONFLICT DO NOTHING
+            """,
+            (
+                message.stream_uuid,
+                message.topic_uuid,
+                project_id,
+                placement_uuid,
+                mentioned_recipients,
+            ),
+        )
     if task["payload"].get(
         "emit_public_event", True
     ) and messenger_events.is_recent_message(message.created_at):
@@ -1488,6 +1509,7 @@ def _process_fanout(
             recipient_uuids,
             session=session,
             compact=True,
+            reply_authors=reply_authors,
         )
         _guard_emitted_events(
             session,
@@ -1553,6 +1575,7 @@ def _process_content_mentions(
     if message is None:
         return True
     content = message_payloads.markdown_content(message.payload).lower()
+    reply_authors = reply_mentions.resolve_authors(session, task["project_id"], message)
     states = session.execute(
         """
         SELECT user_uuid
@@ -1576,7 +1599,10 @@ def _process_content_mentions(
     for row in states:
         user_uuid = _uuid(row["user_uuid"])
         recipient_uuids.append(user_uuid)
-        if f"](urn:user:{str(user_uuid).lower()})" in content:
+        if (
+            user_uuid in reply_authors
+            or f"](urn:user:{str(user_uuid).lower()})" in content
+        ):
             session.execute(
                 """
                 INSERT INTO messenger_user_message_mentions

@@ -22,7 +22,7 @@ from restalchemy.common import contexts, exceptions
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import sessions
 
-from workspace.messenger_api import events, message_flags, publication
+from workspace.messenger_api import events, message_flags, publication, reply_mentions
 from workspace.messenger_api.api import v2_store
 from workspace.messenger_api.dm import message_payloads, synchronization, v2_models
 from workspace.services.messenger_workers import (
@@ -62,12 +62,16 @@ class MutationStore(v2_store.MessengerV2Store):
             ),
         )
         content = message_payloads.markdown_content(message.payload)
+        reply_authors = list(
+            reply_mentions.resolve_authors(session, self.project_uuid, message)
+        )
         # Only changed mention flags affect counters. Ordinary text edits do
         # not need to recount every member's entire history.
         changed = session.execute(
             """WITH removed AS (
                  DELETE FROM messenger_user_message_mentions
                  WHERE project_id=%s AND placement_uuid=%s
+                   AND NOT (user_uuid=ANY(%s::uuid[]))
                    AND position(('](urn:user:'||lower(user_uuid::text)||')') IN lower(%s))=0
                  RETURNING user_uuid
                ), added AS (
@@ -76,17 +80,20 @@ class MutationStore(v2_store.MessengerV2Store):
                  SELECT binding.project_id,binding.user_uuid,binding.placement_uuid,%s,%s
                  FROM messenger_user_message_bindings AS binding
                  WHERE binding.project_id=%s AND binding.placement_uuid=%s
-                   AND position(('](urn:user:'||lower(binding.user_uuid::text)||')') IN lower(%s))>0
+                   AND (binding.user_uuid=ANY(%s::uuid[])
+                     OR position(('](urn:user:'||lower(binding.user_uuid::text)||')') IN lower(%s))>0)
                  ON CONFLICT DO NOTHING RETURNING user_uuid
                ) SELECT user_uuid FROM removed UNION SELECT user_uuid FROM added""",
             (
                 self.project_uuid,
                 message.uuid,
+                reply_authors,
                 content,
                 message.stream_uuid,
                 message.topic_uuid,
                 self.project_uuid,
                 message.uuid,
+                reply_authors,
                 content,
             ),
         ).fetchall()

@@ -1404,6 +1404,7 @@ syntax. The URL part is a Workspace URN:
 
 | Entity | Markdown form | Notes |
 | --- | --- | --- |
+| reply quote | `[Jane Doe](urn:quote:<message-placement-uuid>)` | A standalone quote card in a native Workspace topic mentions the author of the quoted message when it is visible to the sender in the same topic. This also applies to quotes with a `?text=` fragment. Quoting one's own message adds no mention. |
 | user mention | `[Jane Doe](urn:user:<user-uuid>)` | Treated as a user tag/mention. |
 | message link | `[See message](urn:message:<message-uuid>)` | Points to a Workspace message. |
 | stream link | `[general](urn:stream:<stream-uuid>)` | Points to a Workspace stream. |
@@ -1426,7 +1427,7 @@ syntax. The URL part is a Workspace URN:
 | `pinned` | boolean | no | yes | Current user's pinned flag. |
 | `starred` | boolean | no | yes | Current user's starred flag. |
 | `is_own` | boolean | no | yes | Whether `author_uuid` equals the current user. |
-| `mentioned` | boolean | no | yes | Whether the markdown payload mentions the current user; defaults to `false`. |
+| `mentioned` | boolean | no | yes | Whether the Markdown payload mentions the current user explicitly or through a reply quote; defaults to `false`. |
 | `reactions` | object | no | yes | Aggregated reaction counts keyed by `emoji_name`. |
 | `reaction_users` | object | no | yes | Complete persisted user UUID lists for bounded reaction groups, keyed by `emoji_name`. An empty object or missing key means count-only; lists are never partial. |
 | `source_name` | `native`, `zulip` | no | no | Message source name; the public API defaults it to `native` when omitted. |
