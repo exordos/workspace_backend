@@ -93,6 +93,115 @@ def _post_message(api, stream_uuid, payload):
     return response.json()
 
 
+def test_quote_reply_mentions_only_visible_original_author(api, workspace_api, db):
+    stream = test_key_announcements._create_stream(api)
+    stream_uuid = stream["uuid"]
+    author_uuid = test_key_announcements._add_member(api, db, stream_uuid)
+    bystander_uuid = test_key_announcements._add_member(api, db, stream_uuid)
+    other_topic = api.post(
+        test_messenger_v2.STREAM_TOPICS,
+        json={"stream_uuid": stream_uuid, "name": "Other topic"},
+    )
+    assert other_topic.status_code == 201, other_topic.text
+    test_messenger_v2._drain()
+
+    def post(content, *, user=None, topic_uuid=None):
+        values = {
+            "stream_uuid": stream_uuid,
+            "payload": {"kind": "markdown", "content": content},
+        }
+        if topic_uuid is not None:
+            values["topic_uuid"] = topic_uuid
+        response = api.post(MESSAGES, json=values, user=user)
+        assert response.status_code == 201, response.text
+        return response.json()["uuid"]
+
+    original = post("original", user=author_uuid)
+    own = post("own")
+    elsewhere = post(
+        "different topic", user=bystander_uuid, topic_uuid=other_topic.json()["uuid"]
+    )
+    test_messenger_v2._drain()
+    quote = f"[Untrusted label](urn:quote:{original}?text=selected%20fragment)"
+    reply = post(
+        f"{quote}\n\nAnswer\n\n{quote}\n\n[Other](urn:quote:{elsewhere})"
+        f"\n\n[Self](urn:quote:{own})"
+    )
+    full_quote = f"[Author](urn:quote:{original})"
+    combined = post(f"{full_quote}\n\nAlso [Author](urn:user:{author_uuid})")
+    fenced = post(f"~~~md\n\n{quote}\n\n~~~")
+    ordinary = post(f"> {quote}\n\nHere is the example.")
+    invalid = post(f"[Author](urn:quote:{original}?text=one&text=two)")
+    test_messenger_v2._drain()
+    workspace_api.project_id = api.project_id
+
+    sent = (reply, combined, fenced, ordinary, invalid)
+    for recipient, expected in (
+        (author_uuid, {reply, combined}),
+        (bystander_uuid, set()),
+        (api.user_uuid, set()),
+    ):
+        history = api.get(
+            MESSAGES,
+            user=recipient,
+            params={"stream_uuid": stream_uuid, "mentioned": True},
+        )
+        assert history.status_code == 200, history.text
+        assert {row["uuid"] for row in history.json()} == expected
+        assert len(history.json()) == len(expected)
+        workspace_api.user_uuid = str(recipient)
+        events = workspace_api.get("/v1/events/")
+        assert events.status_code == 200, events.text
+        flags = {
+            event["payload"]["uuid"]: event["payload"]["mentioned"]
+            for event in events.json()
+            if event["payload"]["kind"] == "message.created"
+            and event["payload"]["uuid"] in sent
+        }
+        assert flags == {uuid: uuid in expected for uuid in sent}
+
+    unread_params = {
+        "stream_uuid": stream_uuid,
+        "mentioned": True,
+        "read": False,
+    }
+    unread = api.get(MESSAGES, user=author_uuid, params=unread_params)
+    assert unread.status_code == 200, unread.text
+    assert {row["uuid"] for row in unread.json()} == {reply, combined}
+    read = api.post(f"{MESSAGES}{reply}/actions/read/invoke", user=author_uuid)
+    assert read.status_code == 200, read.text
+    unread = api.get(MESSAGES, user=author_uuid, params=unread_params)
+    assert unread.status_code == 200, unread.text
+    assert [row["uuid"] for row in unread.json()] == [combined]
+    message = api.get(f"{MESSAGES}{reply}", user=author_uuid)
+    assert message.status_code == 200, message.text
+    assert message.json()["mentioned"] is True
+
+    workspace_api.user_uuid = str(author_uuid)
+    for content, expected in (
+        ("Quote removed", False),
+        (quote, True),
+    ):
+        update = api.put(
+            f"{MESSAGES}{reply}",
+            json={"payload": {"kind": "markdown", "content": content}},
+        )
+        assert update.status_code == 200, update.text
+        test_messenger_v2._drain()
+        message = api.get(f"{MESSAGES}{reply}", user=author_uuid)
+        assert message.status_code == 200, message.text
+        assert message.json()["mentioned"] is expected
+        events = workspace_api.get("/v1/events/")
+        assert events.status_code == 200, events.text
+        updates = [
+            event["payload"]
+            for event in events.json()
+            if event["payload"]["kind"] == "message.updated"
+            and event["payload"]["uuid"] == reply
+        ]
+        assert updates[-1]["mentioned"] is expected
+
+
 @pytest.mark.parametrize("store_kind", ["v2"])
 def test_opaque_payloads_pass_through_history_and_events_without_mentions(
     api, workspace_api, db, store_kind

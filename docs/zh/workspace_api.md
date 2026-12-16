@@ -1390,6 +1390,7 @@ Workspace 标记内容内的实体引用使用常规标记链接
 
 | 实体 | 标记表格 | 其他 |
 | --- | --- | --- |
+| 回复引用 | `[Jane Doe](urn:quote:<message-placement-uuid>)` | 在 Workspace 原生主题中，如果发送者能在同一主题中看到被引用的消息，独立的引用卡片会提醒该消息的作者。这也适用于含 `?text=` 片段的引用。引用自己的消息不会产生提及。 |
 | 用户提及 | `[Jane Doe](urn:user:<user-uuid>)` | 作为用户标签/mention. |
 | 消息链接 | `[See message](urn:message:<message-uuid>)` | 指向一个 Workspace 消息. |
 | 流链接 | `[general](urn:stream:<stream-uuid>)` | 指向一个Workspace流. |
@@ -1412,7 +1413,7 @@ Workspace 标记内容内的实体引用使用常规标记链接
 | `pinned` | 布尔式 | 不需要 | 是的 | 目前用户的固定标志. |
 | `starred` | 布尔式 | 不需要 | 是的 | 目前用户的星号旗. |
 | `is_own` | 布尔式 | 不需要 | 是的 | 否 `author_uuid` 是当前用户. |
-| `mentioned` | 布尔式 | 不需要 | 是的 | 标记载载是否提到当前用户;默认为 `false`. |
+| `mentioned` | 布尔式 | 不需要 | 是的 | 表示 Markdown 内容是否明确提及当前用户，或通过回复引用提及当前用户。默认值为 `false`。 |
 | `reactions` | 目标 | 不需要 | 是的 | 总反应数以 `emoji_name` 键. |
 | `reaction_users` | 目标 | 不需要 | 是的 | 对于被 `emoji_name` 键入的边界反应组,完成持久用户 UUID 列表.一个空的对象或缺失的密钥意味着仅计数;列表从来不是部分的. |
 | `source_name` | `native`, `zulip` | 不需要 | 不需要 | 消息源名称;如果省略,公众 API 默认将其设置为 `native`. |
