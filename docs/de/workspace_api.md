@@ -1399,6 +1399,7 @@ Die URL Teil ist ein Workspace URN:
 
 | Einheit | Verringerung der Marke | Anmerkungen |
 | --- | --- | --- |
+| Antwortzitat | `[Jane Doe](urn:quote:<message-placement-uuid>)` | Eine eigenständige Zitatkarte in einem nativen Workspace-Thema erwähnt die Person, die die zitierte Nachricht verfasst hat, sofern die Nachricht für den Absender im selben Thema sichtbar ist. Das gilt auch für Zitate mit einem `?text=`-Fragment. Wer die eigene Nachricht zitiert, erzeugt dadurch keine Erwähnung. |
 | Benutzernennung | `[Jane Doe](urn:user:<user-uuid>)` | Als Benutzertag behandelt/mention. |
 | Nachrichtenschluss | `[See message](urn:message:<message-uuid>)` | Zeigt auf eine Workspace-Nachricht hin. |
 | Streaming-Verbindung | `[general](urn:stream:<stream-uuid>)` | Zeigt auf einen Workspace -Stream. |
@@ -1421,7 +1422,7 @@ Die URL Teil ist ein Workspace URN:
 | `pinned` | Boolean | - Nein. | - Ja, das ist es. | Die eingeschlossene Flagge des aktuellen Benutzers. |
 | `starred` | Boolean | - Nein. | - Ja, das ist es. | Die Sternflagge des aktuellen Benutzers. |
 | `is_own` | Boolean | - Nein. | - Ja, das ist es. | Ob `author_uuid` dem aktuellen Benutzer entspricht. |
-| `mentioned` | Boolean | - Nein. | - Ja, das ist es. | Ob die Markierung der Nutzlast den aktuellen Benutzer erwähnt; Standardwert `false`. |
+| `mentioned` | Boolean | - Nein. | - Ja, das ist es. | Gibt an, ob der Markdown-Inhalt den aktuellen Benutzer ausdrücklich oder über ein Antwortzitat erwähnt. Standardwert `false`. |
 | `reactions` | Gegenstand | - Nein. | - Ja, das ist es. | Aggregate Reaktionszahlen mit `emoji_name`. |
 | `reaction_users` | Gegenstand | - Nein. | - Ja, das ist es. | Vollständige persistente Benutzerlisten UUID für begrenzte Reaktionsgruppen, die durch `emoji_name` eingeschlossen werden. |
 | `source_name` | `native`, `zulip` | - Nein. | - Nein. | Nachrichtenquelle Name; die öffentliche API setzt ihn standardmäßig auf `native`, wenn es ausgelassen wird. |
