@@ -29,9 +29,9 @@ BASELINE_COUNT_TOPIC_SQL = """
            count(*) FILTER (WHERE is_active) AS active_unread_count
     FROM (
         SELECT CASE
-               WHEN personal.notification_mode='mute' THEN stream.source_name='zulip' AND mention.placement_uuid IS NOT NULL
+               WHEN personal.notification_mode='mute' THEN false
                WHEN personal.notification_mode='follow' THEN true
-               WHEN personal.notification_mode='unmute' THEN stream.source_name='zulip' OR mention.placement_uuid IS NOT NULL
+               WHEN personal.notification_mode='unmute' THEN mention.placement_uuid IS NOT NULL
                WHEN membership.notification_mode='all_messages' THEN true
                WHEN membership.notification_mode='mentions_only' THEN mention.placement_uuid IS NOT NULL
                ELSE false END AS is_active

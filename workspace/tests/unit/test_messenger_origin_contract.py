@@ -416,9 +416,6 @@ def test_messenger_response_model_keeps_original_fields():
             "role",
             "notification_mode",
             "unread_count",
-            "source_name",
-            "provider_uuid",
-            "provider_identity",
             "invite_only",
             "announce",
             "private",
@@ -434,9 +431,6 @@ def test_messenger_response_model_keeps_original_fields():
             "project_id",
             "created_at",
             "updated_at",
-            "source_name",
-            "provider_uuid",
-            "provider_identity",
             "name",
             "stream_uuid",
             "color",
@@ -457,9 +451,6 @@ def test_messenger_response_model_keeps_original_fields():
             "project_id",
             "created_at",
             "updated_at",
-            "source_name",
-            "provider_uuid",
-            "provider_identity",
             "stream_uuid",
             "topic_uuid",
             "payload",
@@ -483,6 +474,12 @@ def test_messenger_response_model_keeps_original_fields():
 
     for model_class, fields in original_fields.items():
         assert fields <= set(model_class.properties.properties)
+        assert not {
+            "source_name",
+            "provider_uuid",
+            "provider_identity",
+            "status",
+        }.intersection(model_class.properties.properties)
 
 
 def test_messenger_event_keeps_original_flat_envelope_and_payload():
@@ -508,9 +505,6 @@ def test_messenger_event_keeps_original_flat_envelope_and_payload():
         "starred": False,
         "is_own": False,
         "reactions": {},
-        "source_name": "native",
-        "provider_uuid": None,
-        "provider_identity": None,
         "created_at": "2026-06-24T10:00:00.000000Z",
         "updated_at": "2026-06-24T10:00:00.000000Z",
     }

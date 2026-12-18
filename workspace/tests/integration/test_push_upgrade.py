@@ -125,8 +125,15 @@ def test_deployed_sdk_head_does_not_skip_new_master_dependencies(
         )
         assert [str(event.uuid) for event in resumed] == [signal["uuid"]]
         assert session.execute(
-            "SELECT to_regclass('zulip_history_batches') AS batches", ()
-        ).fetchone()["batches"]
+            "SELECT applied FROM ra_migrations WHERE uuid=%s",
+            ("16952d1f-2c86-44f2-8075-3a671aea265b",),
+        ).fetchone()["applied"]
+        assert (
+            session.execute(
+                "SELECT to_regclass('zulip_history_batches') AS batches", ()
+            ).fetchone()["batches"]
+            is None
+        )
 
     response = api.post(
         "/v1/messenger/streams/", json={"name": "SDK upgrade regression"}

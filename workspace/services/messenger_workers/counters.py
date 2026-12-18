@@ -18,19 +18,16 @@ COUNT_TOPIC_SQL = """
         VALUES (%s::uuid,%s::uuid,%s::uuid)
     ), policy AS MATERIALIZED (
         SELECT CASE
-            WHEN personal.notification_mode='mute' THEN
-                CASE WHEN stream.source_name='zulip' THEN 'mentions' ELSE 'none' END
+            WHEN personal.notification_mode='mute' THEN 'none'
             WHEN personal.notification_mode='follow' THEN 'all'
-            WHEN personal.notification_mode='unmute' THEN
-                CASE WHEN stream.source_name='zulip' THEN 'all' ELSE 'mentions' END
+            WHEN personal.notification_mode='unmute' THEN 'mentions'
             WHEN membership.notification_mode='all_messages' THEN 'all'
             WHEN membership.notification_mode='mentions_only' THEN 'mentions'
             ELSE 'none' END AS mode
         FROM scope
         JOIN messenger_topics topic ON topic.project_id=scope.project_id AND topic.uuid=scope.topic_uuid
-        JOIN messenger_streams stream ON stream.project_id=topic.project_id AND stream.uuid=topic.stream_uuid
         JOIN messenger_stream_bindings membership ON membership.project_id=scope.project_id
-            AND membership.user_uuid=scope.user_uuid AND membership.stream_uuid=stream.uuid AND membership.active
+            AND membership.user_uuid=scope.user_uuid AND membership.stream_uuid=topic.stream_uuid AND membership.active
         LEFT JOIN messenger_user_topic_bindings personal ON personal.project_id=scope.project_id
             AND personal.user_uuid=scope.user_uuid AND personal.topic_uuid=scope.topic_uuid
     ), bounded AS MATERIALIZED (

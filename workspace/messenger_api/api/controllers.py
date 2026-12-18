@@ -138,22 +138,6 @@ class ObjectJSONPacker(ContractJSONPacker):
         return ra_packers.BaseResourcePacker.unpack(self, body)
 
 
-class WorkspaceStreamJSONPacker(ContractJSONPacker):
-    """Accept the legacy native source object still sent by Workspace clients."""
-
-    def unpack(self, value: typing.Any) -> typing.Any:
-        body = ra_packers.JSONPacker(None, self._req).unpack(value)
-        if not isinstance(body, dict):
-            raise ra_exc.ValidationErrorException()
-        source = body.pop("source", None)
-        if source is not None and (
-            source != {"kind": "native"}
-            or body.get("source_name", "native") != "native"
-        ):
-            raise ra_exc.ValidationErrorException()
-        return ra_packers.BaseResourcePacker.unpack(self, body)
-
-
 class ContractMultipartPacker(ra_packers.MultipartPacker):
     pack_resource = ContractJSONPacker.pack_resource
 
@@ -206,7 +190,6 @@ class StoreResourceController(ra_controllers.BaseResourceControllerPaginated):
         result["project_id"] = self._get_project_id()
         result["user_uuid"] = self._get_user_uuid()
         result.setdefault("uuid", sys_uuid.uuid4())
-        result.setdefault("source_name", "native")
         return result
 
     @classmethod
@@ -719,14 +702,8 @@ class WorkspaceFileController(StoreResourceController):
             contexts.Context()
             .get_session()
             .execute(
-                """SELECT 1 FROM m_workspace_files WHERE storage_type=%s AND storage_id=%s AND storage_object_id=%s
-            UNION ALL SELECT 1 FROM zulip_outgoing_intents WHERE entity_type='file' AND operation='insert' AND status<>'done'
-              AND data->>'source_name' IS DISTINCT FROM 'native'
-              AND data->>'storage_type'=%s AND data->>'storage_id'=%s AND data->>'storage_object_id'=%s LIMIT 1""",
+                """SELECT 1 FROM m_workspace_files WHERE storage_type=%s AND storage_id=%s AND storage_object_id=%s LIMIT 1""",
                 (
-                    file["storage_type"],
-                    file["storage_id"],
-                    file["storage_object_id"],
                     file["storage_type"],
                     file["storage_id"],
                     file["storage_object_id"],
@@ -849,9 +826,24 @@ WorkspaceFileController.download.openapi_schema = oa_utils.Schema(
 )
 
 
+class StreamJSONPacker(ContractJSONPacker):
+    def unpack(self, value: typing.Any) -> typing.Any:
+        if self._rt is None or self._req.method != ra_constants.POST:
+            return super().unpack(value)
+
+        # Android 1.4.8 sends this on every stream creation, including encrypted chats.
+        # Remove this exception when those clients are retired.
+        body = ra_packers.JSONPacker(None, self._req).unpack(value)
+        if not isinstance(body, dict):
+            raise ra_exc.ValidationErrorException()
+        if body.get("source_name") == "native":
+            del body["source_name"]
+        return ra_packers.BaseResourcePacker.unpack(self, body)
+
+
 class WorkspaceStreamController(StoreResourceController):
     resource_name = "streams"
-    __packer__ = WorkspaceStreamJSONPacker
+    __packer__ = StreamJSONPacker
     __resource__ = ra_resources.ResourceByRAModel(
         model_class=models.WorkspaceUserStream,
         hidden_fields=["private_index"],
@@ -1425,11 +1417,15 @@ class ExternalAccountJSONPacker(ObjectJSONPacker):
         if "settings" in result:
             provider = result.get("provider")
             if groupware_accounts.is_groupware(provider):
-                result["settings"] = groupware_accounts.public_settings(provider, result["settings"])
+                result["settings"] = groupware_accounts.public_settings(
+                    provider, result["settings"]
+                )
             else:
                 result["settings"] = external_models.public_settings(result["settings"])
         if "provider" in result:
-            result["capabilities"] = account_capabilities.for_provider(result["provider"])
+            result["capabilities"] = account_capabilities.for_provider(
+                result["provider"]
+            )
         return result
 
 
@@ -1457,10 +1453,13 @@ class ExternalAccountController(ExternalResourceController):
         return name != "settings" and super()._is_queryable_field(name)
 
     def get_packer(
-        self, content_type: typing.Any, resource_type: typing.Any = None,
+        self,
+        content_type: typing.Any,
+        resource_type: typing.Any = None,
     ) -> typing.Any:
         return ExternalAccountJSONPacker(
-            resource_type or self.get_resource(), request=self.request,
+            resource_type or self.get_resource(),
+            request=self.request,
         )
 
     def _require_permission(self, action: str) -> None:

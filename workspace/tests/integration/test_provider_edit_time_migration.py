@@ -16,7 +16,9 @@ def test_provider_edit_time_migration_round_trip_preserves_previous_function(_da
         "0303-Preserve-provider-edit-times-during-Zulip-conversion-8ecfb7.py"
     ) as url:
         path = next(
-            conftest.MIGRATIONS_DIR.glob("0304-Distinguish-explicit-Zulip-content-edit-times-*.py")
+            conftest.MIGRATIONS_DIR.glob(
+                "0304-Distinguish-explicit-Zulip-content-edit-times-*.py"
+            )
         )
         spec = importlib.util.spec_from_file_location(
             "provider_edit_time_migration", path
@@ -66,7 +68,7 @@ def test_upgrade_from_the_published_pre_rebase_migration_applies_poll_dependenci
         engine = migrations.MigrationEngine(
             migrations_path=str(conftest.MIGRATIONS_DIR)
         )
-        engine.apply_migration(engine.get_latest_migration())
+        engine.apply_migration(next(conftest.MIGRATIONS_DIR.glob("0319-*.py")).name)
         with psycopg.connect(url) as connection:
             assert connection.execute(
                 "SELECT EXISTS(SELECT 1 FROM pg_attribute "

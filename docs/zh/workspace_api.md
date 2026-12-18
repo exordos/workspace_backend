@@ -1,5 +1,8 @@
 # Workspace v1 API
 
+> 迁移 `0320` 移除了聊天同步和来源字段。以下提供商示例仅供历史参考。其余 API 部分继续有效。
+> [当前 OpenAPI](../public_workspace_api.yaml) · [升级指南](../workspace_v5_upgrade.md)
+
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,

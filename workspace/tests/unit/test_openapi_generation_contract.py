@@ -265,15 +265,22 @@ def test_published_poll_state_schema_matches_the_generated_response():
         ).read_text()
     )
     assert (
-        _component_schema(published, "WorkspaceUserMessage_Get")["properties"]["poll_state"]
-        == _component_schema(specification, "WorkspaceUserMessage_Get")["properties"]["poll_state"]
+        _component_schema(published, "WorkspaceUserMessage_Get")["properties"][
+            "poll_state"
+        ]
+        == _component_schema(specification, "WorkspaceUserMessage_Get")["properties"][
+            "poll_state"
+        ]
     )
 
 
 def test_channel_avatar_openapi_matches_the_published_contract():
     generated = _build_openapi(workspace_app)
     published = yaml.safe_load(
-        (pathlib.Path(__file__).resolve().parents[3] / "docs/public_workspace_api.yaml").read_text()
+        (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "docs/public_workspace_api.yaml"
+        ).read_text()
     )
     schema = _component_schema(generated, "WorkspaceUserStream_Get")
     assert schema["properties"]["avatar"]["nullable"] is True
@@ -283,22 +290,34 @@ def test_channel_avatar_openapi_matches_the_published_contract():
         == schema["properties"]["avatar"]
     )
     for name in ("avatar_upload", "avatar_reset"):
-        path = f"/v1/messenger/streams/{{WorkspaceUserStreamUuid}}/actions/{name}/invoke"
+        path = (
+            f"/v1/messenger/streams/{{WorkspaceUserStreamUuid}}/actions/{name}/invoke"
+        )
         operation = generated["paths"][path]["post"]
         assert operation["responses"][200]["content"]["application/json"]["schema"] == {
             "$ref": "#/components/schemas/WorkspaceUserStream_Get"
         }
-        assert published["paths"][path]["post"]["requestBody"] == operation["requestBody"]
+        assert (
+            published["paths"][path]["post"]["requestBody"] == operation["requestBody"]
+        )
 
 
 def test_external_account_password_is_write_only_in_the_published_contract():
     specification = _build_openapi(workspace_app)
     published = yaml.safe_load(
-        (pathlib.Path(__file__).resolve().parents[3] / "docs/public_workspace_api.yaml").read_text()
+        (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "docs/public_workspace_api.yaml"
+        ).read_text()
     )
-    generated = _component_schema(specification, "ExternalAccount_Get")["properties"]["settings"]
+    generated = _component_schema(specification, "ExternalAccount_Get")["properties"][
+        "settings"
+    ]
     assert generated["properties"]["password"] == {"type": "string", "writeOnly": True}
-    assert _component_schema(published, "ExternalAccount_Get")["properties"]["settings"] == generated
+    assert (
+        _component_schema(published, "ExternalAccount_Get")["properties"]["settings"]
+        == generated
+    )
 
 
 def _assert_all_local_references_resolve(specification):
@@ -349,18 +368,19 @@ def test_stream_name_limit_is_2048_in_requests_responses_and_filters():
     )
 
 
-def test_file_upload_identity_is_not_limited_to_255_characters():
+def test_files_do_not_expose_provider_metadata():
     specification = _build_openapi(workspace_app)
-    identity = _component_schema(specification, "WorkspaceFile_Get")["properties"][
-        "provider_identity"
-    ]
-    assert identity["minLength"] == 1
-    assert identity["maxLength"] == 2048
-    assert "2048 UTF-8 bytes" in identity["description"]
-    parameter = specification["components"]["parameters"][
+    properties = _component_schema(specification, "WorkspaceFile_Get")["properties"]
+    assert not {
+        "provider_identity",
+        "provider_uuid",
+        "source_name",
+        "status",
+    }.intersection(properties)
+    assert (
         "WorkspaceFile_provider_identity"
-    ]["schema"]
-    assert parameter["maxLength"] == 2048
+        not in specification["components"]["parameters"]
+    )
 
 
 def test_generated_openapi_references_are_self_contained():
@@ -463,6 +483,10 @@ def test_generated_openapi_describes_encryption_requests_and_fixed_payloads(
         "application/json"
     ]["schema"]
     assert create_stream["required"] == ["name"]
+    source = create_stream["properties"]["source_name"]
+    assert source["enum"] == ["native"]
+    assert source["deprecated"] is True
+    assert source["writeOnly"] is True
     assert not any(
         field.get("readOnly") for field in create_stream["properties"].values()
     )
@@ -479,6 +503,7 @@ def test_generated_openapi_describes_encryption_requests_and_fixed_payloads(
     update_stream = paths[f"{root}streams/{{WorkspaceUserStreamUuid}}"]["put"][
         "requestBody"
     ]["content"]["application/json"]["schema"]
+    assert "source_name" not in update_stream["properties"]
     assert "encryption" not in update_stream["properties"]
     assert "current_encryption_key_uuid" not in update_stream["properties"]
     assert (
@@ -492,6 +517,7 @@ def test_generated_openapi_describes_encryption_requests_and_fixed_payloads(
         "WorkspaceUserStream_Update",
     ):
         schema = _component_schema(specification, name)
+        assert "source_name" not in schema["properties"]
         assert {"encryption", "current_encryption_key_uuid"} <= set(schema["required"])
         assert schema["properties"]["encryption"]["readOnly"] is True
         assert schema["properties"]["current_encryption_key_uuid"]["nullable"] is True
@@ -679,7 +705,10 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     assert multipart["properties"]["kind"]["enum"] == ["multipart"]
     assert multipart["required"] == ["kind", "parts"]
     parts = multipart["properties"]["parts"]["items"]["oneOf"]
-    assert [part["properties"]["kind"]["enum"] for part in parts] == [["text"], ["html"]]
+    assert [part["properties"]["kind"]["enum"] for part in parts] == [
+        ["text"],
+        ["html"],
+    ]
     assert all(part["required"] == ["kind", "content"] for part in parts)
     assert all(set(part["properties"]) == {"kind", "content"} for part in parts)
     update = _component_schema(specification, "MailDraft_Update")
@@ -691,19 +720,31 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     assert set(paths[f"{calendar_root}/calendars/"]) == {"get", "post"}
     event_collection = paths[f"{calendar_root}/events/"]
     assert set(event_collection) == {"get", "post"}
-    assert set(paths[f"{calendar_root}/events/{{CalendarEventUuid}}/actions/move/invoke"]) == {"post"}
+    assert set(
+        paths[f"{calendar_root}/events/{{CalendarEventUuid}}/actions/move/invoke"]
+    ) == {"post"}
     calendar = _component_schema(specification, "Calendar_Get")
     assert "timezone" not in calendar["properties"]
     calendar_event = _component_schema(specification, "CalendarEvent_Create")
     event = calendar_event["properties"]["payload"]["oneOf"][0]
     assert set(event["properties"]) == {
-        "kind", "title", "description", "location", "starts_at", "ends_at",
+        "kind",
+        "title",
+        "description",
+        "location",
+        "starts_at",
+        "ends_at",
     }
     assert event["required"] == ["kind", "title", "starts_at", "ends_at"]
-    assert "starts_at" not in _component_schema(specification, "CalendarEvent_Get")["properties"]
+    assert (
+        "starts_at"
+        not in _component_schema(specification, "CalendarEvent_Get")["properties"]
+    )
     assert paths["/v1/messenger/external_accounts/"]["get"]["deprecated"] is True
     assert "/v1/external_accounts/" in paths
-    capabilities = _component_schema(specification, "ExternalAccount_Get")["properties"]["capabilities"]
+    capabilities = _component_schema(specification, "ExternalAccount_Get")[
+        "properties"
+    ]["capabilities"]
     assert capabilities["readOnly"] is True
     assert "/v1/providers/" not in paths
     push_device_path = "/v1/push_devices/{PushDeviceUuid}"

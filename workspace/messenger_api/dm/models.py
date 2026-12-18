@@ -42,9 +42,6 @@ class SystemFolderType(str, enum.Enum):
     CREATED = base.FOLDER_SYSTEM_TYPE_CREATED
 
 
-SourceName = base.SourceName
-StreamSourceName = base.StreamSourceName
-TopicSourceName = base.TopicSourceName
 WorkspaceStreamRole = base.WorkspaceStreamRole
 WorkspaceStreamNotificationMode = base.WorkspaceStreamNotificationMode
 WorkspaceTopicNotificationMode = base.WorkspaceTopicNotificationMode
@@ -116,7 +113,6 @@ class WorkspaceUserStatus(str, enum.Enum):
 class WorkspaceUserSource(str, enum.Enum):
     IAM = "iam"
     NATIVE = "native"
-    ZULIP = "zulip"
     HIDDEN = "hidden"
 
 
@@ -339,7 +335,6 @@ class WorkspaceDirectoryUser(WorkspaceUser):
 
 
 class WorkspaceFile(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     common_models.ModelWithRequiredNameDesc,
@@ -348,9 +343,6 @@ class WorkspaceFile(
 ):
     __tablename__ = "m_workspace_files"
 
-    provider_identity = properties.property(
-        types.AllowNone(base.FileProviderIdentity()), default=None
-    )
     user_uuid = properties.property(
         types.UUID(),
         required=True,
@@ -419,7 +411,6 @@ WorkspaceStream = v2_models.WorkspaceStream
 
 
 class WorkspaceStreamBinding(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -502,7 +493,6 @@ class WorkspaceUserStream(base.WorkspaceUserStreamBase, orm.SQLStorableMixin):
 
 
 class WorkspaceMessageReactions(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -816,7 +806,6 @@ class WorkspaceUserTopic(
     base.UserScopedModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
-    base.WorkspaceTopicSourceBase,
     orm.SQLStorableMixin,
 ):
     __tablename__ = "messenger_api_user_topics_v1"

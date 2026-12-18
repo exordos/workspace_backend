@@ -9,7 +9,7 @@ import pytest
 from psycopg import rows
 from restalchemy.storage.sql import migrations
 
-from workspace.messenger_api.dm import external_models, models
+from workspace.messenger_api.dm import models
 from workspace.tests.integration import conftest
 
 PREVIOUS = "0281-Join-recipient-preview-and-Zulip-routing-migrations-5db781.py"
@@ -46,12 +46,12 @@ def test_file_identity_migration_preserves_rows_views_permissions_and_full_paths
                 size_bytes=0,
                 hash="test-digest",
                 storage_object_id="file-object",
-                acl_mode="owner",
-                source_name="zulip",
-                provider_uuid=provider,
-                provider_identity="/user_uploads/1/key/file.pdf",
             )
             file.insert()
+            connection.execute(
+                "UPDATE m_workspace_files SET source_name='zulip', provider_uuid=%s, provider_identity=%s WHERE uuid=%s",
+                (provider, "/user_uploads/1/key/file.pdf", file.uuid),
+            )
             connection.execute("""
                 CREATE VIEW file_identity_reader WITH (security_barrier=true,security_invoker=true)
                 AS SELECT uuid,provider_identity FROM m_workspace_visible_files_v1;
@@ -65,8 +65,10 @@ def test_file_identity_migration_preserves_rows_views_permissions_and_full_paths
             engine.apply_migration(MIGRATION)
             assert views(connection) == original_views
             long_path = "/user_uploads/1/key/" + "x" * 253
-            file.provider_identity = long_path
-            file.update()
+            connection.execute(
+                "UPDATE m_workspace_files SET provider_identity=%s WHERE uuid=%s",
+                (long_path, file.uuid),
+            )
             assert connection.execute(
                 "SELECT uuid,provider_identity FROM m_workspace_files WHERE uuid=%s",
                 (file.uuid,),
@@ -84,22 +86,14 @@ def test_file_identity_migration_preserves_rows_views_permissions_and_full_paths
                 "WHERE table_name='messenger_messages' AND column_name='provider_identity'"
             ).fetchone() == (255,)
 
-            account = external_models.ExternalAccount(
-                project_id=project,
-                owner_user_uuid=user,
-                provider="zulip",
-                external_account_id="7",
-                status="active",
-                settings={
-                    "server_url": "https://zulip.example.com",
-                    "email": "user@example.com",
-                    "api_key": "test-key",
-                },
+            account = uuid.uuid4()
+            connection.execute(
+                "INSERT INTO m_external_accounts_v2(uuid,project_id,owner_user_uuid,provider,provider_uuid,external_account_id,settings,status) VALUES(%s,%s,%s,'zulip',%s,'7','{}','active')",
+                (account, project, user, provider),
             )
-            account.insert()
             connection.execute(
                 "INSERT INTO zulip_entity_links(project_id,entity_type,entity_uuid,provider_uuid,external_account_uuid,provider_identity) VALUES (%s,'file',%s,%s,%s,%s)",
-                (project, file.uuid, provider, account.uuid, long_path),
+                (project, file.uuid, provider, account, long_path),
             )
             for value in ["x" * 2048, "я" * 1024]:
                 connection.execute(
@@ -139,7 +133,7 @@ def test_file_identity_migration_preserves_rows_views_permissions_and_full_paths
                         entity_type,
                         file.uuid,
                         provider,
-                        account.uuid,
+                        account,
                         "x" * 255,
                     ),
                 )
@@ -167,11 +161,14 @@ def test_file_identity_migration_preserves_rows_views_permissions_and_full_paths
                 ):
                     module.migration_step.downgrade(downgrade)
             assert views(connection) == original_views
-            file.provider_identity = "/user_uploads/1/key/file.pdf"
-            file.update()
+            short_path = "/user_uploads/1/key/file.pdf"
+            connection.execute(
+                "UPDATE m_workspace_files SET provider_identity=%s WHERE uuid=%s",
+                (short_path, file.uuid),
+            )
             connection.execute(
                 "UPDATE zulip_entity_links SET provider_identity=%s WHERE entity_uuid=%s",
-                (file.provider_identity, file.uuid),
+                (short_path, file.uuid),
             )
             engine.rollback_migration(MIGRATION)
             assert views(connection) == original_views

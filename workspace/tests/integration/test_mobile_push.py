@@ -11,16 +11,15 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 from oslo_config import cfg
 from restalchemy.common import contexts
 
+import workspace.messenger_api.push_events as push_events
+import workspace.tests.integration.test_key_announcements as test_key_announcements
+import workspace.tests.integration.test_messenger_v2 as test_messenger_v2
 from workspace.common import mobile_push_opts
-from workspace.messenger_api import push_events, push_notifications
+from workspace.messenger_api import push_notifications
 from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.api import store_factory
 from workspace.services import push_notifications as push_handler
-from workspace.tests.integration import (
-    conftest,
-    test_key_announcements,
-    test_messenger_v2,
-)
+from workspace.tests.integration import conftest
 
 
 def prepare_deliveries():
@@ -399,7 +398,9 @@ def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, 
             if change == "rotate_public_key":
                 key = x25519.X25519PrivateKey.generate().public_key()
                 encryption["public_key"] = (
-                    base64.urlsafe_b64encode(key.public_bytes_raw()).rstrip(b"=").decode()
+                    base64.urlsafe_b64encode(key.public_bytes_raw())
+                    .rstrip(b"=")
+                    .decode()
                 )
             refreshed = workspace_api.put(
                 f"/v1/push_devices/{iphone}", user=peer, json=registration
@@ -506,8 +507,14 @@ def test_sdk_sender_retries_a_crashed_handoff_with_the_same_uuid_and_ciphertext(
 
 
 def test_sdk_enqueue_rolls_back_with_its_projection_transaction(api, workspace_api, db):
-    _, peer, _, message = prepared_message(api, workspace_api, db)
-    original = db.execute("SELECT event_data->'body' FROM gcl_sdk_events").fetchone()[0]
+    _, peer, device, _ = prepared_message(api, workspace_api, db)
+    # The same queue also contains topic signals without a push event_type.
+    (original,) = db.execute(
+        "SELECT event_data->'body' FROM gcl_sdk_events "
+        "WHERE event_data->>'kind'='WorkspacePush' "
+        "AND event_data #>> '{body,event_params,device_uuid}'=%s",
+        (str(device),),
+    ).fetchone()
     event = json.loads(json.dumps(original))
     event["uuid"] = str(sys_uuid.uuid4())
     with pytest.raises(RuntimeError, match="synthetic projection rollback"):

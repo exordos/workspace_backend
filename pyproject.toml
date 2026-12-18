@@ -157,9 +157,6 @@ where = ["."]
 
 [project.scripts]
 workspace-api = "workspace.cmd.workspace_api:main"
-workspace-zulip-history = "workspace.cmd.zulip_history:main"
-workspace-zulip-incoming = "workspace.cmd.zulip_incoming:main"
-workspace-zulip-outgoing = "workspace.cmd.zulip_outgoing:main"
 workspace-messenger-worker = "workspace.cmd.messenger_worker:main"
 workspace-messenger-events = "workspace.cmd.messenger_events:main"
 workspace-push-handler = "workspace.cmd.push_worker:handler_main"

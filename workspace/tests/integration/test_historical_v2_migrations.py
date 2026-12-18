@@ -289,7 +289,6 @@ def test_native_read_repair_migration_preserves_compact_reads(api, db):
             json={
                 "name": "Compact native read migration",
                 "description": "",
-                "source_name": "native",
             },
         ).json()
         _drain()
@@ -438,7 +437,6 @@ def test_v2_compatibility_read_repair_restores_all_canonical_reads(api, db):
             json={
                 "name": "Compatibility read repair",
                 "description": "",
-                "source_name": "native",
             },
         ).json()
         _drain()

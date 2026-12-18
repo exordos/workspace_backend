@@ -151,7 +151,6 @@ def test_first_request_materializes_iam_user_before_native_write(http_server, db
         json={
             "name": "First request",
             "description": "",
-            "source_name": "native",
         },
     )
 
@@ -324,12 +323,17 @@ def test_native_v2_cutover_preserves_v1_http_and_event_contract(api, workspace_a
         json={
             "name": "Native v2",
             "description": "Canonical native Messenger",
-            "source_name": "native",
         },
     )
     assert response.status_code == 201, response.text
     stream = response.json()
-    assert stream.get("provider_uuid") is None
+    assert not {
+        "source_name",
+        "source",
+        "provider_uuid",
+        "provider_identity",
+        "status",
+    }.intersection(stream)
     assert _drain() >= 3
 
     response = api.post(
@@ -558,7 +562,6 @@ def test_native_v2_deleted_message_supersedes_pending_projection_work(api, db):
         json={
             "name": "Deleted pending projection",
             "description": "",
-            "source_name": "native",
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -618,8 +621,6 @@ def test_native_v2_direct_stream_is_idempotent_and_closed(api, db):
     body = {
         "name": "Direct",
         "description": "",
-        "source_name": "native",
-        "source": {"kind": "native"},
         "direct_user_uuid": str(peer_uuid),
     }
     first = api.post(STREAMS, json=body)
@@ -682,7 +683,6 @@ def test_native_v2_private_stream_requires_peer(api, db, peer):
         "name": "Invalid private stream",
         "description": "",
         "private": True,
-        "source_name": "native",
         **peer,
     }
     for _ in range(2):
@@ -778,7 +778,6 @@ def test_native_v2_fanout_is_bounded_and_outbox_is_one_to_one(api, db):
         json={
             "name": "Bounded fanout",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -849,7 +848,6 @@ def test_native_v2_membership_generation_fences_fanout_and_rebuilds_history(api,
         json={
             "name": "Membership generations",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -997,9 +995,7 @@ def test_native_v2_membership_generation_fences_fanout_and_rebuilds_history(api,
 
 
 def test_native_v2_canonical_message_copy_is_independent(api, db):
-    stream = api.post(
-        STREAMS, json={"name": "Copies", "description": "", "source_name": "native"}
-    ).json()
+    stream = api.post(STREAMS, json={"name": "Copies", "description": ""}).json()
     topics = [
         api.post(
             STREAM_TOPICS, json={"stream_uuid": stream["uuid"], "name": name}
@@ -1048,7 +1044,6 @@ def test_native_v2_actions_converge_counters_notifications_and_events(
         json={
             "name": "Actions and counters",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -1175,7 +1170,6 @@ def test_native_v2_idempotent_reads_repair_stale_counters(api, db):
         json={
             "name": "Idempotent read repair",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -1269,7 +1263,6 @@ def test_projection_claim_bounds_interactive_read_priority(
         json={
             "name": "Interactive read claim priority",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -1371,7 +1364,6 @@ def test_projection_claim_ignores_unclaimable_overdue_tasks(
                 json={
                     "name": name,
                     "description": "",
-                    "source_name": "native",
                 },
             ).json()
         )
@@ -1531,7 +1523,6 @@ def test_native_v2_keeps_folder_file_and_draft_contracts(api, db):
         json={
             "name": "Adjacent contracts",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -1710,7 +1701,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
         json={
             "name": "Current project",
             "description": "",
-            "source_name": "native",
         },
     )
     assert current_stream.status_code == 201, current_stream.text
@@ -1724,7 +1714,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
         json={
             "name": "Cross-project direct",
             "description": "",
-            "source_name": "native",
             "direct_user_uuid": str(other_user),
         },
     )
@@ -1735,7 +1724,6 @@ def test_native_v2_isolates_projects_and_rejects_non_members(api, workspace_api,
         json={
             "name": "Other project",
             "description": "",
-            "source_name": "native",
         },
     )
     assert other_stream.status_code == 201, other_stream.text
@@ -1776,7 +1764,6 @@ def test_native_v2_scheduler_preserves_fifo_within_fanout_lane(api, monkeypatch)
         json={
             "name": "Newest first",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -1846,7 +1833,6 @@ def test_native_v2_scheduler_drains_aged_tasks_before_fresh_fanout(api, monkeypa
         json={
             "name": "Aged before fresh",
             "description": "",
-            "source_name": "native",
         },
     ).json()
     _drain()
@@ -2006,7 +1992,6 @@ def test_native_v2_coalesces_legacy_folder_snapshot_bursts(api, db):
         json={
             "name": "Legacy folder snapshot burst",
             "description": "",
-            "source_name": "native",
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -2199,7 +2184,6 @@ def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
         json={
             "name": "Large native audience",
             "description": "",
-            "source_name": "native",
         },
     )
     assert stream_response.status_code == 201, stream_response.text
@@ -2343,7 +2327,9 @@ def test_native_v2_fanout_supports_more_than_five_thousand_recipients(api, db):
 
 
 @pytest.mark.parametrize("protected", (False, True))
-def test_channel_avatar_lifecycle_and_membership(api, db, tmp_path, monkeypatch, protected):
+def test_channel_avatar_lifecycle_and_membership(
+    api, db, tmp_path, monkeypatch, protected
+):
     monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
     participant = sys_uuid.uuid4()
     administrator = sys_uuid.uuid4()
@@ -2375,7 +2361,10 @@ def test_channel_avatar_lifecycle_and_membership(api, db, tmp_path, monkeypatch,
     first_image = b"\x89PNG\r\n\x1a\nfirst-avatar"
     image_part = {"file": ("avatar.png", first_image, "image/png")}
     assert api.post(upload, files=image_part, user=participant).status_code == 403
-    assert api.post(upload, files={"file": ("not.png", b"no", "image/png")}).status_code == 400
+    assert (
+        api.post(upload, files={"file": ("not.png", b"no", "image/png")}).status_code
+        == 400
+    )
     assert api.post(upload, json={}).status_code == 400
     assert not list(tmp_path.iterdir())
 
@@ -2429,7 +2418,9 @@ def test_channel_avatar_lifecycle_and_membership(api, db, tmp_path, monkeypatch,
     assert api.get(download).status_code == 404
     _drain()
     assert not first_object.exists()
-    assert not (tmp_path / file_storage.get_workspace_file_metadata_object_id(first_file_uuid)).exists()
+    assert not (
+        tmp_path / file_storage.get_workspace_file_metadata_object_id(first_file_uuid)
+    ).exists()
 
     cleared = api.post(reset, json={}, user=administrator)
     assert cleared.status_code == 200, cleared.text
@@ -2440,7 +2431,8 @@ def test_channel_avatar_lifecycle_and_membership(api, db, tmp_path, monkeypatch,
     assert not list(tmp_path.rglob("*.json"))
     events = api.get(EVENTS).json()
     updates = [
-        item["payload"] for item in events
+        item["payload"]
+        for item in events
         if item["payload"].get("uuid") == stream_uuid
         and item["payload"]["kind"] == "stream.updated"
     ]

@@ -21,8 +21,6 @@ set -o pipefail
 
 SERVICE_NAMES=(
     workspace-api
-    workspace-zulip-incoming
-    workspace-zulip-outgoing
     workspace-messenger-worker
     workspace-messenger-events
     workspace-push-handler

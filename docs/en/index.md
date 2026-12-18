@@ -1,10 +1,8 @@
 # Workspace Backend Documentation
 
-Current contract: [Workspace public OpenAPI](../public_workspace_api.yaml).
-External accounts contain an owner, `provider` and generic `settings`.
-Workspace processes native messages and membership; provider synchronization and
-external delivery live elsewhere. The remaining design and architecture pages
-are historical references from before migration `0186`.
+[Current OpenAPI](../public_workspace_api.yaml) · [Upgrade guide](../workspace_v5_upgrade.md)
+
+Migration `0320` removes chat synchronization and origin fields. Older provider examples below are historical. Other API sections remain in use.
 
 The main navigation index for the Workspace Backend documentation. The status of each document is explicitly stated: **active contract/active architecture** describes current behavior, while a **proposal (design proposal)** applies only to future refactoring design and does not authorize code changes.
 

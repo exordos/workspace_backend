@@ -47,11 +47,12 @@ def test_file_acl_migration_preserves_columns_grants_dependencies_and_stored_row
                 hash="test-digest",
                 storage_object_id="stored-object",
                 acl_mode="owner",
-                source_name="zulip",
-                provider_uuid=provider,
-                provider_identity="/user_uploads/1/key/imported.pdf",
             )
             file.insert()
+            connection.execute(
+                "UPDATE m_workspace_files SET source_name='zulip', provider_uuid=%s, provider_identity=%s WHERE uuid=%s",
+                (provider, "/user_uploads/1/key/imported.pdf", file.uuid),
+            )
             connection.execute("""
                 ALTER VIEW m_workspace_visible_files_v1 SET (security_barrier=true,security_invoker=true);
                 GRANT SELECT ON m_workspace_visible_files_v1 TO PUBLIC;
@@ -82,7 +83,7 @@ def test_file_acl_migration_preserves_columns_grants_dependencies_and_stored_row
                 )
                 assert connection.execute(
                     "SELECT * FROM file_acl_reader"
-                ).fetchall() == [(file.uuid, user, file.provider_identity)]
+                ).fetchall() == [(file.uuid, user, "/user_uploads/1/key/imported.pdf")]
                 assert (
                     connection.execute(
                         "SELECT pg_get_viewdef('file_acl_reader'::regclass)"

@@ -339,7 +339,7 @@ def test_populated_upgrade_preserves_messages_snapshots_and_prepared_request():
                 "SELECT uuid,payload,content_updated_at,created_at,updated_at,provider_identity "
                 "FROM messenger_messages ORDER BY uuid"
             ).fetchall()
-            engine.apply_migration(engine.get_latest_migration())
+            engine.apply_migration(next(conftest.MIGRATIONS_DIR.glob("0319-*.py")).name)
             assert (
                 db.execute(
                     "SELECT uuid,payload,content_updated_at,created_at,updated_at,provider_identity "

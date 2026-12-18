@@ -1,10 +1,8 @@
 # 文件 Workspace Backend
 
-Current contract: [Workspace public OpenAPI](../public_workspace_api.yaml).
-External accounts contain an owner, `provider` and generic `settings`.
-Workspace processes native messages and membership; provider synchronization and
-external delivery live elsewhere. The remaining design and architecture pages
-are historical references from before migration `0186`.
+[当前 OpenAPI](../public_workspace_api.yaml) · [升级指南](../workspace_v5_upgrade.md)
+
+迁移 `0320` 移除了聊天同步和来源字段。以下提供商示例仅供历史参考。其余 API 部分继续有效。
 
 文件的主导索引 Workspace 后端.每个人的状态
 文件明确表示: ** 现有合同/现有架构**

@@ -632,10 +632,6 @@ def create_message_events(
         "pinned": False,
         "starred": False,
         "reactions": {},
-        "source_name": message.source_name,
-        "status": message.status,
-        "provider_uuid": message.provider_uuid,
-        "provider_identity": message.provider_identity,
         "reaction_users": getattr(message, "reaction_users", {}) or {},
     }
     user_messages = [
@@ -1094,9 +1090,6 @@ def create_message_deleted_events(
     stream_uuid: object,
     topic_uuid: object,
     author_uuid: object,
-    source_name: typing.Any,
-    provider_uuid: typing.Any,
-    provider_identity: typing.Any,
     session: typing.Any = None,
     compact: typing.Any = False,
 ) -> typing.Any:
@@ -1105,11 +1098,6 @@ def create_message_deleted_events(
         "stream_uuid": _event_payload_value("stream_uuid", stream_uuid),
         "topic_uuid": _event_payload_value("topic_uuid", topic_uuid),
         "author_uuid": _event_payload_value("author_uuid", author_uuid),
-        "source_name": _event_payload_value("source_name", source_name),
-        "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
-        "provider_identity": _event_payload_value(
-            "provider_identity", provider_identity
-        ),
     }
     if compact:
         return create_broadcast_event(
@@ -1128,9 +1116,6 @@ def create_message_deleted_events(
             stream_uuid,
             topic_uuid,
             author_uuid,
-            source_name,
-            provider_uuid,
-            provider_identity,
             session=session,
         )
         for recipient in recipients
@@ -1158,9 +1143,6 @@ def create_message_deleted_event(
     stream_uuid: object,
     topic_uuid: object,
     author_uuid: object,
-    source_name: typing.Any,
-    provider_uuid: typing.Any,
-    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1172,11 +1154,6 @@ def create_message_deleted_event(
             "stream_uuid": _event_payload_value("stream_uuid", stream_uuid),
             "topic_uuid": _event_payload_value("topic_uuid", topic_uuid),
             "author_uuid": _event_payload_value("author_uuid", author_uuid),
-            "source_name": _event_payload_value("source_name", source_name),
-            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
-            "provider_identity": _event_payload_value(
-                "provider_identity", provider_identity
-            ),
         },
         session=session,
     )
@@ -1200,14 +1177,6 @@ def _message_reaction_event_payload(
         "emoji_name": _event_payload_value(
             "emoji_name",
             reaction.emoji_name,
-        ),
-        "source_name": _event_payload_value(
-            "source_name",
-            message.source_name,
-        ),
-        "provider_uuid": _event_payload_value("provider_uuid", message.provider_uuid),
-        "provider_identity": _event_payload_value(
-            "provider_identity", message.provider_identity
         ),
     }
     payload.update(values)
@@ -1252,16 +1221,6 @@ def create_message_reaction_updated_event(
             old_emoji_name=_event_payload_value(
                 "emoji_name",
                 old_emoji_name,
-            ),
-            old_source_name=_event_payload_value(
-                "source_name",
-                old_message.source_name,
-            ),
-            old_provider_uuid=_event_payload_value(
-                "provider_uuid", old_message.provider_uuid
-            ),
-            old_provider_identity=_event_payload_value(
-                "provider_identity", old_message.provider_identity
             ),
         ),
         session=session,
@@ -1367,9 +1326,6 @@ def create_topic_deleted_event(
     user_uuid: object,
     topic_uuid: object,
     stream_uuid: object,
-    source_name: typing.Any,
-    provider_uuid: typing.Any,
-    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1379,11 +1335,6 @@ def create_topic_deleted_event(
         payload={
             "uuid": _event_payload_value("uuid", topic_uuid),
             "stream_uuid": _event_payload_value("stream_uuid", stream_uuid),
-            "source_name": _event_payload_value("source_name", source_name),
-            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
-            "provider_identity": _event_payload_value(
-                "provider_identity", provider_identity
-            ),
         },
         session=session,
     )
@@ -1393,9 +1344,6 @@ def create_stream_deleted_event(
     project_id: object,
     user_uuid: object,
     stream_uuid: object,
-    source_name: typing.Any,
-    provider_uuid: typing.Any,
-    provider_identity: typing.Any,
     session: typing.Any = None,
 ) -> typing.Any:
     return _create_workspace_event(
@@ -1404,11 +1352,6 @@ def create_stream_deleted_event(
         kind=STREAM_DELETED_EVENT,
         payload={
             "uuid": _event_payload_value("uuid", stream_uuid),
-            "source_name": _event_payload_value("source_name", source_name),
-            "provider_uuid": _event_payload_value("provider_uuid", provider_uuid),
-            "provider_identity": _event_payload_value(
-                "provider_identity", provider_identity
-            ),
         },
         session=session,
     )

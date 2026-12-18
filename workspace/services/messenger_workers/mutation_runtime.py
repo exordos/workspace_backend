@@ -22,9 +22,10 @@ from restalchemy.common import contexts, exceptions
 from restalchemy.dm import filters as dm_filters
 from restalchemy.storage.sql import sessions
 
+import workspace.messenger_api.dm.message_payloads as message_payloads
+import workspace.messenger_api.dm.v2_models as v2_models
 from workspace.messenger_api import events, message_flags, publication
 from workspace.messenger_api.api import v2_store
-from workspace.messenger_api.dm import message_payloads, synchronization, v2_models
 from workspace.services.messenger_workers import (
     keyed_dispatcher,
     owned_projection,
@@ -377,13 +378,6 @@ class MutationRuntime:
             and str(message.topic_uuid) != command["payload"]["values"]["_topic_uuid"]
         ):
             raise exceptions.ValidationErrorException()
-        actor = session.execute(
-            "SELECT current_setting('workspace.outgoing_actor',true) AS actor"
-        ).fetchone()["actor"]
-        session.execute(
-            "SELECT set_config('workspace.outgoing_actor',%s,true)",
-            (str(store.user_uuid),),
-        )
         changed = message_flags.mark_read(
             session,
             store.project_uuid,
@@ -391,9 +385,6 @@ class MutationRuntime:
             topic_uuid=message.topic_uuid,
             placement_uuid=message.uuid if command["operation"] == "read" else None,
             boundary=(message.created_at, message.uuid),
-        )
-        session.execute(
-            "SELECT set_config('workspace.outgoing_actor',%s,true)", (actor or "",)
         )
         store._enqueue_counter_projections(
             stream_uuid=message.stream_uuid,
@@ -495,17 +486,6 @@ class MutationRuntime:
         publication.publish(session, project_id)
 
     def _execute(self, work: keyed_dispatcher.Work) -> owned_projection.Changes:
-        try:
-            return self._execute_transaction(work)
-        except Exception as error:
-            if getattr(error, "workspace_sync_scopes", ()):
-                with contexts.Context().session_manager() as session:
-                    synchronization.record_error(error, session=session)
-            raise
-
-    def _execute_transaction(
-        self, work: keyed_dispatcher.Work
-    ) -> owned_projection.Changes:
         with contexts.Context().session_manager() as session:
             session.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", ())
             with owned_projection.capture() as changes:

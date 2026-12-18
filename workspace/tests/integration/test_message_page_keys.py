@@ -27,7 +27,7 @@ def _rows(db, view, project):
     ).fetchall()
 
 
-@pytest.mark.isolated_schema
+@pytest.mark.isolated_schema("0319")
 def test_page_keys_resume_backfill_and_preserve_messages_and_flags(api, db):
     expected = history._seed(db, api.project_id, api.user_uuid, 1001)
     migration = _migration()
@@ -160,7 +160,7 @@ def test_page_keys_follow_placement_moves_canonical_changes_and_dates(api, db):
     ) == _rows(db, "messenger_api_user_messages_v1", api.project_id)
 
 
-@pytest.mark.isolated_schema
+@pytest.mark.isolated_schema("0319")
 def test_page_keys_downgrade_resumes_after_view_drop(api, db, monkeypatch):
     history._seed(db, api.project_id, api.user_uuid, 3)
     original = _rows(db, "messenger_api_user_messages_v1", api.project_id)

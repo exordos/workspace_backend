@@ -3,8 +3,7 @@
 Deleting a message removes its canonical row and dependent placements, access
 bindings, flags, reactions and content revisions in the same transaction. A
 compact `messenger_message_delete_tombstones` record retains the canonical UUID
-and ingest sequence. Shared immutable content pages, external identities and
-outgoing delivery intents have independent lifetimes.
+and ingest sequence. Shared immutable content pages have an independent lifetime.
 
 Before the root is removed, a database trigger snapshots the placement,
 recipients and membership generations into the existing domain outbox. The
@@ -19,11 +18,6 @@ Topic and stream deletion remove only canonical messages whose last placement
 belongs to the deleted scope. A canonical message with another placement stays
 available there. Foreign keys own dependent cleanup; there is no background
 purge or project-wide orphan scan.
-
-Provider operations retain their routing, known remote identity and exact
-payload in `zulip_outgoing_intents`. Capture happens before deletion. A pending
-create can finish before its following delete, including when its remote ID was
-unknown at local deletion time. The existing retry and 404 handling apply.
 
 ## Counting and reading
 
@@ -47,18 +41,10 @@ Marking a scope as read deletes its unread facts. A `read_up_to` boundary uses
 the existing access preview timestamp and placement key, without expanding
 canonical message content. Other sparse flags remain independent of unread.
 
-## Import and retries
+## Retries
 
-Import, creation and deletion use the same transaction-scoped canonical-message
-fence. Both realtime and history imports check the durable deletion marker after
-taking that fence. Prepared history pages and personal flag pages skip deleted
-messages, while retaining the rest of the page. An unknown provider deletion
-records the marker before its first message import. A deleted canonical UUID
-cannot be reused by a later create request.
-
-The marker is separate from mutation command receipts and survives receipt
-retention cleanup. Existing provider entity links and delivery receipts retain
-the identity needed to resolve delayed send echoes.
+The durable deletion marker prevents reuse of a deleted canonical UUID
+even after the corresponding command receipt expires.
 
 ## Upgrade
 
@@ -69,7 +55,7 @@ before adding the access foreign key. Public `deleted_at` fields and the
 corresponding history fingerprint fields remain null for compatibility; working tables reject non-null values. Read projections and
 runtime queries no longer filter soft-deleted roots.
 
-Deploy the matching API, worker and bridge code together during a maintenance
+Deploy the matching API and workers together during a maintenance
 restart. Old workers that still write soft-deletion timestamps cannot operate
 against this schema. Downgrade requires a database backup; deleted roots cannot
 be reconstructed from delivery snapshots.

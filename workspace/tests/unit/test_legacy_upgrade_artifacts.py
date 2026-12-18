@@ -36,8 +36,22 @@ def test_native_upgrade_keeps_legacy_iam_catalog_with_existing_user_bindings():
     manifest = _render_manifest_for_legacy_consumer()
     for namespace, resources in _legacy_resource_contract()["iam"].items():
         current = manifest["resources"][namespace]
-        assert resources.keys() <= current.keys(), namespace
-        for name, resource in resources.items():
+        retired = {
+            name
+            for name in resources
+            if name.startswith(
+                (
+                    "workspace_external_bridge_",
+                    "workspace_external_provider_",
+                    "workspace_external_integration_admin",
+                )
+            )
+            or name.endswith(("_reconnect", "_disconnect"))
+        }
+        assert retired.isdisjoint(current)
+        assert resources.keys() - retired <= current.keys(), namespace
+        for name in resources.keys() - retired:
+            resource = resources[name]
             if namespace == "$core.iam.permissionbinding":
                 assert current[name] == resource
             else:

@@ -17,12 +17,13 @@ from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.dm import filters as dm_filters
 
+import workspace.messenger_api.dm.helpers as helpers
+import workspace.messenger_api.dm.models as models
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import file_storage
-from workspace.messenger_api.api import outgoing, resource_projection
+from workspace.messenger_api.api import resource_projection
 from workspace.messenger_api.api import store as api_store
-from workspace.messenger_api.dm import base, helpers, models
 
 RESOURCE_MODELS: dict[str, typing.Any] = {
     **resource_projection.RESOURCE_MODELS,
@@ -693,7 +694,6 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
             sys_uuid.UUID(avatar[len(models.WORKSPACE_USER_IMAGE_AVATAR_PREFIX) :]),
         )
 
-    @outgoing.api_change
     def create_resource(
         self,
         resource: str,
@@ -702,7 +702,6 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
         values = self._projection_values(values)
         values["uuid"] = values.get("uuid") or sys_uuid.uuid4()
         if resource == "files":
-            base.WorkspaceProviderBase.validate_native_creation(values)
             row = helpers.create_workspace_file(
                 project_id=self.project_uuid,
                 user_uuid=self.user_uuid,
@@ -729,7 +728,6 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
         ).fetchone():
             raise messenger_exceptions.StreamAvatarFileMutationForbiddenError()
 
-    @outgoing.api_change
     def update_resource(
         self,
         resource: str,
@@ -739,7 +737,6 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
         values = self._projection_values(values)
         if resource == "files":
             self._require_mutable_file(resource_uuid)
-            base.WorkspaceProviderBase.validate_provider_update(values)
             row = helpers.update_workspace_file(
                 self.project_uuid,
                 self.user_uuid,
@@ -750,7 +747,6 @@ class SQLCanonicalMessengerStore(SQLCanonicalReadStore):
             raise ValueError(f"Unsupported Messenger update resource {resource}")
         return _public_dict(row, resource)
 
-    @outgoing.api_change
     def delete_resource(
         self,
         resource: str,

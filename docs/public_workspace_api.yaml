@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Workspace v1 API
-  version: 3.3.1.dev1+ge497b5d08
+  version: 3.9.0
   description: IAM-authenticated Workspace API
 components:
   responses:
@@ -12,20 +12,6 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
-    RestAlchemyError:
-      type: object
-      required:
-      - type
-      - code
-      - message
-      additionalProperties: false
-      properties:
-        type:
-          type: string
-        code:
-          type: integer
-        message:
-          type: string
     Error:
       title: error
       description: Error occurred while processing request
@@ -473,7 +459,10 @@ components:
               items: {}
           example:
             key: value
-          description: Provider-specific settings. IMAP/SMTP uses email, optional username, and imap/smtp objects with host, port, and tls (implicit or starttls). CalDAV uses an HTTPS url and username. Password is required to connect or reconnect and is never returned.
+          description: Provider-specific settings. IMAP/SMTP uses email, optional
+            username, and imap/smtp objects with host, port, and tls (implicit or
+            starttls). CalDAV uses an HTTPS url and username. Password is required
+            to connect or reconnect and is never returned.
           properties:
             password:
               type: string
@@ -636,6 +625,16 @@ components:
                     key: value
                 example:
                 - key: value
+              inline_images:
+                type: object
+                additionalProperties:
+                  type: string
+                  example: any_string
+                  minLength: 1
+                  maxLength: 128
+                example:
+                  key: any_string
+                default: {}
             required:
             - kind
             - parts
@@ -643,6 +642,7 @@ components:
           default:
             kind: multipart
             parts: []
+            inline_images: {}
         attachment_urns:
           type: array
           items:
@@ -656,9 +656,9 @@ components:
           default: []
         attachments_not_loaded:
           type: boolean
-          default: false
+          example: true
           readOnly: true
-          description: Workspace omitted attachments while importing oversized mail.
+          default: false
         sent_at:
           type: string
           x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
@@ -796,6 +796,16 @@ components:
                     key: value
                 example:
                 - key: value
+              inline_images:
+                type: object
+                additionalProperties:
+                  type: string
+                  example: any_string
+                  minLength: 1
+                  maxLength: 128
+                example:
+                  key: any_string
+                default: {}
             required:
             - kind
             - parts
@@ -803,6 +813,7 @@ components:
           default:
             kind: multipart
             parts: []
+            inline_images: {}
         attachment_urns:
           type: array
           items:
@@ -909,6 +920,16 @@ components:
                     key: value
                 example:
                 - key: value
+              inline_images:
+                type: object
+                additionalProperties:
+                  type: string
+                  example: any_string
+                  minLength: 1
+                  maxLength: 128
+                example:
+                  key: any_string
+                default: {}
             required:
             - kind
             - parts
@@ -916,6 +937,7 @@ components:
           default:
             kind: multipart
             parts: []
+            inline_images: {}
         attachment_urns:
           type: array
           items:
@@ -1175,6 +1197,16 @@ components:
                     key: value
                 example:
                 - key: value
+              inline_images:
+                type: object
+                additionalProperties:
+                  type: string
+                  example: any_string
+                  minLength: 1
+                  maxLength: 128
+                example:
+                  key: any_string
+                default: {}
             required:
             - kind
             - parts
@@ -1182,6 +1214,7 @@ components:
           default:
             kind: multipart
             parts: []
+            inline_images: {}
         attachment_urns:
           type: array
           items:
@@ -1195,9 +1228,9 @@ components:
           default: []
         attachments_not_loaded:
           type: boolean
-          default: false
+          example: true
           readOnly: true
-          description: Workspace omitted attachments while importing oversized mail.
+          default: false
         sent_at:
           type: string
           x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
@@ -1314,35 +1347,6 @@ components:
     WorkspaceFile_Get:
       type: object
       properties:
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-          default: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 2048
-          description: Provider upload path, at most 2048 UTF-8 bytes.
-          nullable: true
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -1616,34 +1620,6 @@ components:
     WorkspaceMessageReactions_Get:
       type: object
       properties:
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-          default: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 255
-          nullable: true
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -1720,34 +1696,6 @@ components:
           format: date-time
           readOnly: true
           default: '2006-01-02T15:04:05.000576Z'
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-          default: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 255
-          nullable: true
         stream_uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -1996,8 +1944,8 @@ components:
             - closed_at
             additionalProperties: false
           description: Fixed message payload selected by kind. Only markdown is interpreted
-            as Markdown and used for mentions and summaries. Other kinds remain opaque in
-            history and realtime.
+            as Markdown and used for mentions and summaries. Other kinds remain opaque
+            in history and realtime.
         author_uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -2040,8 +1988,8 @@ components:
           type: object
           readOnly: true
           default: {}
-          description: Complete user UUID lists persisted on reaction writes. An empty object
-            or missing emoji key means count-only; lists are never partial.
+          description: Complete user UUID lists persisted on reaction writes. An empty
+            object or missing emoji key means count-only; lists are never partial.
           example:
             heart:
             - 11111111-1111-1111-1111-111111111111
@@ -2161,34 +2109,6 @@ components:
     WorkspaceStreamBinding_Get:
       type: object
       properties:
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-          default: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 255
-          nullable: true
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -2289,34 +2209,6 @@ components:
           format: date-time
           readOnly: true
           default: '2006-01-02T15:04:05.000576Z'
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-          default: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 255
-          nullable: true
         name:
           type: string
           example: any_string
@@ -2384,13 +2276,13 @@ components:
           type: boolean
           nullable: true
           readOnly: true
-          description: Null without a summary; otherwise whether the current latest message
-            differs from the stored summary boundary.
+          description: Null without a summary; otherwise whether the current latest
+            message differs from the stored summary boundary.
         summary_enabled:
           type: boolean
           readOnly: true
-          description: Whether the server-side worker may generate summaries for this topic.
-            Existing summary text remains readable when false.
+          description: Whether the server-side worker may generate summaries for this
+            topic. Existing summary text remains readable when false.
         summary_system_prompt:
           type: string
           minLength: 1
@@ -2408,8 +2300,8 @@ components:
           - high
           nullable: true
           readOnly: true
-          description: Per-summary reasoning choice. Off explicitly disables reasoning; null
-            omits the provider option.
+          description: Per-summary reasoning choice. Off explicitly disables reasoning;
+            null omits the provider option.
       required:
       - user_uuid
       - project_id
@@ -2424,22 +2316,6 @@ components:
     WorkspaceUserStream_Get:
       type: object
       properties:
-        avatar:
-          example: any_string
-          maxLength: 2048
-          nullable: true
-          readOnly: true
-          type: string
-        status:
-          type: string
-          enum:
-          - active
-          - error
-          - new
-          - syncing
-          example: new
-          readOnly: true
-          default: active
         uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -2495,22 +2371,23 @@ components:
           example: true
           default: false
           readOnly: true
-          description: Shared stream encryption flag, immutable after creation. Zulip streams
-            cannot enable encryption.
+          description: 'Shared stream encryption flag, immutable after creation. '
         current_encryption_key_uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
           format: uuid
           nullable: true
           readOnly: true
-          description: Current symmetric key UUID, or null before a key is set. Changes only
-            through an owner key_announced message; no stream key material is stored.
+          description: Current symmetric key UUID, or null before a key is set. Changes
+            only through an owner key_announced message; no stream key material is
+            stored.
         allow_key_sharing_by_holders:
           type: boolean
           example: true
           default: false
-          description: Client key sharing policy. When true, any stream participant holding
-            the requested key may share it. Only the stream owner may change this setting.
+          description: Client key sharing policy. When true, any stream participant
+            holding the requested key may share it. Only the stream owner may change
+            this setting.
         notification_mode:
           type: string
           enum:
@@ -2534,23 +2411,6 @@ components:
           example: 0
           minimum: 0
           default: 0
-        source_name:
-          type: string
-          enum:
-          - native
-          - zulip
-          example: native
-        provider_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
-        provider_identity:
-          type: string
-          example: any_string
-          minLength: 1
-          maxLength: 255
-          nullable: true
         invite_only:
           type: boolean
           example: true
@@ -2577,6 +2437,12 @@ components:
           example: 8388607
           minimum: 0
           maximum: 16777215
+        avatar:
+          type: string
+          example: any_string
+          maxLength: 2048
+          readOnly: true
+          nullable: true
         last_message_uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
@@ -2594,7 +2460,6 @@ components:
       - project_id
       - owner
       - role
-      - source_name
       - encryption
       - current_encryption_key_uuid
       - allow_key_sharing_by_holders
@@ -2792,7 +2657,6 @@ components:
           - hidden
           - iam
           - native
-          - zulip
           example: iam
           default: iam
         disabled:
@@ -3008,7 +2872,6 @@ components:
           - hidden
           - iam
           - native
-          - zulip
           example: iam
           default: iam
         disabled:
@@ -3063,6 +2926,128 @@ components:
       required:
       - username
       - avatar
+    RestAlchemyError:
+      type: object
+      required:
+      - type
+      - code
+      - message
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+        code:
+          type: integer
+        message:
+          type: string
+    StickerMedia:
+      type: object
+      additionalProperties: false
+      properties:
+        format:
+          type: string
+          enum:
+          - gif
+          - webp
+          - png
+        width:
+          type: integer
+          minimum: 1
+        height:
+          type: integer
+          minimum: 1
+        url:
+          type: string
+          minLength: 1
+      required:
+      - format
+      - url
+    StickerCard:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        alt_text:
+          type: string
+          maxLength: 500
+        emoji:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        tags:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        category:
+          type: string
+          enum:
+          - gif
+          - sticker
+        media:
+          $ref: '#/components/schemas/StickerMedia'
+        is_favorite:
+          type: boolean
+          description: Whether the current user has starred this sticker.
+      required:
+      - id
+      - title
+      - alt_text
+      - emoji
+      - tags
+      - category
+      - media
+      - is_favorite
+    StickerImportResult:
+      type: object
+      additionalProperties: false
+      properties:
+        created:
+          type: integer
+          minimum: 0
+        duplicates:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              client_id:
+                type: string
+                format: uuid
+              file:
+                type: string
+                minLength: 1
+              status:
+                type: string
+                enum:
+                - created
+                - duplicate
+              sticker_uuid:
+                type: string
+                format: uuid
+            required:
+            - client_id
+            - file
+            - status
+            - sticker_uuid
+      required:
+      - created
+      - duplicates
+      - items
   parameters:
     Calendar_uuid:
       name: uuid
@@ -3685,6 +3670,16 @@ components:
                   key: value
               example:
               - key: value
+            inline_images:
+              type: object
+              additionalProperties:
+                type: string
+                example: any_string
+                minLength: 1
+                maxLength: 128
+              example:
+                key: any_string
+              default: {}
           example:
             key: value
         example:
@@ -3692,6 +3687,7 @@ components:
         default:
           kind: multipart
           parts: []
+          inline_images: {}
     MailDraft_attachment_urns:
       name: attachment_urns
       in: query
@@ -3705,6 +3701,14 @@ components:
         example:
         - any_string
         default: []
+    MailDraft_attachments_not_loaded:
+      name: attachments_not_loaded
+      in: query
+      schema:
+        type: boolean
+        example: true
+        readOnly: true
+        default: false
     MailDraft_sent_at:
       name: sent_at
       in: query
@@ -4096,6 +4100,16 @@ components:
                   key: value
               example:
               - key: value
+            inline_images:
+              type: object
+              additionalProperties:
+                type: string
+                example: any_string
+                minLength: 1
+                maxLength: 128
+              example:
+                key: any_string
+              default: {}
           example:
             key: value
         example:
@@ -4103,6 +4117,7 @@ components:
         default:
           kind: multipart
           parts: []
+          inline_images: {}
     MailMessage_attachment_urns:
       name: attachment_urns
       in: query
@@ -4116,6 +4131,14 @@ components:
         example:
         - any_string
         default: []
+    MailMessage_attachments_not_loaded:
+      name: attachments_not_loaded
+      in: query
+      schema:
+        type: boolean
+        example: true
+        readOnly: true
+        default: false
     MailMessage_sent_at:
       name: sent_at
       in: query
@@ -4264,7 +4287,6 @@ components:
         - hidden
         - iam
         - native
-        - zulip
         example: iam
         default: iam
     WorkspaceUser_disabled:
@@ -4437,47 +4459,6 @@ components:
         minimum: 1
         readOnly: true
         default: 1
-    WorkspaceFile_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
-    WorkspaceFile_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-        default: native
-    WorkspaceFile_provider_uuid:
-      name: provider_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
-    WorkspaceFile_provider_identity:
-      name: provider_identity
-      in: query
-      schema:
-        type: string
-        example: any_string
-        minLength: 1
-        maxLength: 2048
-        description: Provider upload path, at most 2048 UTF-8 bytes.
-        nullable: true
     WorkspaceFile_uuid:
       name: uuid
       in: query
@@ -4933,46 +4914,6 @@ components:
         format: date-time
         readOnly: true
         nullable: true
-    WorkspaceMessageReactions_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
-    WorkspaceMessageReactions_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-        default: native
-    WorkspaceMessageReactions_provider_uuid:
-      name: provider_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
-    WorkspaceMessageReactions_provider_identity:
-      name: provider_identity
-      in: query
-      schema:
-        type: string
-        example: any_string
-        minLength: 1
-        maxLength: 255
-        nullable: true
     WorkspaceMessageReactions_uuid:
       name: uuid
       in: query
@@ -5099,46 +5040,6 @@ components:
         format: date-time
         readOnly: true
         default: '2006-01-02T15:04:05.000576Z'
-    WorkspaceUserMessage_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
-    WorkspaceUserMessage_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-        default: native
-    WorkspaceUserMessage_provider_uuid:
-      name: provider_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
-    WorkspaceUserMessage_provider_identity:
-      name: provider_identity
-      in: query
-      schema:
-        type: string
-        example: any_string
-        minLength: 1
-        maxLength: 255
-        nullable: true
     WorkspaceUserMessage_stream_uuid:
       name: stream_uuid
       in: query
@@ -5458,46 +5359,155 @@ components:
         format: uuid
         readOnly: true
       required: true
-    WorkspaceStreamBinding_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
-    WorkspaceStreamBinding_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-        default: native
-    WorkspaceStreamBinding_provider_uuid:
-      name: provider_uuid
+    Sticker_uuid:
+      name: uuid
       in: query
       schema:
         type: string
         example: 00000000-0000-0000-0000-000000000000
         format: uuid
-        nullable: true
-    WorkspaceStreamBinding_provider_identity:
-      name: provider_identity
+        readOnly: true
+    StickerUuid:
+      name: StickerUuid
+      in: path
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+      required: true
+    Sticker_created_at:
+      name: created_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Sticker_updated_at:
+      name: updated_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Sticker_title:
+      name: title
       in: query
       schema:
         type: string
         example: any_string
         minLength: 1
-        maxLength: 255
+        maxLength: 200
+    Sticker_alt_text:
+      name: alt_text
+      in: query
+      schema:
+        type: string
+        example: any_string
+        maxLength: 500
+    Sticker_emoji:
+      name: emoji
+      in: query
+      schema:
+        type: array
+        items:
+          type: string
+          example: any_string
+          minLength: 1
+          maxLength: 128
+        example:
+        - any_string
+        default: []
+    Sticker_tags:
+      name: tags
+      in: query
+      schema:
+        type: array
+        items:
+          type: string
+          example: any_string
+          minLength: 1
+          maxLength: 64
+        example:
+        - any_string
+        default: []
+    Sticker_search_text:
+      name: search_text
+      in: query
+      schema:
+        type: string
+        example: any_string
+        readOnly: true
+    Sticker_category:
+      name: category
+      in: query
+      schema:
+        type: string
+        enum:
+        - gif
+        - sticker
+        example: gif
+        default: sticker
+    Sticker_format:
+      name: format
+      in: query
+      schema:
+        type: string
+        enum:
+        - gif
+        - png
+        - webp
+        example: gif
+        readOnly: true
+    Sticker_width:
+      name: width
+      in: query
+      schema:
+        type: integer
+        example: 1
+        minimum: 1
+        readOnly: true
         nullable: true
+    Sticker_height:
+      name: height
+      in: query
+      schema:
+        type: integer
+        example: 1
+        minimum: 1
+        readOnly: true
+        nullable: true
+    Sticker_size_bytes:
+      name: size_bytes
+      in: query
+      schema:
+        type: integer
+        example: 1
+        minimum: 1
+        readOnly: true
+    Sticker_sha256:
+      name: sha256
+      in: query
+      schema:
+        type: string
+        example: ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+        minLength: 64
+        maxLength: 64
+        readOnly: true
+    Sticker_media_object_id:
+      name: media_object_id
+      in: query
+      schema:
+        type: string
+        example: any_string
+        minLength: 1
+        readOnly: true
     WorkspaceStreamBinding_uuid:
       name: uuid
       in: query
@@ -5657,46 +5667,6 @@ components:
         format: date-time
         readOnly: true
         default: '2006-01-02T15:04:05.000576Z'
-    WorkspaceUserTopic_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
-    WorkspaceUserTopic_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-        default: native
-    WorkspaceUserTopic_provider_uuid:
-      name: provider_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
-    WorkspaceUserTopic_provider_identity:
-      name: provider_identity
-      in: query
-      schema:
-        type: string
-        example: any_string
-        minLength: 1
-        maxLength: 255
-        nullable: true
     WorkspaceUserTopic_name:
       name: name
       in: query
@@ -5836,19 +5806,6 @@ components:
         example: 'off'
         readOnly: true
         nullable: true
-    WorkspaceUserStream_status:
-      name: status
-      in: query
-      schema:
-        type: string
-        enum:
-        - active
-        - error
-        - new
-        - syncing
-        example: new
-        readOnly: true
-        default: active
     WorkspaceUserStream_uuid:
       name: uuid
       in: query
@@ -6000,32 +5957,6 @@ components:
         example: 0
         minimum: 0
         default: 0
-    WorkspaceUserStream_source_name:
-      name: source_name
-      in: query
-      schema:
-        type: string
-        enum:
-        - native
-        - zulip
-        example: native
-    WorkspaceUserStream_provider_uuid:
-      name: provider_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
-    WorkspaceUserStream_provider_identity:
-      name: provider_identity
-      in: query
-      schema:
-        type: string
-        example: any_string
-        minLength: 1
-        maxLength: 255
-        nullable: true
     WorkspaceUserStream_invite_only:
       name: invite_only
       in: query
@@ -6070,15 +6001,6 @@ components:
         example: any_string
         maxLength: 73
         nullable: true
-    WorkspaceUserStream_avatar:
-      in: query
-      name: avatar
-      schema:
-        example: any_string
-        maxLength: 46
-        nullable: true
-        readOnly: true
-        type: string
     WorkspaceUserStream_color:
       name: color
       in: query
@@ -6087,6 +6009,15 @@ components:
         example: 8388607
         minimum: 0
         maximum: 16777215
+    WorkspaceUserStream_avatar:
+      name: avatar
+      in: query
+      schema:
+        type: string
+        example: any_string
+        maxLength: 2048
+        readOnly: true
+        nullable: true
     WorkspaceUserStream_last_message_uuid:
       name: last_message_uuid
       in: query
@@ -6563,7 +6494,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -6607,7 +6539,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -6705,7 +6638,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -6767,7 +6701,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -6785,13 +6720,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -6841,7 +6777,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -6941,13 +6878,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -7008,7 +6946,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: integer
                 minimum: 0
@@ -7167,7 +7106,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7185,13 +7125,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -7247,7 +7188,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: integer
                 minimum: 0
@@ -7316,13 +7258,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -7377,7 +7320,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7521,7 +7465,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7539,18 +7484,20 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
         x-ra-filter-fields:
         - attachment_urns
+        - attachments_not_loaded
         - bcc_addresses
         - cc_addresses
         - created_at
@@ -7585,6 +7532,7 @@ paths:
       - $ref: '#/components/parameters/MailDraft_from_address'
       - $ref: '#/components/parameters/MailDraft_reply_to_uuid'
       - $ref: '#/components/parameters/MailDraft_subject'
+      - $ref: '#/components/parameters/MailDraft_attachments_not_loaded'
       - $ref: '#/components/parameters/MailDraft_sent_at'
       - $ref: '#/components/parameters/MailDraft_read'
       - $ref: '#/components/parameters/MailDraft_starred'
@@ -7622,7 +7570,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7730,9 +7679,22 @@ paths:
         default:
           $ref: '#/components/responses/Error'
       operationId: Send_v1_mail_drafts_MailDraftUuid_actions_send_invoke
+      requestBody:
+        description: Optional draft revision precondition
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expected_updated_at:
+                  type: string
+                  format: date-time
       security:
       - bearerAuth: []
-      description: Atomically publish a queued message and record one durable send intent.
+      description: Atomically publish a queued message and record one durable send
+        intent.
   /v1/mail/folders/:
     get:
       summary: Get MailFolders
@@ -7742,13 +7704,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -7804,7 +7767,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7904,18 +7868,20 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
         x-ra-filter-fields:
         - attachment_urns
+        - attachments_not_loaded
         - bcc_addresses
         - cc_addresses
         - created_at
@@ -7950,6 +7916,7 @@ paths:
       - $ref: '#/components/parameters/MailMessage_from_address'
       - $ref: '#/components/parameters/MailMessage_reply_to_uuid'
       - $ref: '#/components/parameters/MailMessage_subject'
+      - $ref: '#/components/parameters/MailMessage_attachments_not_loaded'
       - $ref: '#/components/parameters/MailMessage_sent_at'
       - $ref: '#/components/parameters/MailMessage_read'
       - $ref: '#/components/parameters/MailMessage_starred'
@@ -7987,7 +7954,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -8247,7 +8215,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -8270,8 +8239,8 @@ paths:
           minimum: 0
       - name: page_marker
         in: query
-        description: UUID of the last draft from the previous page in the same owner and filter
-          scope.
+        description: UUID of the last draft from the previous page in the same owner
+          and filter scope.
         schema:
           type: string
           format: uuid
@@ -8314,7 +8283,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: UUID continuation marker. Present only when another message exists.
+              description: UUID continuation marker. Present only when another message
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -8323,9 +8293,9 @@ paths:
       operationId: Filter_v1_messenger_drafts
       security:
       - bearerAuth: []
-      description: Drafts are PostgreSQL-only client state. This operation emits no Workspace
-        events, websocket or desktop notifications, or messages. Other clients observe changes
-        after reload or an explicit API refetch.
+      description: Drafts are PostgreSQL-only client state. This operation emits no
+        Workspace events, websocket or desktop notifications, or messages. Other clients
+        observe changes after reload or an explicit API refetch.
     post:
       summary: Create WorkspaceDraft
       tags:
@@ -8413,9 +8383,9 @@ paths:
                       maxLength: 40000
       security:
       - bearerAuth: []
-      description: Drafts are PostgreSQL-only client state. This operation emits no Workspace
-        events, websocket or desktop notifications, or messages. Other clients observe changes
-        after reload or an explicit API refetch.
+      description: Drafts are PostgreSQL-only client state. This operation emits no
+        Workspace events, websocket or desktop notifications, or messages. Other clients
+        observe changes after reload or an explicit API refetch.
   /v1/messenger/drafts/{WorkspaceDraftUuid}:
     get:
       summary: Get WorkspaceDraft
@@ -8441,9 +8411,9 @@ paths:
       operationId: Get_v1_messenger_drafts_WorkspaceDraftUuid
       security:
       - bearerAuth: []
-      description: Drafts are PostgreSQL-only client state. This operation emits no Workspace
-        events, websocket or desktop notifications, or messages. Other clients observe changes
-        after reload or an explicit API refetch.
+      description: Drafts are PostgreSQL-only client state. This operation emits no
+        Workspace events, websocket or desktop notifications, or messages. Other clients
+        observe changes after reload or an explicit API refetch.
     put:
       summary: Update WorkspaceDraft
       tags:
@@ -8530,9 +8500,9 @@ paths:
                       maxLength: 40000
       security:
       - bearerAuth: []
-      description: Drafts are PostgreSQL-only client state. This operation emits no Workspace
-        events, websocket or desktop notifications, or messages. Other clients observe changes
-        after reload or an explicit API refetch.
+      description: Drafts are PostgreSQL-only client state. This operation emits no
+        Workspace events, websocket or desktop notifications, or messages. Other clients
+        observe changes after reload or an explicit API refetch.
     delete:
       summary: Delete WorkspaceDraft
       tags:
@@ -8583,9 +8553,9 @@ paths:
       operationId: Delete_v1_messenger_drafts_WorkspaceDraftUuid
       security:
       - bearerAuth: []
-      description: Drafts are PostgreSQL-only client state. This operation emits no Workspace
-        events, websocket or desktop notifications, or messages. Other clients observe changes
-        after reload or an explicit API refetch.
+      description: Drafts are PostgreSQL-only client state. This operation emits no
+        Workspace events, websocket or desktop notifications, or messages. Other clients
+        observe changes after reload or an explicit API refetch.
   /v1/messenger/external_accounts/:
     get:
       summary: Get ExternalAccounts
@@ -8595,13 +8565,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -8656,7 +8627,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -8761,13 +8733,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -8779,11 +8752,7 @@ paths:
         - hash
         - name
         - project_id
-        - provider_identity
-        - provider_uuid
         - size_bytes
-        - source_name
-        - status
         - storage_id
         - storage_object_id
         - storage_type
@@ -8791,10 +8760,6 @@ paths:
         - updated_at
         - user_uuid
         - uuid
-      - $ref: '#/components/parameters/WorkspaceFile_status'
-      - $ref: '#/components/parameters/WorkspaceFile_source_name'
-      - $ref: '#/components/parameters/WorkspaceFile_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceFile_provider_identity'
       - $ref: '#/components/parameters/WorkspaceFile_uuid'
       - $ref: '#/components/parameters/WorkspaceFile_project_id'
       - $ref: '#/components/parameters/WorkspaceFile_name'
@@ -8837,7 +8802,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -8903,8 +8869,8 @@ paths:
                   format: uuid
                   type: string
                 acl:
-                  description: JSON ACL object. Use owner for a private mail attachment or
-                    public for a realm-wide file.
+                  description: JSON ACL object. Use owner for a private mail attachment
+                    or public for a realm-wide file.
                   pattern: ^\s*\{\s*"mode"\s*:\s*"(?:owner|public)"\s*\}\s*$
                   type: string
                 name:
@@ -9010,13 +8976,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -9074,7 +9041,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -9211,13 +9179,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -9268,7 +9237,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -9406,13 +9376,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -9421,17 +9392,9 @@ paths:
         - emoji_name
         - message_uuid
         - project_id
-        - provider_identity
-        - provider_uuid
-        - source_name
-        - status
         - updated_at
         - user_uuid
         - uuid
-      - $ref: '#/components/parameters/WorkspaceMessageReactions_status'
-      - $ref: '#/components/parameters/WorkspaceMessageReactions_source_name'
-      - $ref: '#/components/parameters/WorkspaceMessageReactions_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceMessageReactions_provider_identity'
       - $ref: '#/components/parameters/WorkspaceMessageReactions_uuid'
       - $ref: '#/components/parameters/WorkspaceMessageReactions_project_id'
       - $ref: '#/components/parameters/WorkspaceMessageReactions_created_at'
@@ -9466,7 +9429,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -9541,13 +9505,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -9560,14 +9525,10 @@ paths:
         - pinned
         - poll_state
         - project_id
-        - provider_identity
-        - provider_uuid
         - reaction_users
         - reactions
         - read
-        - source_name
         - starred
-        - status
         - stream_uuid
         - topic_uuid
         - updated_at
@@ -9578,10 +9539,6 @@ paths:
       - $ref: '#/components/parameters/WorkspaceUserMessage_project_id'
       - $ref: '#/components/parameters/WorkspaceUserMessage_created_at'
       - $ref: '#/components/parameters/WorkspaceUserMessage_updated_at'
-      - $ref: '#/components/parameters/WorkspaceUserMessage_status'
-      - $ref: '#/components/parameters/WorkspaceUserMessage_source_name'
-      - $ref: '#/components/parameters/WorkspaceUserMessage_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceUserMessage_provider_identity'
       - $ref: '#/components/parameters/WorkspaceUserMessage_stream_uuid'
       - $ref: '#/components/parameters/WorkspaceUserMessage_topic_uuid'
       - $ref: '#/components/parameters/WorkspaceUserMessage_author_uuid'
@@ -9631,7 +9588,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: UUID continuation marker. Present only when another message exists.
+              description: UUID continuation marker. Present only when another message
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -9911,20 +9869,19 @@ paths:
                     - allow_revote
                     - results_visibility
                     additionalProperties: false
-                  description: Fixed message payload selected by kind. Only markdown is interpreted
-                    as Markdown and used for mentions and summaries. Other kinds remain opaque
-                    in history and realtime.
+                  description: Fixed message payload selected by kind. Only markdown
+                    is interpreted as Markdown and used for mentions and summaries.
+                    Other kinds remain opaque in history and realtime.
               required:
               - stream_uuid
               - payload
       security:
       - bearerAuth: []
-      description: Send a message; an absent or null topic_uuid selects the stream's default
-        topic. Creating a new poll requires an unencrypted native or Zulip stream. An e2ee
-        payload is forbidden for a shared Zulip stream. Only the owner role may send key_announced;
-        saving the message and updating current_encryption_key_uuid is atomic. Old e2ee key
-        UUIDs are accepted. The backend does not validate Base64, encrypt, or store plaintext
-        private or symmetric keys.
+      description: Send a message; an absent or null topic_uuid selects the stream's
+        default topic. Creating a new poll requires an unencrypted stream. Only the
+        owner role may send key_announced; saving the message and updating current_encryption_key_uuid
+        is atomic. Old e2ee key UUIDs are accepted. The backend does not validate
+        Base64, encrypt, or store plaintext private or symmetric keys.
   /v1/messenger/messages/{WorkspaceUserMessageUuid}:
     get:
       summary: Get WorkspaceUserMessage
@@ -10104,16 +10061,15 @@ paths:
                     - sender_device_id
                     - recipient_device_id
                     additionalProperties: false
-                  description: Fixed message payload selected by kind. Only markdown is interpreted
-                    as Markdown and used for mentions and summaries. Other kinds remain opaque
-                    in history and realtime.
+                  description: Fixed message payload selected by kind. Only markdown
+                    is interpreted as Markdown and used for mentions and summaries.
+                    Other kinds remain opaque in history and realtime.
               required:
               - payload
       security:
       - bearerAuth: []
-      description: Replace a message payload as its author. PUT cannot create or edit poll
-        or key_announced messages. e2ee is rejected if any placement of the canonical message
-        belongs to a shared Zulip stream.
+      description: Replace a message payload as its author. PUT cannot create or edit
+        poll or key_announced messages.
     delete:
       summary: Delete WorkspaceUserMessage
       tags:
@@ -10159,8 +10115,8 @@ paths:
         schema:
           type: string
           format: uuid
-        description: Exclusive UUID boundary, including when that user has withdrawn their
-          vote.
+        description: Exclusive UUID boundary, including when that user has withdrawn
+          their vote.
       responses:
         200:
           description: PollVoter_Filter
@@ -10176,7 +10132,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -10191,8 +10148,8 @@ paths:
       operationId: Filter_v1_messenger_messages_WorkspaceUserMessageUuid_poll_voters
       security:
       - bearerAuth: []
-      description: List voters of one option in an accessible non-anonymous poll in ascending
-        user UUID order.
+      description: List voters of one option in an accessible non-anonymous poll in
+        ascending user UUID order.
   /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/add_poll_option/invoke:
     post:
       summary: Add_poll_option WorkspaceUserMessage
@@ -10214,7 +10171,8 @@ paths:
         404:
           description: The message is unavailable.
         409:
-          description: The poll is closed or its configuration does not allow this change.
+          description: The poll is closed or its configuration does not allow this
+            change.
         default:
           $ref: '#/components/responses/Error'
       operationId: Add_poll_option_v1_messenger_messages_WorkspaceUserMessageUuid_actions_add_poll_option_invoke
@@ -10272,7 +10230,8 @@ paths:
         404:
           description: The message is unavailable.
         409:
-          description: The poll is closed or its configuration does not allow this change.
+          description: The poll is closed or its configuration does not allow this
+            change.
         default:
           $ref: '#/components/responses/Error'
       operationId: Close_poll_v1_messenger_messages_WorkspaceUserMessageUuid_actions_close_poll_invoke
@@ -10315,6 +10274,37 @@ paths:
                   message:
                     type: string
       operationId: Read_v1_messenger_messages_WorkspaceUserMessageUuid_actions_read_invoke
+      security:
+      - bearerAuth: []
+  /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/read_up_to/invoke:
+    post:
+      summary: Read_up_to WorkspaceUserMessage
+      tags:
+      - WorkspaceUserMessage
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceUserMessageUuid'
+      responses:
+        200:
+          description: WorkspaceUserTopic_Get
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceUserTopic_Get'
+        default:
+          $ref: '#/components/responses/Error'
+        403:
+          description: The stream role cannot update summary configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - message
+                additionalProperties: true
+                properties:
+                  message:
+                    type: string
+      operationId: Read_up_to_v1_messenger_messages_WorkspaceUserMessageUuid_actions_read_up_to_invoke
       security:
       - bearerAuth: []
   /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/report/invoke:
@@ -10393,37 +10383,6 @@ paths:
               - report_uuid
               - reason
               additionalProperties: false
-      security:
-      - bearerAuth: []
-  /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/read_up_to/invoke:
-    post:
-      summary: Read_up_to WorkspaceUserMessage
-      tags:
-      - WorkspaceUserMessage
-      parameters:
-      - $ref: '#/components/parameters/WorkspaceUserMessageUuid'
-      responses:
-        200:
-          description: WorkspaceUserTopic_Get
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkspaceUserTopic_Get'
-        default:
-          $ref: '#/components/responses/Error'
-        403:
-          description: The stream role cannot update summary configuration.
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                - message
-                additionalProperties: true
-                properties:
-                  message:
-                    type: string
-      operationId: Read_up_to_v1_messenger_messages_WorkspaceUserMessageUuid_actions_read_up_to_invoke
       security:
       - bearerAuth: []
   /v1/messenger/messages/{WorkspaceUserMessageUuid}/actions/star/invoke:
@@ -10509,7 +10468,8 @@ paths:
         404:
           description: The message is unavailable.
         409:
-          description: The poll is closed or its configuration does not allow this change.
+          description: The poll is closed or its configuration does not allow this
+            change.
         default:
           $ref: '#/components/responses/Error'
       operationId: Update_settings_v1_messenger_messages_WorkspaceUserMessageUuid_actions_update_settings_invoke
@@ -10562,7 +10522,8 @@ paths:
         404:
           description: The message is unavailable.
         409:
-          description: The poll is closed or its configuration does not allow this change.
+          description: The poll is closed or its configuration does not allow this
+            change.
         default:
           $ref: '#/components/responses/Error'
       operationId: Vote_v1_messenger_messages_WorkspaceUserMessageUuid_actions_vote_invoke
@@ -10591,6 +10552,108 @@ paths:
               - question_uuid
               - option_uuid
               - selected
+  /v1/messenger/stickers/:
+    get:
+      operationId: ListStickers
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+          maxLength: 200
+      - name: favorite
+        in: query
+        schema:
+          type: boolean
+          default: false
+      - name: uuid
+        in: query
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+      - name: category
+        in: query
+        schema:
+          type: string
+          enum:
+          - gif
+          - sticker
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - gif
+          - webp
+          - png
+      - name: page_limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_marker
+        in: query
+        description: Opaque base64url continuation marker.
+        schema:
+          type: string
+      - name: If-None-Match
+        in: header
+        schema:
+          type: string
+      responses:
+        200:
+          description: Sticker catalog page.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            X-Pagination-Limit:
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              schema:
+                type: string
+              description: Opaque continuation marker, when another page exists.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StickerCard'
+        400:
+          description: Invalid catalog query or continuation marker.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        304:
+          description: The private catalog representation is unchanged.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            X-Pagination-Limit:
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              schema:
+                type: string
+              description: Opaque continuation marker, when another page exists.
   /v1/messenger/stream_bindings/:
     get:
       summary: Get WorkspaceStreamBindings
@@ -10600,13 +10663,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -10615,20 +10679,12 @@ paths:
         - notification_mode
         - notification_updated_at
         - project_id
-        - provider_identity
-        - provider_uuid
         - role
-        - source_name
-        - status
         - stream_uuid
         - updated_at
         - user_uuid
         - uuid
         - who_uuid
-      - $ref: '#/components/parameters/WorkspaceStreamBinding_status'
-      - $ref: '#/components/parameters/WorkspaceStreamBinding_source_name'
-      - $ref: '#/components/parameters/WorkspaceStreamBinding_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceStreamBinding_provider_identity'
       - $ref: '#/components/parameters/WorkspaceStreamBinding_uuid'
       - $ref: '#/components/parameters/WorkspaceStreamBinding_project_id'
       - $ref: '#/components/parameters/WorkspaceStreamBinding_created_at'
@@ -10666,7 +10722,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -10742,13 +10799,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -10763,10 +10821,6 @@ paths:
         - notification_mode
         - passive_unread_count
         - project_id
-        - provider_identity
-        - provider_uuid
-        - source_name
-        - status
         - stream_uuid
         - summary
         - summary_enabled
@@ -10783,10 +10837,6 @@ paths:
       - $ref: '#/components/parameters/WorkspaceUserTopic_project_id'
       - $ref: '#/components/parameters/WorkspaceUserTopic_created_at'
       - $ref: '#/components/parameters/WorkspaceUserTopic_updated_at'
-      - $ref: '#/components/parameters/WorkspaceUserTopic_status'
-      - $ref: '#/components/parameters/WorkspaceUserTopic_source_name'
-      - $ref: '#/components/parameters/WorkspaceUserTopic_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceUserTopic_provider_identity'
       - $ref: '#/components/parameters/WorkspaceUserTopic_name'
       - $ref: '#/components/parameters/WorkspaceUserTopic_stream_uuid'
       - $ref: '#/components/parameters/WorkspaceUserTopic_color'
@@ -10830,7 +10880,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -11123,9 +11174,9 @@ paths:
       operationId: Set_summary_prompt_v1_messenger_stream_topics_WorkspaceUserTopicUuid_actions_set_summary_prompt_invoke
       security:
       - bearerAuth: []
-      description: Update topic-specific summary configuration. A null prompt restores the
-        default; summary_enabled controls whether the worker may refresh this topic. The caller
-        must be a stream owner or administrator.
+      description: Update topic-specific summary configuration. A null prompt restores
+        the default; summary_enabled controls whether the worker may refresh this
+        topic. The caller must be a stream owner or administrator.
       requestBody:
         required: true
         content:
@@ -11148,8 +11199,8 @@ paths:
                   - medium
                   - high
                   nullable: true
-                  description: Per-summary reasoning choice. Off explicitly disables reasoning;
-                    null omits the provider option.
+                  description: Per-summary reasoning choice. Off explicitly disables
+                    reasoning; null omits the provider option.
                 summary_enabled:
                   type: boolean
               minProperties: 1
@@ -11193,13 +11244,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -11207,6 +11259,7 @@ paths:
         - active_unread_count
         - allow_key_sharing_by_holders
         - announce
+        - avatar
         - color
         - created_at
         - current_encryption_key_uuid
@@ -11224,16 +11277,11 @@ paths:
         - private
         - private_index
         - project_id
-        - provider_identity
-        - provider_uuid
         - role
-        - source_name
-        - status
         - unread_count
         - updated_at
         - user_uuid
         - uuid
-      - $ref: '#/components/parameters/WorkspaceUserStream_status'
       - $ref: '#/components/parameters/WorkspaceUserStream_uuid'
       - $ref: '#/components/parameters/WorkspaceUserStream_user_uuid'
       - $ref: '#/components/parameters/WorkspaceUserStream_name'
@@ -11250,9 +11298,6 @@ paths:
       - $ref: '#/components/parameters/WorkspaceUserStream_unread_count'
       - $ref: '#/components/parameters/WorkspaceUserStream_active_unread_count'
       - $ref: '#/components/parameters/WorkspaceUserStream_passive_unread_count'
-      - $ref: '#/components/parameters/WorkspaceUserStream_source_name'
-      - $ref: '#/components/parameters/WorkspaceUserStream_provider_uuid'
-      - $ref: '#/components/parameters/WorkspaceUserStream_provider_identity'
       - $ref: '#/components/parameters/WorkspaceUserStream_invite_only'
       - $ref: '#/components/parameters/WorkspaceUserStream_announce'
       - $ref: '#/components/parameters/WorkspaceUserStream_private'
@@ -11260,6 +11305,7 @@ paths:
       - $ref: '#/components/parameters/WorkspaceUserStream_direct_user_uuid'
       - $ref: '#/components/parameters/WorkspaceUserStream_private_index'
       - $ref: '#/components/parameters/WorkspaceUserStream_color'
+      - $ref: '#/components/parameters/WorkspaceUserStream_avatar'
       - $ref: '#/components/parameters/WorkspaceUserStream_last_message_uuid'
       - $ref: '#/components/parameters/WorkspaceUserStream_default_topic_uuid'
       - name: page_limit
@@ -11289,7 +11335,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -11336,12 +11383,6 @@ paths:
                   example: any_string
                   maxLength: 10000
                   default: ''
-                source_name:
-                  type: string
-                  enum:
-                  - native
-                  example: native
-                  default: native
                 invite_only:
                   type: boolean
                   example: true
@@ -11368,16 +11409,23 @@ paths:
                   type: boolean
                   example: true
                   default: false
-                  description: Shared stream encryption flag, immutable after creation. Zulip
-                    streams cannot enable encryption.
+                  description: 'Shared stream encryption flag, immutable after creation. '
                 current_encryption_key_uuid:
                   type: string
                   example: 00000000-0000-0000-0000-000000000000
                   format: uuid
                   nullable: true
-                  description: Current symmetric key UUID, or null before a key is set. Changes
-                    only through an owner key_announced message; no stream key material is
-                    stored.
+                  description: Current symmetric key UUID, or null before a key is
+                    set. Changes only through an owner key_announced message; no stream
+                    key material is stored.
+                source_name:
+                  type: string
+                  enum:
+                  - native
+                  deprecated: true
+                  writeOnly: true
+                  description: Ignored on creation for older Android clients. Omit
+                    in new requests.
               required:
               - name
               oneOf:
@@ -11403,9 +11451,9 @@ paths:
                     nullable: false
       security:
       - bearerAuth: []
-      description: Create a native stream. encryption defaults to false and cannot change
-        after creation. True requires current_encryption_key_uuid; false accepts only an absent
-        or null key UUID. Zulip streams are provider-managed and cannot enable encryption.
+      description: Create a native stream. encryption defaults to false and cannot
+        change after creation. True requires current_encryption_key_uuid; false accepts
+        only an absent or null key UUID.
   /v1/messenger/streams/{WorkspaceUserStreamUuid}:
     get:
       summary: Get WorkspaceUserStream
@@ -11480,14 +11528,14 @@ paths:
                   example: true
                   default: false
                   description: Client key sharing policy. When true, any stream participant
-                    holding the requested key may share it. Only the stream owner may change
-                    this setting.
+                    holding the requested key may share it. Only the stream owner
+                    may change this setting.
               minProperties: 1
       security:
       - bearerAuth: []
-      description: Update stream metadata. encryption and current_encryption_key_uuid are
-        forbidden, including unchanged values. Only an owner key_announced message may change
-        the current key UUID. Only the stream owner can update allow_key_sharing_by_holders.
+      description: Update stream metadata. encryption and current_encryption_key_uuid
+        are forbidden, including unchanged values. Only an owner key_announced message
+        may change the current key UUID. Only the stream owner can update allow_key_sharing_by_holders.
     delete:
       summary: Delete WorkspaceUserStream
       tags:
@@ -11566,36 +11614,50 @@ paths:
       - bearerAuth: []
   /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/avatar_reset/invoke:
     post:
-      operationId: Avatar_reset_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_reset_invoke
+      summary: Reset a channel avatar
+      tags:
+      - WorkspaceUserStream
       parameters:
       - $ref: '#/components/parameters/WorkspaceUserStreamUuid'
-      requestBody:
-        content:
-          application/json:
-            schema:
-              additionalProperties: false
-              type: object
-        required: true
       responses:
-        '200':
+        200:
+          description: WorkspaceUserStream_Get
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceUserStream_Get'
-          description: WorkspaceUserStream_Get
         default:
           $ref: '#/components/responses/Error'
+      operationId: Avatar_reset_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_reset_invoke
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+        required: true
       security:
       - bearerAuth: []
-      summary: Reset a channel avatar
-      tags:
-      - WorkspaceUserStream
   /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/avatar_upload/invoke:
     post:
-      operationId: Avatar_upload_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_upload_invoke
+      summary: Upload or replace a channel avatar
+      tags:
+      - WorkspaceUserStream
       parameters:
       - $ref: '#/components/parameters/WorkspaceUserStreamUuid'
+      responses:
+        200:
+          description: WorkspaceUserStream_Get
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceUserStream_Get'
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Avatar_upload_v1_messenger_streams_WorkspaceUserStreamUuid_actions_avatar_upload_invoke
       requestBody:
+        description: Upload a channel avatar
+        required: true
         content:
           multipart/form-data:
             schema:
@@ -11603,25 +11665,11 @@ paths:
                 file:
                   format: binary
                   type: string
+              type: object
               required:
               - file
-              type: object
-        description: Upload a channel avatar
-        required: true
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkspaceUserStream_Get'
-          description: WorkspaceUserStream_Get
-        default:
-          $ref: '#/components/responses/Error'
       security:
       - bearerAuth: []
-      summary: Upload or replace a channel avatar
-      tags:
-      - WorkspaceUserStream
   /v1/messenger/streams/{WorkspaceUserStreamUuid}/actions/notifications/invoke:
     post:
       summary: Notifications WorkspaceUserStream
@@ -11814,7 +11862,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -11823,8 +11872,8 @@ paths:
       operationId: Filter_v1_messenger_topic_summary_endpoints
       security:
       - bearerAuth: []
-      description: List global endpoints in deterministic priority and UUID order. Requires
-        workspace.topic_summary_endpoint.manage.
+      description: List global endpoints in deterministic priority and UUID order.
+        Requires workspace.topic_summary_endpoint.manage.
     post:
       summary: Create WorkspaceLLMEndpoint
       tags:
@@ -11909,7 +11958,8 @@ paths:
                   minLength: 1
                   maxLength: 8192
                   writeOnly: true
-                  description: Stored encrypted by the server and never returned by any API.
+                  description: Stored encrypted by the server and never returned by
+                    any API.
               required:
               - uuid
               - name
@@ -12021,11 +12071,13 @@ paths:
                   minLength: 1
                   maxLength: 8192
                   writeOnly: true
-                  description: Stored encrypted by the server and never returned by any API.
+                  description: Stored encrypted by the server and never returned by
+                    any API.
               minProperties: 1
       security:
       - bearerAuth: []
-      description: Update, enable, disable, or reprioritize a global endpoint. Requires workspace.topic_summary_endpoint.manage.
+      description: Update, enable, disable, or reprioritize a global endpoint. Requires
+        workspace.topic_summary_endpoint.manage.
     delete:
       summary: Delete WorkspaceLLMEndpoint
       tags:
@@ -12106,8 +12158,8 @@ paths:
               - project_enabled
       security:
       - bearerAuth: []
-      description: Set both topic summarization gates. The worker runs only when both are
-        enabled. Requires workspace.topic_summary_settings.manage.
+      description: Set both topic summarization gates. The worker runs only when both
+        are enabled. Requires workspace.topic_summary_settings.manage.
   /v1/messenger/users/:
     get:
       summary: Get WorkspaceUsers
@@ -12117,13 +12169,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -12183,7 +12236,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -12560,7 +12614,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -12597,13 +12652,14 @@ paths:
       - name: q
         in: query
         required: false
-        description: "Filter expression (a subset of AIP-160). Combines with the field\nparameters,\
-          \ which stay the typed way to ask for equality.\n\n    name = \"vm1\" AND size >\
-          \ 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT (state = error) AND\
-          \ created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators: `=` `!=` `<` `<=` `>` `>=`,\
-          \ `:` (an array holds the element,\nor with `*` that the field is set), `AND` `OR`\
-          \ `NOT`, parentheses.\nThe keywords are uppercase, and `OR` binds tighter than `AND`.\
-          \ Values\ncarrying `:`, `.` or spaces must be quoted."
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -12663,7 +12719,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -12785,6 +12842,294 @@ paths:
       operationId: Presence_v1_users_WorkspaceUserUuid_actions_presence_invoke
       security:
       - bearerAuth: []
+  /v1/messenger/stickers/{sticker_uuid}:
+    get:
+      operationId: GetSticker
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Public sticker card.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StickerCard'
+        400:
+          description: Invalid sticker UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker is not available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+    put:
+      operationId: UpdateSticker
+      security:
+      - bearerAuth: []
+      x-required-permission: workspace.sticker_catalog.manage
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                alt_text:
+                  type: string
+                  maxLength: 500
+                emoji:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                tags:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                category:
+                  type: string
+                  enum:
+                  - gif
+                  - sticker
+      responses:
+        200:
+          description: Public sticker card.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StickerCard'
+        400:
+          description: Invalid sticker UUID or request body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        403:
+          description: Sticker catalog management is forbidden.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+    delete:
+      operationId: DeleteSticker
+      security:
+      - bearerAuth: []
+      x-required-permission: workspace.sticker_catalog.manage
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        204:
+          description: Sticker deleted.
+        400:
+          description: Invalid sticker UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        403:
+          description: Sticker catalog management is forbidden.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+  /v1/messenger/stickers/{sticker_uuid}/actions/download:
+    get:
+      operationId: DownloadSticker
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: If-None-Match
+        in: header
+        schema:
+          type: string
+      responses:
+        200:
+          description: Raw sticker media bytes.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            image/gif:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        304:
+          description: Media is unchanged and still downloadable.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+        400:
+          description: Invalid sticker UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker or media object is not available.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+  /v1/messenger/stickers/{sticker_uuid}/actions/star/invoke:
+    post:
+      operationId: StarSticker
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Success.
+        400:
+          description: Invalid sticker UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+  /v1/messenger/stickers/{sticker_uuid}/actions/unstar/invoke:
+    post:
+      operationId: UnstarSticker
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: sticker_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Success.
+        400:
+          description: Invalid sticker UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Sticker was not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+  /v1/messenger/stickers/actions/import_archive/invoke:
+    post:
+      operationId: ImportStickerArchive
+      security:
+      - bearerAuth: []
+      x-required-permission: workspace.sticker_catalog.manage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                archive:
+                  type: string
+                  format: binary
+              required:
+              - archive
+      responses:
+        200:
+          description: Archive import result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StickerImportResult'
+        400:
+          description: Invalid sticker archive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        403:
+          description: Sticker catalog management is forbidden.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
 servers:
 - url: http://localhost
   description: ''
@@ -12823,6 +13168,8 @@ tags:
 - name: PollVoter
   description: ''
 - name: WorkspaceUserMessage
+  description: ''
+- name: Sticker
   description: ''
 - name: WorkspaceStreamBinding
   description: ''

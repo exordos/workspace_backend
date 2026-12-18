@@ -1,5 +1,8 @@
 # Workspace v1 API
 
+> Миграция `0320` убирает синхронизацию чатов и поля происхождения. Примеры с провайдерами ниже оставлены для истории. Остальные разделы API продолжают действовать.
+> [Актуальный OpenAPI](../public_workspace_api.yaml) · [Порядок обновления](../workspace_v5_upgrade.md)
+
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,

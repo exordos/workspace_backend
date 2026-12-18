@@ -360,17 +360,17 @@ def test_encrypted_retry_retains_membership_fence(
         assert client.send_event.call_args.args[0].event_data.body == captured
 
 
-def test_history_recount_is_silent(api, workspace_api, db):
+def test_silent_recount_does_not_send_a_topic_push(api, workspace_api, db):
     _, user, _, _ = prepared_message(api, workspace_api, db)
     db.execute("DELETE FROM gcl_sdk_events")
-    try:
-        db.execute("SET workspace.zulip_history='on'")
-        db.execute(
-            "DELETE FROM messenger_user_message_unreads WHERE project_id=%s AND user_uuid=%s",
-            (api.project_id, user),
-        )
-    finally:
-        db.execute("RESET workspace.zulip_history")
+    db.execute(
+        "DELETE FROM messenger_user_message_unreads WHERE project_id=%s AND user_uuid=%s",
+        (api.project_id, user),
+    )
+    db.execute(
+        "UPDATE messenger_counter_updates SET publish_updates=false WHERE project_id=%s AND user_uuid=%s",
+        (api.project_id, user),
+    )
     drain(db)
     assert queued(db, user, internal=True) == []
     assert expand() == []

@@ -180,7 +180,7 @@ def test_stream_name_migration_refuses_to_change_delegated_grant_chains(
 def test_stream_api_name_limit_and_round_trip(api, length):
     name = "\N{CYRILLIC SMALL LETTER YA}" * length
     path = "/v1/messenger/streams/"
-    response = api.post(path, json={"name": name, "source_name": "native"})
+    response = api.post(path, json={"name": name})
     if length > 2048:
         assert response.status_code == 400, response.text
         return

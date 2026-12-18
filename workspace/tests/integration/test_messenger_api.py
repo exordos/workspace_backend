@@ -2049,11 +2049,13 @@ def test_stream_create_writes_realtime_event(api, db):
     assert payload["default_topic_uuid"] == stream["default_topic_uuid"]
     assert 0 <= stream["color"] <= 0xFFFFFF
     assert payload["color"] == stream["color"]
-    assert payload["source_name"] == "native"
-    assert "source" not in payload
-    assert payload["provider_uuid"] is None
-    assert payload["provider_identity"] is None
-    assert payload["status"] == "active"
+    assert not {
+        "source",
+        "source_name",
+        "provider_uuid",
+        "provider_identity",
+        "status",
+    }.intersection(payload)
 
     event = messenger_events.event_row_to_messenger_event(
         {
@@ -2358,7 +2360,6 @@ def test_private_stream_creation_without_peer_is_rejected(api, db, peer):
             "uuid": str(stream_uuid),
             "name": "Invalid private stream",
             "private": True,
-            "source_name": "native",
             **peer,
         },
     )
@@ -2457,11 +2458,13 @@ def test_direct_stream_create_is_idempotent_and_creates_owner_bindings(api, db):
     unchanged_stream = unchanged_resp.json()
 
     assert second_stream["uuid"] == first_stream["uuid"]
-    assert unchanged_stream["source_name"] == "native"
-    assert "source" not in unchanged_stream
-    assert unchanged_stream["provider_uuid"] is None
-    assert unchanged_stream["provider_identity"] is None
-    assert unchanged_stream["status"] == "active"
+    assert not {
+        "source",
+        "source_name",
+        "provider_uuid",
+        "provider_identity",
+        "status",
+    }.intersection(unchanged_stream)
     assert unchanged_stream["private"] is True
     assert first_stream["private"] is True
     assert first_stream["direct_user_uuid"] == str(direct_user_uuid)
@@ -5973,10 +5976,20 @@ def test_message_create_writes_compact_read_state_and_visible_events(
     # current HTTP resource shape omits that retired property.
     assert {
         key: value for key, value in packed_author_payload.items() if key != "kind"
-    } == {**message, "uuid": public_message_uuid, "source": {"kind": "native"}}
+    } == {
+        **message,
+        "uuid": public_message_uuid,
+        "source_name": "native",
+        "source": {"kind": "native"},
+    }
     assert {
         key: value for key, value in packed_other_payload.items() if key != "kind"
-    } == {**other_message, "uuid": public_message_uuid, "source": {"kind": "native"}}
+    } == {
+        **other_message,
+        "uuid": public_message_uuid,
+        "source_name": "native",
+        "source": {"kind": "native"},
+    }
 
     author_resp = workspace_api.get(EVENTS, params={"page_limit": 100})
     assert author_resp.status_code == 200, author_resp.text

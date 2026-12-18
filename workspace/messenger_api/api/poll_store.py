@@ -10,7 +10,6 @@ import typing
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.storage.sql import sessions
 
-from workspace.bridges.zulip import poll_conversion
 from workspace.messenger_api import exceptions
 from workspace.messenger_api.dm import base, polls
 
@@ -120,8 +119,7 @@ def mutate(
     # committed payload and check the placement's current audience and role.
     row = session.execute(
         """SELECT c.workspace_content AS payload, m.author_uuid,
-                  m.source_name AS message_source, m.provider_identity, s.provider_uuid,
-                  s.source_name, s.encryption, member.role
+                  s.encryption, member.role
            FROM messenger_messages m
            JOIN messenger_message_contents c ON c.uuid=m.content_uuid
            JOIN messenger_message_placements p ON (p.project_id,p.message_uuid)=(m.project_id,m.uuid)
@@ -136,30 +134,8 @@ def mutate(
     if row is None:
         raise not_found
     payload = row["payload"]
-    if (
-        payload["kind"] != "poll"
-        or row["source_name"] not in {"native", "zulip"}
-        or row["message_source"] != row["source_name"]
-        or row["encryption"]
-    ):
+    if payload["kind"] != "poll" or row["encryption"]:
         raise ra_exc.ValidationErrorException()
-    synchronized = row["source_name"] == "zulip" and poll_conversion.compatible(payload)
-    account = None
-    if synchronized:
-        # Zulip cannot close a widget or restrict who adds options. Keep its
-        # policy stable rather than accepting a change that the other client
-        # would silently ignore.
-        if action in {"close_poll", "update_settings"}:
-            raise exceptions.PollConflictError()
-        account = session.execute(
-            """SELECT uuid,external_account_id FROM m_external_accounts_v2
-               WHERE project_id=%s AND owner_user_uuid=%s AND provider_uuid=%s
-                 AND provider='zulip' AND NOT disabled AND status<>'new'
-                 AND COALESCE(settings->>'api_key','')<>''""",
-            (project_uuid, user_uuid, row["provider_uuid"]),
-        ).fetchone()
-        if account is None:
-            raise exceptions.PollForbiddenError()
     if (
         action in {"close_poll", "update_settings"}
         and row["author_uuid"] != user_uuid
@@ -175,73 +151,13 @@ def mutate(
     now = session.execute("SELECT clock_timestamp() AS value", ()).fetchone()["value"]
     poll = polls.POLL_TYPE.from_simple_type(payload)
     if action == "vote":
-        changed = _vote(
+        _vote(
             session,
             (project_uuid, canonical_uuid, user_uuid, values["question_uuid"]),
             poll,
             values,
             now,
         )
-        retried = None
-        if synchronized and not changed:
-            # Only retry the latest failed write for this option. Successful
-            # and in-flight repetitions must remain no-ops.
-            retried = session.execute(
-                """UPDATE zulip_outgoing_intents intent
-                   SET status='new', request=NULL, error=NULL, next_attempt_at=now()
-                   WHERE id=(
-                       SELECT id FROM zulip_outgoing_intents
-                       WHERE status<>'done' AND project_id=%s
-                         AND entity_type='poll_vote' AND entity_uuid=%s
-                         AND external_account_uuid=%s AND data->>'question_uuid'=%s
-                         AND data->>'option_uuid'=%s
-                       ORDER BY id DESC LIMIT 1
-                   ) AND status='error' AND data->'selected'=%s::jsonb
-                   AND NOT EXISTS (
-                       SELECT 1 FROM zulip_outgoing_intents later
-                       WHERE later.id>intent.id AND later.project_id=intent.project_id
-                         AND later.entity_type=intent.entity_type AND later.entity_uuid=intent.entity_uuid
-                         AND later.external_account_uuid=intent.external_account_uuid
-                         AND later.data->>'question_uuid'=intent.data->>'question_uuid'
-                         AND later.data->>'option_uuid'=intent.data->>'option_uuid'
-                   )
-                   RETURNING id""",
-                (
-                    project_uuid,
-                    canonical_uuid,
-                    account["uuid"],
-                    values["question_uuid"],
-                    values["option_uuid"],
-                    json.dumps(values["selected"]),
-                ),
-            ).fetchone()
-        if synchronized and changed:
-            session.execute(
-                """INSERT INTO zulip_outgoing_intents
-                   (project_id,entity_type,entity_uuid,ordering_key,external_account_uuid,operation,data)
-                   VALUES (%s,'poll_vote',%s,%s,%s,'vote',%s::jsonb)""",
-                (
-                    project_uuid,
-                    canonical_uuid,
-                    f"message:{canonical_uuid}",
-                    account["uuid"],
-                    json.dumps(
-                        {
-                            "message_uuid": str(canonical_uuid),
-                            "actor_uuid": str(user_uuid),
-                            "account_identity": account["external_account_id"],
-                            "remote_identity": row["provider_identity"],
-                            "payload": payload,
-                            **values,
-                        }
-                    ),
-                ),
-            )
-        if synchronized and (changed or retried):
-            session.execute(
-                "UPDATE messenger_messages SET status='new' WHERE project_id=%s AND uuid=%s",
-                (project_uuid, canonical_uuid),
-            )
         return
     if action == "close_poll":
         if not poll.close(now):
@@ -249,18 +165,9 @@ def mutate(
     elif action == "add_poll_option":
         if not poll.append_option(values["question_uuid"], values["option"], now):
             return
-        if synchronized:
-            if not poll_conversion.compatible(polls.POLL_TYPE.to_simple_type(poll)):
-                raise exceptions.PollConflictError()
     elif action == "update_settings":
         if not poll.update_settings(values["settings"], now):
             return
-        # Zulip initializes widgets only when creating a message. Editing a
-        # delivered preview cannot turn that existing message into a widget.
-        if row["source_name"] == "zulip" and poll_conversion.compatible(
-            polls.POLL_TYPE.to_simple_type(poll)
-        ):
-            raise exceptions.PollConflictError()
     else:
         raise ra_exc.ValidationErrorException()
 
