@@ -1,5 +1,8 @@
 # Workspace v1 API
 
+> 迁移 `0320` 移除了聊天同步和来源字段。以下提供商示例仅供历史参考。其余 API 部分继续有效。
+> [当前 OpenAPI](../public_workspace_api.yaml) · [升级指南](../workspace_v5_upgrade.md)
+
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
@@ -740,37 +743,15 @@ Authorization: Bearer <access_token>
 缺少 `default_topic_uuid` 作为 `null`. 持久 `stream.updated` 事件满
 快照并将`default_topic_uuid: null`明确保存.
 
-如果提供`direct_user_uuid`,后端创建一个普通流
-与其他任何文件一样的绑定,角色,主题,事件和文件 ACL 规则
-它们的唯一额外的不变量是`private: true`,
-项目范围流 UUID 对于无序的身份对,和 `owner`
-对于该对的唯一用户.
-通过自行聊天使用重复对 `(user, user)`,
-包含当前用户的确切一个绑定,并返回当前用户
-UUID 在 `direct_user_uuid` 中.重复或同时发送相同的请求
-对于一个对返回现有流. 重复使用对冲突
-源或直接身份字段返回 HTTP `400` 而不是改变或
-默默地忽略了所要求的身份.
+指定 `direct_user_uuid` 后，服务器会创建一个普通流，沿用相同的成员绑定、角色、主题、事件和文件访问规则。
+私聊设置 `private: true`，流的 UUID 由项目和无序用户对唯一确定。每位参与者都获得 `owner` 角色。
+普通私聊有两位参与者。与自己聊天时使用 `(user, user)`，仅创建一个成员绑定，
+`direct_user_uuid` 返回当前用户的 UUID。对同一用户对重复或并发发送请求会返回已有的流。
+身份字段冲突时，API 返回 HTTP `400`。
 
-支持的源载荷:
-
-```json
-{
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null
-}
-```
-
-```json
-{
-  "source_name": "zulip",
-  "provider_uuid": "11111111-1111-5111-8111-111111111111",
-  "provider_identity": "123"
-}
-```
-
-Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
+创建流时请省略 `source_name`。为兼容 Android 1.4.8，普通聊天、私聊和加密聊天暂时都接受
+`"source_name": "native"`。API 在模型验证前丢弃该字段，拒绝其他值以及
+`source`、`provider_uuid` 和 `provider_identity` 字段。流的响应和事件均不包含这些字段。
 
 | 场地 | 类型 | 创建时需要 | 仅供读取 | 描述 |
 | --- | --- | --- | --- | --- |
@@ -788,9 +769,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `unread_count` | 整数 | 不需要 | 是的 | 目前用户的未读数量. |
 | `active_unread_count` | 整数 | 不需要 | 是的 | 根据有效流/topic通知模式,当前用户的未读数值是符合条件的. |
 | `passive_unread_count` | 整数 | 不需要 | 是的 | 现在的用户未读的数量从默化的通知流量. |
-| `source_name` | `native`, `zulip` | 不需要 | 不需要 | 源名;默认为 `native`. |
-| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
-| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | 布尔式 | 不需要 | 不需要 | 只有邀请者可以播放. |
 | `announce` | 布尔式 | 不需要 | 不需要 | 广告流旗. |
 | `direct_user_uuid` | UUID | 有条件 | 仅创建时 | 私有流必填。对方的 UUID；仅在自聊时等于当前用户 UUID。 |
@@ -800,8 +778,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `avatar` | URN 字符串或 `null` | 不需要 | 通过操作管理 | 频道头像引用。通过 Workspace 上传时生成 `urn:image:<file_uuid>`。值为 `null` 时客户端使用占位图。 |
 | `last_message_uuid` | UUID没有`null` | 不需要 | 是的 | 最后的消息在流中,或者是空时是 `null`. |
 | `default_topic_uuid` | UUID没有`null` | 不需要 | 是的 | 当前默认主题 UUID,或者 `null` 当没有默认配置时. |
-| `provider` | 对于一个物体或 `null` | 不需要 | 是的 | 提供商支持流的提供商标志;原生流的 `null`. |
-| `delivery` | 对于一个物体或 `null` | 不需要 | 是的 | 现在的提供者命令交付预测. |
 | `created_at` | 时间 | 不需要 | 是的 | 创造时间. |
 | `updated_at` | 时间 | 不需要 | 是的 | 更新时间. |
 
@@ -811,9 +787,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Engineering",
   "description": "Engineering workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -825,9 +798,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Direct",
   "description": "Private workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -838,9 +808,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Personal notes",
   "description": "",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -852,7 +819,8 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 Native Workspace 不支持私有群聊：每个私有流都必须有非空的 `direct_user_uuid`。
 使用 `private: true` 但未指定对方的创建请求返回 HTTP `400`。
 
-`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
+更新流时无法更改 `direct_user_uuid`、`private` 和 `private_index`。
+`source_name` 的临时兼容规则仅适用于创建流。
 
 流通通知模式请求:
 
@@ -866,10 +834,7 @@ Content-Type: application/json
 }
 ```
 
-本源流突变更新正规状态PostgreSQL及其实时
-要求交易的副作用. 无效的 `provider` 和
-`delivery` 字段描述外部投影和操作状态;
-`null`对于原生流.
+服务器在同一事务中将流的更改写入 PostgreSQL 并将实时事件加入队列。
 
 流读取操作:
 
@@ -911,11 +876,10 @@ Authorization: Bearer <access_token>
 活跃频道的所有者和管理员可以通过 `avatar_upload` 操作上传 PNG、JPEG、GIF 或 WebP。
 请发送大小不超过 25 MiB 的 multipart `file` 字段。使用带空 JSON 对象的
 `avatar_reset` 操作移除头像。两种操作均返回更新后的频道和 HTTP 200。
-编辑仅适用于活跃频道。私聊、个人收藏及从 Zulip 导入的个人和群组私聊均不适用。
+仅可编辑活跃频道。私聊和个人收藏不支持频道头像。
 
-经过身份验证的文件下载会检查当前频道成员身份。Workspace 原生频道和 Zulip 频道
-都适用此规则，包括仅限邀请的频道。加密频道的头像作为服务器可读取的普通元数据存储，
-成员无需对话密钥即可查看。对于 Zulip 频道，Workspace 在本地存储头像，桥接不会转发它。
+只有当前成员才能下载文件，仅限邀请的频道也遵循此规则。加密频道的头像作为服务器可读取的元数据存储，
+成员无需对话密钥即可查看。
 
 上传、替换或重置都会生成带有可空 `avatar` 字段的 `stream.updated` 快照。
 替换会生成新的文件 UUID。替换、重置或删除频道后，旧文件引用将无法通过文件 API 访问，
@@ -936,7 +900,7 @@ Content-Type: application/json
 }
 ```
 
-`source_name` 是整个频道共享的 `native` 或 `zulip` 值，所有参与者看到的值相同。Zulip 频道禁止 `encryption: true` 和 `e2ee` 消息。公共 API 只创建原生频道；Zulip 频道由提供方管理，保持 `encryption: false`。
+被忽略的 `source_name` 字段不会影响密钥验证或加密。
 
 创建后 `encryption` 不可更改。`PUT` 拒绝 `encryption` 和 `current_encryption_key_uuid`，即使提交的值没有变化。只有 `owner` 可以发送 `key_announced`；消息和当前密钥 UUID 在同一事务中原子保存。即使 `encryption: false` 也允许公告，但它只更新 UUID，不改变标志。新建未加密频道返回 `current_encryption_key_uuid: null`。
 
@@ -1002,10 +966,7 @@ Content-Type: application/json
 接收`stream.deleted`然后`folder.updated` 对于受影响的系统,并
 收到的文件.
 `stream_binding.deleted`没有了带.`uuid`, `stream_uuid`,以及
-`user_uuid`.对于提供商支持的流,添加和删除绑定也
-排队时间长,能力限制 `membership.add` 和 `membership.remove`
-提供者桥解决了映射的提供者身份和
-订阅或取消订阅;本地流没有提供商操作.
+`user_uuid`.
 
 ## 流媒体主题
 

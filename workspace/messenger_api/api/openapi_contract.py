@@ -344,7 +344,6 @@ def add_public_projection_contract(
                     "readOnly": True,
                     "description": (
                         "Shared stream encryption flag, immutable after creation. "
-                        "Zulip streams cannot enable encryption."
                     ),
                 }
             )
@@ -389,7 +388,6 @@ def add_message_encryption_contract(
                 "uuid",
                 "name",
                 "description",
-                "source_name",
                 "invite_only",
                 "announce",
                 "direct_user_uuid",
@@ -402,7 +400,13 @@ def add_message_encryption_contract(
     )
     for property_schema in create_properties.values():
         property_schema.pop("readOnly", None)
-    create_properties["source_name"].update({"enum": ["native"], "default": "native"})
+    create_properties["source_name"] = {
+        "type": "string",
+        "enum": ["native"],
+        "deprecated": True,
+        "writeOnly": True,
+        "description": "Ignored on creation for older Android clients. Omit in new requests.",
+    }
     create_schema = _object_schema(create_properties, ["name"])
     create_schema["oneOf"] = [
         {
@@ -432,8 +436,7 @@ def add_message_encryption_contract(
     streams["post"]["description"] = (
         "Create a native stream. encryption defaults to false and cannot "
         "change after creation. True requires current_encryption_key_uuid; "
-        "false accepts only an absent or null key UUID. Zulip streams are "
-        "provider-managed and cannot enable encryption."
+        "false accepts only an absent or null key UUID."
     )
     stream_update = specification["paths"][
         f"{root}streams/{{WorkspaceUserStreamUuid}}"
@@ -502,8 +505,7 @@ def add_message_encryption_contract(
     message_create["requestBody"] = _request_body(message_create_schema)
     message_create["description"] = (
         "Send a message; an absent or null topic_uuid selects the stream's "
-        "default topic. Creating a new poll requires an unencrypted native or Zulip stream. "
-        "An e2ee payload is forbidden for a shared Zulip stream. "
+        "default topic. Creating a new poll requires an unencrypted stream. "
         "Only the owner role may send key_announced; saving the message and "
         "updating current_encryption_key_uuid is atomic. Old e2ee key UUIDs "
         "are accepted. The backend does not validate Base64, encrypt, or store "
@@ -523,8 +525,7 @@ def add_message_encryption_contract(
     )
     message_update["description"] = (
         "Replace a message payload as its author. PUT cannot create or edit "
-        "poll or key_announced messages. e2ee is rejected if any placement of the "
-        "canonical message belongs to a shared Zulip stream."
+        "poll or key_announced messages."
     )
     message_update["responses"] = {
         **message_update["responses"],
@@ -1081,7 +1082,9 @@ def add_external_account_contract(
     components: dict[str, typing.Any],
 ) -> dict[str, typing.Any]:
     schemas = components["components"]["schemas"]
-    settings = _component_schema(schemas, "ExternalAccount_Get")["properties"]["settings"]
+    settings = _component_schema(schemas, "ExternalAccount_Get")["properties"][
+        "settings"
+    ]
     settings["description"] = (
         "Provider-specific settings. IMAP/SMTP uses email, optional username, and imap/smtp "
         "objects with host, port, and tls (implicit or starttls). CalDAV uses an HTTPS url and "
@@ -1091,8 +1094,10 @@ def add_external_account_contract(
     for path in ("/v1/external_accounts/", "/v1/messenger/external_accounts/"):
         operation = specification["paths"][path]["get"]
         operation["parameters"] = [
-            parameter for parameter in operation["parameters"]
-            if parameter.get("$ref") != "#/components/parameters/ExternalAccount_settings"
+            parameter
+            for parameter in operation["parameters"]
+            if parameter.get("$ref")
+            != "#/components/parameters/ExternalAccount_settings"
         ]
     return specification
 
@@ -1119,18 +1124,27 @@ def add_mail_contract(
         )
 
     draft_fields = (
-        "from_address", "to_addresses", "cc_addresses", "bcc_addresses",
-        "reply_to_uuid", "subject", "payload", "attachment_urns",
+        "from_address",
+        "to_addresses",
+        "cc_addresses",
+        "bcc_addresses",
+        "reply_to_uuid",
+        "subject",
+        "payload",
+        "attachment_urns",
     )
     _write_fields(
-        schemas, "MailDraft", "Create", ("uuid", "folder_uuid", *draft_fields),
+        schemas,
+        "MailDraft",
+        "Create",
+        ("uuid", "folder_uuid", *draft_fields),
         ["folder_uuid"],
     )
     _write_fields(schemas, "MailDraft", "Update", draft_fields)
     paths = specification["paths"]
-    paths["/v1/mail/drafts/{MailDraftUuid}/actions/send/invoke"]["post"]["description"] = (
-        "Atomically publish a queued message and record one durable send intent."
-    )
+    paths["/v1/mail/drafts/{MailDraftUuid}/actions/send/invoke"]["post"][
+        "description"
+    ] = "Atomically publish a queued message and record one durable send intent."
     return specification
 
 
@@ -1143,11 +1157,18 @@ def add_calendar_contract(
     payload.pop("example", None)
     _kind_schema(payload["oneOf"][0], ("title", "starts_at", "ends_at"))
     _write_fields(
-        schemas, "Calendar", "Create", ("uuid", "name", "external_account_uuid"), ["name"]
+        schemas,
+        "Calendar",
+        "Create",
+        ("uuid", "name", "external_account_uuid"),
+        ["name"],
     )
     _write_fields(schemas, "Calendar", "Update", ("name",), ["name"])
     _write_fields(
-        schemas, "CalendarEvent", "Create", ("uuid", "calendar_uuid", "payload"),
+        schemas,
+        "CalendarEvent",
+        "Create",
+        ("uuid", "calendar_uuid", "payload"),
         ["calendar_uuid", "payload"],
     )
     _write_fields(schemas, "CalendarEvent", "Update", ("payload",), ["payload"])

@@ -1,88 +1,88 @@
-# Updating native Workspace installations
+# Retiring chat synchronization
 
-This version targets native Zulip v5 installations. The one-time legacy
-conversion and bridge compatibility path have been retired.
-Uninstall the retired `workspace_zulip_bridge` element before updating so it no
-longer imports the removed enrollment secret.
+Migration 0320 converts existing chats in place. Deploy the corresponding
+Messenger API, workers and UI in the same maintenance window. Clients must
+use Workspace UUIDs. Chat resources no longer expose source, provider or
+synchronization fields. Direct conversations, membership permissions and
+encryption still apply.
 
-Update the Workspace element through its normal command:
+Android 1.4.8 sends `"source_name": "native"` when it creates a stream.
+For older clients, `POST /api/workspace/v1/messenger/streams/` temporarily
+accepts and discards this exact value before model validation. It is never
+stored or returned. New clients should omit the field. Remove this exception
+once clients that send it have been retired.
 
-```shell
-exordos ee update workspace
-```
+## Release order
 
-Use Workspace UI 0.9.2 or later with the native backend. UI upgrades are no
-longer requested by a one-time Core migration helper.
+Build and stage the backend and client versions together. Rehearse the full
+upgrade with a restored database and its matching attachment store in isolation.
+Verify access as both an original recipient and a user outside the original
+audience. Include an upgrade of an installed desktop client in the rehearsal.
 
-The element no longer provisions the Core migration configuration, credential
-handoff key, legacy bridge enrollment secret and its export, bridge exporter
-or backend conversion commands. Core removes the
-managed `/etc/exordos_core/workspace-v5-upgrade.ini` configuration when applying
-the element update. The previously downloaded
-`/usr/local/libexec/workspace-v5-core-prepare.py` is outside Core's managed
-configuration files and may remain unused on an existing Core node; this version
-neither downloads nor executes it.
+### Before the update
 
-The published database migration chain remains intact for fresh schema creation.
-Existing native identities and the `workspace_zulip_v5_legacy_archive` recovery
-archive are retained. Ordinary bootstrap still serializes concurrent starts,
-drains database writers and applies schema migrations before starting services.
-Database readiness is bounded to 30 seconds per invocation. If the database
-address is not available yet, bootstrap returns an error so the configuration
-agent can receive a later configuration and retry. This deadline does not limit
-schema migrations. `WORKSPACE_DB_READY_TIMEOUT` overrides the readiness budget
-in seconds for controlled checks.
+1. Finish any required history import on the old installation. Resolve pending
+   attachments and outbound writes and stop accepting new writes on both sides.
+   The migration preserves messages already stored in Workspace. It does not
+   fetch remote-only messages, copy remote files or deliver pending operations.
+2. Stop the old synchronization workers and any separate bridge instance.
+   Keep the old binaries stopped throughout the update. Bootstrap waits for
+   existing writers to exit before applying migrations.
+3. Back up PostgreSQL and the attachment store together. Check the restore
+   procedure and record a sample of message, stream, topic and attachment UUIDs
+   from private and shared conversations. Record the visible recipients, flags,
+   timestamps, author and content of those messages for comparison.
 
-Migration 0251 introduces the message-recovery fingerprint cache. It does not
-rehash retained history inside the migration: the next bounded recovery scan
-populates the cache as its processing tasks succeed. Existing import task
-payloads remain supported. Keep the separate realtime and background workers.
-Migration 0252 preserves independent observer checkpoints during shared history
-replay; apply it together with the fingerprint implementation. Its downgrade
-restores the previous invalidation function without changing retained data.
-Migration 0253 preserves checkpoints when reaction projection updates its
-derived native-fact link. Apply all three fingerprint migrations together;
-newer provider observations retain their invalidation and timestamp fences.
-For a schema rollback, stop the new workers and use the migration's downgrade
-before starting the older image. The downgrade turns pending scans back into
-legacy full-backfill work, removes the snapshot-only task fields, restores the
-previous flag view and drops the cache tables. It retains canonical messages and
-source message content. A later upgrade rebuilds the cache lazily.
+### During the maintenance window
 
-Keep coordinated database and object-storage backups. Reverting an application
-image cannot undo the schema and identity conversion performed by older
-releases. Verify messaging, attachments, WebSocket delivery and representative
-application flows after updating.
+1. Keep user traffic closed. Upgrade the backend first. Run the normal bootstrap
+   and verify migration 0320 has completed before bringing up the new API,
+   Messenger worker and event service. Stop the rollout if an old writer
+   is still running or if the migration fails.
+2. Check API readiness, background processing and event delivery. Keep the
+   retired synchronization services disabled. Let the counter worker drain
+   the migration queue before switching the web UI. Refresh the browser
+   session and catalog. Verify that a muted topic is still muted.
+3. Check retained chats and files, direct chat reopening and a send followed
+   by a reload. Test an encrypted chat, Mail and Calendar. Check that the
+   upgraded desktop client can open the same history and send without bridge
+   calls. Verify client reconnection after the event cursor change.
+4. Reopen traffic after verification. Publish the matching desktop update
+   against the migrated backend. Monitor failed requests, delivery queues
+   and authorization errors. Keep the coordinated backup for recovery.
 
-Realtime message tasks recheck local dependencies and delivery confirmation
-after 250 ms. A worker that skips its second execution lock releases only its
-own unsent attempt; an unknown HTTP result still waits for local echo rather
-than repeating the POST. Network errors and provider rate limits retain their
-longer retry interval. The realtime dispatcher checks new Workspace messages
-before processing one flag change and one reaction change per pass, so bulk
-state reconciliation does not hold a message behind a large batch.
+## What changes
 
-Deleting an acknowledged native outgoing message records the Zulip route in
-the existing domain outbox transaction, before local tombstone cleanup. The
-realtime task retains that snapshot across restarts, uses the original sender's
-account, and cancels if that account has been rebound. Repeating a DELETE after
-a lost response accepts an already absent provider message; permission failures
-remain errors. Existing deletion events without a captured route are ignored.
+The migration keeps canonical messages, content revisions, placements,
+reactions, polls, per-user flags and existing membership rows. It retains
+previously restricted history and the topic scope for direct file access.
+A former imported profile keeps its UUID and becomes a local profile. No IAM
+account is created. Topic notification settings stay unchanged.
+For imported topics, `mute` now counts all unread messages as passive and
+`unmute` counts only direct mentions as active. The recount itself does
+not request push notifications.
 
-## Signed Zulip attachments
+Shared topic summaries cannot include messages with a restricted audience.
+The migration invalidates existing summaries, in-flight claims and queued
+summary text in affected topics. Future summaries use only shared messages.
+Reopening a direct chat restores only the requesting participant. If needed,
+Workspace selects a shared default topic or creates one without widening
+access to restricted history.
 
-To download signed attachments, configure each Zulip storage origin in the
-shared worker configuration. Exordos reads the optional
-`/etc/workspace/zulip-signed-uploads.conf` after the managed configuration.
-For other installations, use the worker config or a second `--config-file`.
+The old triggers, views, routing metadata and chat accounts are removed from
+the active schema. Other account providers remain available. On installations
+with bridge data, detached tables in the private `workspace_import_archive`
+schema are for offline recovery only. They are outside the application search
+path. Restrict archive access and include it in backup and retention planning.
+The archive does not support restarting synchronization.
 
-```ini
-[zulip_signed_uploads]
-allowed_origins = {"https://uploads.example.com": [], "http://minio.internal:9000": ["10.20.30.40"]}
-```
+## Verification and recovery
 
-Use the exact scheme, hostname and port from signed URLs. An empty address list
-allows only public destinations over HTTPS. For private storage, pin the
-storage IP addresses or a dedicated storage CIDR. Restart the Zulip workers
-after changing this policy. With no origins configured, signed attachments are
-unavailable. Zulip-served attachments continue to download directly.
+After the update clients must refresh their catalogs and event cursors.
+Compare the same UUIDs and recipients, including a user who should have no
+access. Check attachment downloads, a new message in an existing topic,
+message edits and counters. Verify that only the current workers are running.
+
+This migration is forward-only. To roll back, stop the new services, restore
+the coordinated backup and redeploy the previous application versions.
+Any writes since the backup must be reconciled before restoring.

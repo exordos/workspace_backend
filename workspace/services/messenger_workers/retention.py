@@ -35,54 +35,13 @@ OUTBOX_SQL = """
     RETURNING event.uuid
 """
 
-INCOMING_SQL = """
-    WITH candidates AS MATERIALIZED (
-        SELECT event.id FROM zulip_incoming_events event
-        LEFT JOIN zulip_incoming_subscriptions subscription
-          ON subscription.external_account_uuid=event.external_account_uuid
-        WHERE event.processed_at<%s AND event.error IS NULL
-          AND (subscription.queue_id IS DISTINCT FROM event.queue_id
-               OR event.event_id<=subscription.last_event_id)
-        ORDER BY event.processed_at,event.id LIMIT %s
-        FOR UPDATE OF event SKIP LOCKED
-    )
-    DELETE FROM zulip_incoming_events event USING candidates
-    WHERE event.id=candidates.id RETURNING event.id
-"""
-
-OUTGOING_SQL = """
-    WITH candidates AS MATERIALIZED (
-        SELECT id FROM zulip_outgoing_intents
-        WHERE status='done' AND completed_at<%s
-        ORDER BY completed_at,id LIMIT %s FOR UPDATE SKIP LOCKED
-    )
-    DELETE FROM zulip_outgoing_intents intent USING candidates
-    WHERE intent.id=candidates.id RETURNING intent.id
-"""
-
-CACHE_SQL = """
-    WITH candidates AS MATERIALIZED (
-        SELECT uuid FROM bridge_zulip_v5_content_snapshots
-        WHERE delivery_uuid IS NULL AND created_at<%s
-          AND (direction='incoming' OR NOT EXISTS (
-              SELECT 1 FROM zulip_outgoing_intents
-              WHERE entity_type='message' AND status<>'done'))
-        ORDER BY created_at,uuid LIMIT %s FOR UPDATE SKIP LOCKED
-    )
-    DELETE FROM bridge_zulip_v5_content_snapshots snapshot USING candidates
-    WHERE snapshot.uuid=candidates.uuid RETURNING snapshot.uuid
-"""
-
 CONTENTS_SQL = """
     WITH candidates AS MATERIALIZED (
         SELECT content.uuid FROM messenger_message_contents content
         WHERE content.created_at<%s
-          AND NOT EXISTS (SELECT 1 FROM zulip_outgoing_intents
-                          WHERE entity_type='message' AND status<>'done')
           AND NOT EXISTS (SELECT 1 FROM messenger_messages message WHERE message.content_uuid=content.uuid)
           AND NOT EXISTS (SELECT 1 FROM messenger_message_content_versions version WHERE version.content_uuid=content.uuid)
           AND NOT EXISTS (SELECT 1 FROM messenger_message_content_versions version WHERE version.previous_content_uuid=content.uuid)
-          AND NOT EXISTS (SELECT 1 FROM bridge_zulip_v5_content_snapshots snapshot WHERE snapshot.content_uuid=content.uuid)
         ORDER BY content.created_at,content.uuid LIMIT %s
         FOR UPDATE OF content SKIP LOCKED
     )
@@ -90,25 +49,9 @@ CONTENTS_SQL = """
     WHERE content.uuid=candidates.uuid RETURNING content.uuid
 """
 
-LEGACY_CONTENTS_SQL = """
-    WITH candidates AS MATERIALIZED (
-        SELECT content.uuid FROM bridge_zulip_v5_message_contents content
-        WHERE content.updated_at<%s
-          AND NOT EXISTS (SELECT 1 FROM bridge_zulip_v5_messages message WHERE message.content=content.uuid)
-        ORDER BY content.updated_at,content.uuid LIMIT %s
-        FOR UPDATE OF content SKIP LOCKED
-    )
-    DELETE FROM bridge_zulip_v5_message_contents content USING candidates
-    WHERE content.uuid=candidates.uuid RETURNING content.uuid
-"""
-
 QUERIES = {
     "outbox": OUTBOX_SQL,
-    "incoming": INCOMING_SQL,
-    "outgoing": OUTGOING_SQL,
-    "conversion_cache": CACHE_SQL,
     "contents": CONTENTS_SQL,
-    "legacy_contents": LEGACY_CONTENTS_SQL,
 }
 
 

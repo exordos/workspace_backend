@@ -11,20 +11,18 @@ the public message UUID is the placement UUID while the canonical UUID stays
 internal.
 """
 
-import datetime
 import typing
-import uuid as sys_uuid
 
-from restalchemy.common import contexts
 from restalchemy.common import exceptions as ra_exc
 from restalchemy.dm import filters as dm_filters
 from restalchemy.dm import models, properties, types
 from restalchemy.storage.sql import orm
 
+import workspace.messenger_api.dm.base as base
+import workspace.messenger_api.dm.polls as polls
 from workspace.common import models as common_models
 from workspace.common import types as common_types
 from workspace.messenger_api import exceptions as messenger_exceptions
-from workspace.messenger_api.dm import base, message_payloads, polls
 
 TASK_KINDS = (
     "fanout",
@@ -158,7 +156,6 @@ class WorkspaceUserFolderItem(
 
 
 class WorkspaceMessage(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -171,14 +168,6 @@ class WorkspaceMessage(
     content_revision = properties.property(
         types.Integer(min_value=1), default=1, read_only=True
     )
-    source_name = properties.property(
-        types.Enum([source.value for source in base.SourceName]),
-        default=base.SourceName.NATIVE.value,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
-    )
     content_updated_at = properties.property(
         types.AllowNone(types.UTCDateTimeZ()), default=None, read_only=True
     )
@@ -190,60 +179,6 @@ class WorkspaceMessage(
     deleted_at = properties.property(
         types.AllowNone(types.UTCDateTimeZ()), default=None, read_only=True
     )
-
-
-class WorkspaceMessageChange(
-    models.ModelWithID,
-    models.ModelWithProject,
-    orm.SQLStorableMixin,
-):
-    __tablename__ = "messenger_message_changes"
-
-    project_id = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    message_uuid = properties.property(
-        types.UUID(), required=True, read_only=True, id_property=True
-    )
-    revision = properties.property(
-        types.Integer(min_value=1), required=True, read_only=True
-    )
-    message_created_at = properties.property(
-        types.UTCDateTimeZ(),
-        default=datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc),
-        read_only=True,
-    )
-    message_sequence = properties.property(
-        types.Integer(min_value=0), default=0, read_only=True
-    )
-
-    @classmethod
-    def get_id_property(cls) -> dict[str, typing.Any]:
-        return cls.id_properties.copy()
-
-    def get_id(self) -> tuple[sys_uuid.UUID, sys_uuid.UUID]:
-        return self.project_id, self.message_uuid
-
-    def acknowledge(self) -> None:
-        self.acknowledge_many([self])
-
-    @classmethod
-    def acknowledge_many(
-        cls, changes: typing.Sequence["WorkspaceMessageChange"]
-    ) -> None:
-        contexts.Context().get_session().execute(
-            f"DELETE FROM {cls.__tablename__} AS pending "
-            "USING unnest(%s::uuid[], %s::uuid[], %s::bigint[]) "
-            "AS checked(project_id, message_uuid, revision) "
-            "WHERE pending.project_id = checked.project_id "
-            "AND pending.message_uuid = checked.message_uuid "
-            "AND pending.revision = checked.revision",
-            (
-                [change.project_id for change in changes],
-                [change.message_uuid for change in changes],
-                [change.revision for change in changes],
-            ),
-        )
 
 
 class WorkspaceMessagePlacement(
@@ -293,35 +228,15 @@ class WorkspaceUserMessage(
     def get_id_property(cls) -> dict[str, typing.Any]:
         return {"binding_uuid": cls.properties.properties["binding_uuid"]}
 
-    def validate_payload_update(
-        self, payload: typing.Mapping[str, typing.Any], session: typing.Any
-    ) -> None:
+    def validate_payload_update(self, payload: typing.Mapping[str, typing.Any]) -> None:
         if self.payload.KIND == polls.PollPayload.KIND:
             raise messenger_exceptions.PollConflictError()
         if payload["kind"] == polls.PollPayload.KIND:
             raise ra_exc.ValidationErrorException()
         self.validate_key_announcement_update(payload["kind"])
-        if payload["kind"] != message_payloads.E2EEPayload.KIND:
-            return
-        streams = session.execute(
-            """
-            SELECT DISTINCT stream.source_name
-            FROM messenger_message_placements AS placement
-            JOIN messenger_streams AS stream
-              ON stream.project_id = placement.project_id
-             AND stream.uuid = placement.stream_uuid
-            WHERE placement.project_id = %s AND placement.message_uuid = %s
-            """,
-            (self.project_id, self.canonical_message_uuid),
-        ).fetchall()
-        for stream in streams:
-            base.WorkspaceUserStreamBase.validate_message_kind(
-                stream["source_name"], payload["kind"]
-            )
 
 
 class WorkspaceStream(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     common_models.ModelWithRequiredNameDesc,
@@ -335,14 +250,6 @@ class WorkspaceStream(
     encryption = properties.property(types.Boolean(), default=False)
     current_encryption_key_uuid = properties.property(
         types.AllowNone(types.UUID()), default=None
-    )
-    source_name = properties.property(
-        types.Enum([source.value for source in base.StreamSourceName]),
-        default=base.SourceName.NATIVE.value,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
     invite_only = properties.property(types.Boolean(), default=False)
     announce = properties.property(types.Boolean(), default=False)
@@ -365,7 +272,6 @@ class WorkspaceStream(
 
 
 class WorkspaceStreamBinding(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -403,7 +309,9 @@ class WorkspaceUserStreamCollection(orm.ObjectCollection):
         order_by: dict[str, str] | None = None,
         locked: bool = False,
     ) -> list[typing.Any]:
-        query = session.engine.dialect.orm.select(self.model_cls, session).where(filters)
+        query = session.engine.dialect.orm.select(self.model_cls, session).where(
+            filters
+        )
         for field, direction in (order_by or {}).items():
             query.order_by(property_name=field, sort_type=direction)
         if limit:
@@ -438,7 +346,6 @@ class WorkspaceUserStream(
 
 
 class WorkspaceStreamBindingView(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -463,7 +370,6 @@ class WorkspaceStreamTopic(
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
-    base.WorkspaceTopicSourceBase,
     orm.SQLStorableMixin,
 ):
     __tablename__ = "messenger_topics"
@@ -489,7 +395,6 @@ class WorkspaceStreamTopic(
 
 
 class WorkspaceUserTopicBinding(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -515,7 +420,6 @@ class WorkspaceUserTopic(
     base.UserScopedModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
-    base.WorkspaceTopicSourceBase,
     orm.SQLStorableMixin,
 ):
     __tablename__ = "messenger_api_user_topics_v1"
@@ -576,7 +480,6 @@ class WorkspaceUserTopic(
 
 
 class WorkspaceMessageReactionFact(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,
@@ -593,7 +496,6 @@ class WorkspaceMessageReactionFact(
 
 
 class WorkspaceMessageReactionView(
-    base.WorkspaceProviderBase,
     models.ModelWithUUID,
     models.ModelWithProject,
     models.ModelWithTimestamp,

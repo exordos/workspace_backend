@@ -540,9 +540,15 @@ def _test_database_url(_database, request, monkeypatch):
                 connection.execute(module.SCHEMA)
             yield database_url
         return
-    if request.node.get_closest_marker("isolated_schema") is not None:
+    isolated = request.node.get_closest_marker("isolated_schema")
+    if isolated is not None:
         engine = ra_migrations.MigrationEngine(migrations_path=str(MIGRATIONS_DIR))
-        with isolated_migration_database(engine.get_latest_migration()) as database_url:
+        revision = engine.get_latest_migration()
+        if isolated.args:
+            # Exercise the original DDL against its published column set.
+            (migration,) = MIGRATIONS_DIR.glob(f"{isolated.args[0]}-*.py")
+            revision = migration.name
+        with isolated_migration_database(revision) as database_url:
             api_store.configure_store_factory(store_factory.build_store_factory())
             try:
                 yield database_url

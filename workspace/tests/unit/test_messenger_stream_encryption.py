@@ -28,9 +28,6 @@ def stream_factory(request):
             owner=USER_UUID,
             role=role,
             name="Encryption metadata",
-            source_name="native",
-            provider_uuid=None,
-            provider_identity=None,
             **metadata,
         )
 
@@ -50,8 +47,6 @@ def test_canonical_stream_encryption_defaults():
         project_id=PROJECT_UUID,
         owner_uuid=USER_UUID,
         name="Encryption metadata",
-        provider_uuid=None,
-        provider_identity=None,
     )
 
     assert stream.encryption is False
@@ -119,11 +114,6 @@ def test_stream_creation_accepts_consistent_encryption(metadata):
         {"encryption": True, "current_encryption_key_uuid": None},
         {"current_encryption_key_uuid": KEY_UUID},
         {"encryption": False, "current_encryption_key_uuid": KEY_UUID},
-        {
-            "source_name": "zulip",
-            "encryption": True,
-            "current_encryption_key_uuid": KEY_UUID,
-        },
     ],
 )
 def test_stream_creation_rejects_inconsistent_encryption(metadata):
@@ -137,26 +127,6 @@ def test_stream_updates_reject_encryption_fields(field):
         base.WorkspaceUserStreamBase.validate_encryption_update(
             {"name": "Rename", field: None}
         )
-
-
-@pytest.mark.parametrize("source_name", ["native", "zulip"])
-def test_e2ee_messages_require_a_native_stream(source_name):
-    payload = message_payloads.E2EEPayload(key_uuid=KEY_UUID, content="opaque data")
-
-    if source_name == "zulip":
-        with pytest.raises(ra_exc.ValidationErrorException):
-            base.WorkspaceUserStreamBase.validate_message_kind(
-                source_name, payload.KIND
-            )
-    else:
-        base.WorkspaceUserStreamBase.validate_message_kind(source_name, payload.KIND)
-
-
-@pytest.mark.parametrize("source_name", ["native", "zulip"])
-def test_markdown_messages_remain_allowed_in_both_stream_sources(source_name):
-    payload = message_payloads.MarkdownPayload(content="Message")
-
-    base.WorkspaceUserStreamBase.validate_message_kind(source_name, payload.KIND)
 
 
 @pytest.mark.parametrize("role", ["owner", "administrator", "moderator", "member"])
@@ -187,9 +157,6 @@ def test_key_announcements_cannot_be_created_or_changed_by_editing(original, new
     message = base.WorkspaceMessageFieldsBase(
         stream_uuid=sys_uuid.uuid4(),
         topic_uuid=sys_uuid.uuid4(),
-        source_name="native",
-        provider_uuid=None,
-        provider_identity=None,
         payload=original,
     )
 

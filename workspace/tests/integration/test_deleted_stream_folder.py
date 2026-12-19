@@ -6,7 +6,6 @@ from oslo_config import cfg
 from workspace.common import mutation_journal_opts
 from workspace.tests.integration import test_messenger_v2 as native
 from workspace.tests.integration import test_mutation_journal as journal
-from workspace.tests.integration import test_zulip_incoming as provider
 
 conversation = journal.conversation
 
@@ -30,14 +29,12 @@ def test_stream_without_topics_updates_linked_custom_folder(api, db, conversatio
         == 204
     )
     native._drain()
-    provider.publish()
     before = db.execute(
         "SELECT coalesce(max(epoch_version),0) FROM m_workspace_visible_events WHERE project_id=%s AND user_uuid=%s",
         (api.project_id, api.user_uuid),
     ).fetchone()[0]
     assert api.delete(f"{native.STREAMS}{stream['uuid']}").status_code == 204
     native._drain()
-    provider.publish()
     row = db.execute(
         "SELECT payload FROM m_workspace_visible_events WHERE project_id=%s AND user_uuid=%s AND epoch_version>%s AND payload->>'kind'='folder.updated' AND payload->>'uuid'=%s ORDER BY epoch_version DESC LIMIT 1",
         (api.project_id, api.user_uuid, before, folder["uuid"]),

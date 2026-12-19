@@ -44,7 +44,7 @@ def test_external_accounts_use_the_new_provider_neutral_messenger_route():
 @pytest.mark.parametrize(
     "server_url,host",
     [
-        ("https://ZULIP.example.com:9981/path/", "zulip.example.com"),
+        ("https://CHAT.example.com:9981/path/", "chat.example.com"),
         ("http://localhost:21080", "localhost"),
         ("https://192.168.100.28/", "192.168.100.28"),
     ],
@@ -53,7 +53,7 @@ def test_external_account_host_is_read_from_provider(server_url, host):
     account = external_models.ExternalAccount(
         project_id=sys_uuid.uuid4(),
         owner_user_uuid=sys_uuid.uuid4(),
-        provider="zulip",
+        provider="example",
         settings={"server_url": server_url},
     )
     provider = external_models.Provider(hostname=host)

@@ -6,7 +6,6 @@
 
 import concurrent.futures
 import threading
-import uuid
 from unittest import mock
 
 import pytest
@@ -28,21 +27,6 @@ def test_public_delete_finishes_while_previous_snapshot_delivery_is_paused(
 ):
     stream, messages, peer = conversation
     cfg.CONF.set_override("enabled", False, group=mutation_journal_opts.DOMAIN)
-    provider = uuid.uuid5(uuid.NAMESPACE_DNS, "tombstone.example.com")
-    db.execute(
-        "INSERT INTO messenger_providers VALUES(%s,'tombstone.example.com') ON CONFLICT DO NOTHING",
-        (provider,),
-    )
-    db.execute(
-        "UPDATE messenger_streams SET source_name='zulip',provider_uuid=%s,provider_identity='42' "
-        "WHERE project_id=%s AND uuid=%s",
-        (provider, api.project_id, stream["uuid"]),
-    )
-    db.execute(
-        "UPDATE messenger_messages SET source_name='zulip',provider_uuid=%s,provider_identity=uuid::text "
-        "WHERE project_id=%s",
-        (provider, api.project_id),
-    )
     assert (
         api.delete(f"{native.MESSAGES}{messages[deleted_index]['uuid']}").status_code
         == 204

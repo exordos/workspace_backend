@@ -40,15 +40,7 @@ class MessageEventTimestampType(types.UTCDateTimeZ):
 MESSAGE_EVENT_TIMESTAMP_TYPE = MessageEventTimestampType()
 
 
-class WorkspaceEntityEventSnapshot(models.Model):
-    def __init__(self, **kwargs: typing.Any) -> None:
-        # Historical event snapshots predate the operational status field.
-        kwargs.setdefault("status", "active")
-        super().__init__(**kwargs)
-
-
 class MessageEventPayloadBase(
-    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.WorkspaceUserMessageBase,
 ):
@@ -109,14 +101,6 @@ class MessageDeletedEventPayload(
         types.UUID(),
         required=True,
     )
-    source_name = properties.property(
-        types.Enum([source.value for source in base.SourceName]),
-        required=True,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
-    )
 
 
 class MessageReactionEventPayloadBase(
@@ -136,14 +120,6 @@ class MessageReactionEventPayloadBase(
         types.String(max_length=128),
         required=True,
     )
-    source_name = properties.property(
-        types.Enum([source.value for source in base.SourceName]),
-        required=True,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
-    )
     old_message_uuid = properties.property(
         types.AllowNone(types.UUID()),
         default=None,
@@ -151,16 +127,6 @@ class MessageReactionEventPayloadBase(
     old_emoji_name = properties.property(
         types.AllowNone(types.String(max_length=128)),
         default=None,
-    )
-    old_source_name = properties.property(
-        types.AllowNone(
-            types.Enum([source.value for source in base.SourceName]),
-        ),
-        default=None,
-    )
-    old_provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    old_provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
     )
 
 
@@ -201,7 +167,6 @@ class FolderUpdatedEventPayload(FolderEventPayloadBase):
 
 
 class StreamEventPayloadBase(
-    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.WorkspaceUserStreamBase,
 ):
@@ -230,11 +195,9 @@ class StreamReadEventPayload(StreamEventPayloadBase):
 
 
 class TopicEventPayloadBase(
-    WorkspaceEntityEventSnapshot,
     types_dynamic.AbstractKindModel,
     base.UserScopedModelWithUUID,
     models.ModelWithProject,
-    base.WorkspaceTopicSourceBase,
 ):
     name = properties.property(
         types.String(max_length=128),
@@ -310,14 +273,6 @@ class TopicDeletedEventPayload(
         types.UUID(),
         required=True,
     )
-    source_name = properties.property(
-        types.AllowNone(types.Enum([source.value for source in base.TopicSourceName])),
-        default=None,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
-    )
 
 
 class StreamDeletedEventPayload(
@@ -325,15 +280,6 @@ class StreamDeletedEventPayload(
     models.ModelWithUUID,
 ):
     KIND = "stream.deleted"
-
-    source_name = properties.property(
-        types.AllowNone(types.Enum([source.value for source in base.StreamSourceName])),
-        default=None,
-    )
-    provider_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
-    provider_identity = properties.property(
-        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
-    )
 
 
 class StreamBindingsCreatedEventPayload(

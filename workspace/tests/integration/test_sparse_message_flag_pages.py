@@ -175,7 +175,7 @@ def test_sparse_mention_pages_preserve_access_and_deletion_checks(
     assert response.json() == []
 
 
-@pytest.mark.isolated_schema
+@pytest.mark.isolated_schema("0319")
 @pytest.mark.parametrize(
     "migration_prefix",
     ["0289-Expose-sparse-message-flags-", "0290-Keep-message-view-history-joins-"],

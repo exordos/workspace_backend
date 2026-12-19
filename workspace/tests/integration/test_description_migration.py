@@ -87,9 +87,7 @@ def test_description_migration_preserves_data_and_views_and_is_reversible(_datab
 def test_api_description_limit_and_round_trip(api, db, resource, length):
     description = "\N{CYRILLIC SMALL LETTER YA}" * length
     values = {"name": "Example", "description": description}
-    if resource == "streams":
-        values.update(source_name="native")
-    else:
+    if resource != "streams":
         values.update(
             stream_uuid=conftest.seed_user_stream(
                 db, api.project_id, api.user_uuid, "Files"

@@ -2,8 +2,7 @@ Unicode reaction shortcode data
 
 Derived from Zulip 12.1.2's published emoji_api.json (Apache-2.0),
 emojibase-data 17.0.0 en/shortcodes/emojibase.json (MIT), and Workspace shortcode preferences.
-The versioned catalog preserves separate Workspace and Zulip shortcode namespaces,
-including the complete emojibase Unicode sequences and all provider aliases.
+The Workspace catalog includes existing shortcode aliases and Unicode sequences.
 
 
                                  Apache License

@@ -8,12 +8,6 @@ and diagram source trees have the same structure in every language.
 - [Deutsch](de/index.md)
 - [中文](zh/index.md)
 
-## Zulip message conversion examples
-
-[Open the rendered Zulip → Workspace Markdown comparison](zulip_messages_preview.html).
-The offline preview shows the source and expected converted messages side by
-side, including nested quotes, mentions, attachments, and unsupported features.
-
 ## Canonical machine-readable contracts
 
 OpenAPI documents are not translated: identifiers, schemas, enum values, paths,
@@ -21,11 +15,10 @@ and protocol descriptions remain one canonical source of truth.
 
 - [Workspace public API](public_workspace_api.yaml)
 
-External accounts contain their owner, provider and generic settings.
-Workspace does not process external chats, provider delivery or synchronization.
-Messages, streams and topics retain `source_name` and `source` as
-`native` and `{"kind":"native"}`. Architecture proposals below predate this
-cleanup; the generated public API describes the current supported contract.
+All conversations use one Messenger contract. Streams, topics and messages
+have no provider discriminator. The generated public API supersedes older
+architecture proposals. See the [migration guide](workspace_v5_upgrade.md)
+before upgrading a synchronized installation.
 
 ## Query plan validation
 
@@ -33,7 +26,6 @@ cleanup; the generated public API describes the current supported contract.
 - [Topic summary refresh and stale statistics](topic_summary_refresh.md)
 - [Physical deletion and prepared unread facts](messenger_physical_deletion.md)
 - [Unread and deletion validation](messenger_physical_deletion_testing.md)
-- [Zulip topic renames and completion](zulip_topic_renames.md)
 
 ## Deployment
 

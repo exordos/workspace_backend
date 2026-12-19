@@ -67,17 +67,6 @@ def as_dict(
         raise TypeError("Messenger projection rows must serialize to dictionaries")
     if resource == "folders":
         result["folder_items"] = base.normalize_folder_items(result["folder_items"])
-    if resource in {
-        "streams",
-        "stream_bindings",
-        "stream_topics",
-        "messages",
-        "message_reactions",
-        "files",
-    }:
-        result.setdefault("status", "active")
-        result.setdefault("provider_uuid", None)
-        result.setdefault("provider_identity", None)
     if resource == "streams":
         result.setdefault("current_encryption_key_uuid", None)
         result.setdefault("avatar", None)

@@ -148,7 +148,13 @@ def test_selective_pages_keep_indexed_history_work(api, db, analyzed):
             values = (api.project_id, api.user_uuid)
             with db.transaction(force_rollback=True):
                 db.execute("SET LOCAL statement_timeout='5s'")
-                db.execute(baseline.MESSAGE_VIEW)
+                # Preserve the old query plan while matching the current projection.
+                db.execute(
+                    baseline.MESSAGE_VIEW.replace(
+                        "message.source_name,message.provider_uuid,message.provider_identity,",
+                        "",
+                    ).replace("visible,message.status,", "visible,")
+                )
                 before = _plan(db, predicate, values, baseline=True)
             with db.transaction():
                 db.execute("SET LOCAL statement_timeout='5s'")

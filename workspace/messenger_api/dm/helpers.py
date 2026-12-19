@@ -26,10 +26,13 @@ from restalchemy.dm import filters as dm_filters
 from restalchemy.storage import exceptions as storage_exc
 from restalchemy.storage.sql import sessions
 
+import workspace.messenger_api.dm.message_payloads as message_payloads
+import workspace.messenger_api.dm.models as models
+import workspace.messenger_api.dm.schema as schema
+import workspace.messenger_api.dm.v2_models as v2_models
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exc
 from workspace.messenger_api import file_storage
-from workspace.messenger_api.dm import base, message_payloads, models, schema, v2_models
 from workspace.services.messenger_workers import owned_projection
 
 ALL_CHATS_FOLDER_UUID = sys_uuid.UUID("00000000-0000-0000-0000-000000000000")
@@ -50,9 +53,6 @@ WORKSPACE_USER_PRESENCE_EVENT_FIELDS = (
     "status_text",
 )
 DIRECT_STREAM_NAMESPACE = sys_uuid.UUID("26f42131-4503-5f59-8aa6-32b20f551751")
-STREAM_SOURCE_IDENTITY_FIELDS = frozenset(
-    {"source_name", "provider_uuid", "provider_identity", "status"}
-)
 SELECT_DIRECT_STREAMS_SQL = """
     SELECT * FROM messenger_streams
     WHERE project_id=%s AND private AND NOT encryption AND deleted_at IS NULL
@@ -739,7 +739,6 @@ def create_workspace_file(
     uuid: sys_uuid.UUID,
     session: typing.Any = None,
     emit_events: bool = True,
-    inherit_stream_provider: bool = True,
     **values: typing.Any,
 ) -> typing.Any:
     if (
@@ -755,19 +754,6 @@ def create_workspace_file(
         values.setdefault("storage_type", storage_info.storage_type)
         values.setdefault("storage_id", storage_info.storage_id)
         values.setdefault("storage_object_id", storage_info.storage_object_id)
-
-    if values.get("stream_uuid") is not None and inherit_stream_provider:
-        stream = v2_models.WorkspaceStream.objects.get_one(
-            filters={
-                "project_id": dm_filters.EQ(project_id),
-                "uuid": dm_filters.EQ(values["stream_uuid"]),
-            },
-            session=session,
-        )
-        # A direct stream can contain both Workspace and Zulip topics. The
-        # upload API has only the stream, so choose the provider on message send.
-        if not stream.private:
-            values.update(base.WorkspaceProviderBase.creation_from(stream))
 
     file = models.WorkspaceFile(
         uuid=uuid,
@@ -960,9 +946,6 @@ def delete_workspace_stream_binding(
             project_id=project_id,
             user_uuid=binding.user_uuid,
             stream_uuid=stream.uuid,
-            source_name=stream.source_name,
-            provider_uuid=stream.provider_uuid,
-            provider_identity=stream.provider_identity,
             session=current_session,
         )
         current_session.execute(
@@ -1044,7 +1027,6 @@ def get_or_create_workspace_stream_bindings(
                         who_uuid=who_uuid,
                         role=role,
                         notification_updated_at=now.astimezone(datetime.timezone.utc),
-                        **base.WorkspaceProviderBase.creation_from(stream),
                     )
                     binding.insert(session=current_session)
                 elif not binding.active:
@@ -1068,10 +1050,9 @@ def get_or_create_workspace_stream_bindings(
                 created.append(binding)
                 current_session.execute(
                     "INSERT INTO messenger_user_topic_bindings "
-                    "(uuid, project_id, user_uuid, topic_uuid, notification_mode, source_name, provider_uuid, status) "
-                    "SELECT messenger_uuid_v5(uuid, %s), project_id, %s, uuid, 'default', "
-                    "source_name, provider_uuid, CASE WHEN source_name='native' THEN 'active' ELSE 'new' END "
-                    "FROM messenger_topics WHERE project_id=%s AND stream_uuid=%s "
+                    "(uuid, project_id, user_uuid, topic_uuid, notification_mode) "
+                    "SELECT messenger_uuid_v5(uuid, %s), project_id, %s, uuid, 'default' "
+                    "FROM messenger_topics WHERE project_id=%s AND stream_uuid=%s AND NOT restricted_history "
                     "ON CONFLICT (project_id, user_uuid, topic_uuid) DO NOTHING",
                     (str(user_uuid), user_uuid, project_id, stream_uuid),
                 )
@@ -1353,7 +1334,7 @@ def _enqueue_stream_folders(
             scope_kind="user-folder",
             scope_key=f"{project_id}:{user_uuid}:{folder_uuid}",
             payload={
-                "source_kind": "zulip.reconciled",
+                "source_kind": "stream.membership_changed",
                 "user_uuid": str(user_uuid),
                 "folder_uuid": str(folder_uuid),
             },

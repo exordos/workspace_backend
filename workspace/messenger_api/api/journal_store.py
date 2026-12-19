@@ -18,7 +18,7 @@ from restalchemy.common import contexts, exceptions
 from workspace.common import emoji, mutation_journal_opts
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api.api import resource_projection, v2_store
-from workspace.messenger_api.dm import base, v2_models
+from workspace.messenger_api.dm import v2_models
 
 
 class JournalStore(v2_store.MessengerV2Store):
@@ -179,7 +179,6 @@ class JournalStore(v2_store.MessengerV2Store):
             raise exceptions.ValidationErrorException()
         message.validate_payload_update(
             resource_projection.simple(values["payload"]),
-            contexts.Context().get_session(),
         )
         response = v2_store._public(message, "messages")
         response["payload"] = resource_projection.simple(values["payload"])
@@ -362,7 +361,6 @@ class JournalStore(v2_store.MessengerV2Store):
             placement_uuid=message.uuid,
             user_uuid=self.user_uuid,
             emoji_name=values["emoji_name"],
-            **base.WorkspaceProviderBase.creation_from(message),
         )
         response = resource_projection.simple(
             {
@@ -371,10 +369,6 @@ class JournalStore(v2_store.MessengerV2Store):
                 "message_uuid": message.uuid,
                 "user_uuid": fact.user_uuid,
                 "emoji_name": fact.emoji_name,
-                "source_name": fact.source_name,
-                "provider_uuid": fact.provider_uuid,
-                "provider_identity": fact.provider_identity,
-                "status": fact.status,
                 "created_at": fact.created_at,
                 "updated_at": fact.updated_at,
             }

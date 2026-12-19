@@ -179,8 +179,8 @@ def test_message_mutations_use_dedicated_canonical_store_operations(fake_store):
     )
     deleted = controller.delete(MESSAGE_UUID)
 
-    assert created["source_name"] == "native"
-    assert created.get("provider_uuid") is None
+    assert "source_name" not in created
+    assert "provider_uuid" not in created
     assert "provider" not in created
     assert "delivery" not in created
     assert updated["uuid"] == MESSAGE_UUID

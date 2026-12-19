@@ -6,10 +6,8 @@ import uuid
 
 import pytest
 
-from workspace.messenger_api.dm import external_models
-from workspace.tests.integration import conftest, test_zulip_outgoing
+from workspace.tests.integration import conftest
 
-outgoing = test_zulip_outgoing.outgoing
 FILES = "/v1/messenger/files/"
 CONTENT = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
@@ -45,17 +43,11 @@ def hidden(api, file, user, **kwargs):
     }
 
 
-@pytest.mark.parametrize("kind", ["zulip", "native", "direct"])
-def test_local_file_uses_workspace_membership_without_running_either_sync_worker(
-    outgoing, db, tmp_path, monkeypatch, kind
-):
-    api, account, channel, *_ = outgoing
+@pytest.mark.parametrize("kind", ["native", "direct"])
+def test_local_file_uses_workspace_membership(api, db, tmp_path, monkeypatch, kind):
     monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
     peer, outsider = uuid.uuid4(), uuid.uuid4()
-    if kind == "zulip":
-        stream = channel.stream_uuid
-        conftest.seed_user_stream_binding(db, api.project_id, stream, peer)
-    elif kind == "native":
+    if kind == "native":
         stream = conftest.seed_user_stream(db, api.project_id, api.user_uuid, "Group")
         conftest.seed_user_stream_binding(db, api.project_id, stream, peer)
     else:
@@ -71,14 +63,6 @@ def test_local_file_uses_workspace_membership_without_running_either_sync_worker
         stream = response.json()["uuid"]
 
     file = upload(api, stream)
-    assert db.execute(
-        "SELECT source_name,provider_identity FROM m_workspace_files WHERE uuid=%s",
-        (file,),
-    ).fetchone() == ("zulip" if kind == "zulip" else "native", None)
-    assert not db.execute(
-        "SELECT 1 FROM zulip_entity_links WHERE entity_type='file' AND entity_uuid=%s",
-        (file,),
-    ).fetchall()
     assert not db.execute(
         "SELECT 1 FROM m_external_accounts_v2 WHERE owner_user_uuid=%s", (peer,)
     ).fetchall()
@@ -87,52 +71,27 @@ def test_local_file_uses_workspace_membership_without_running_either_sync_worker
     hidden(api, file, outsider)
     hidden(api, file, peer, project=uuid.uuid4())
 
-    # A provider receipt cannot grant access to a Workspace outsider.
-    linked = external_models.ExternalAccount(
-        project_id=api.project_id,
-        owner_user_uuid=outsider,
-        provider="zulip",
-        external_account_id="8",
-        status="active",
-        settings={
-            "server_url": "https://zulip.example.com",
-            "email": "peer@example.com",
-            "api_key": "test-key",
-        },
+    db.execute(
+        "UPDATE messenger_stream_bindings SET active=false WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
+        (api.project_id, stream, peer),
     )
-    linked.insert()
-    try:
-        db.execute(
-            "INSERT INTO zulip_entity_links(project_id,entity_type,entity_uuid,provider_uuid,external_account_uuid,provider_identity,data) "
-            "VALUES (%s,'file',%s,%s,%s,'/user_uploads/1/local.png','{\"account_identity\":\"8\"}')",
-            (api.project_id, file, account.provider_uuid, linked.uuid),
-        )
-        hidden(api, file, outsider)
-        db.execute(
-            "UPDATE messenger_stream_bindings SET active=false WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
-            (api.project_id, stream, peer),
-        )
-        hidden(api, file, peer)
-        db.execute(
-            "UPDATE messenger_stream_bindings SET active=true WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
-            (api.project_id, stream, peer),
-        )
-        readable(api, file, peer)
-        db.execute("DELETE FROM messenger_streams WHERE uuid=%s", (stream,))
-        hidden(api, file, peer)
-    finally:
-        linked.delete()
+    hidden(api, file, peer)
+    db.execute(
+        "UPDATE messenger_stream_bindings SET active=true WHERE project_id=%s AND stream_uuid=%s AND user_uuid=%s",
+        (api.project_id, stream, peer),
+    )
+    readable(api, file, peer)
+    db.execute("DELETE FROM messenger_streams WHERE uuid=%s", (stream,))
+    hidden(api, file, peer)
 
 
 @pytest.mark.parametrize("mode", ["owner", "public"])
-def test_owner_and_public_files_ignore_provider_receipts(
-    outgoing, db, tmp_path, monkeypatch, mode
-):
-    api, _account, channel, *_ = outgoing
+def test_owner_and_public_files_respect_acl(api, db, tmp_path, monkeypatch, mode):
+    stream = conftest.seed_user_stream(db, api.project_id, api.user_uuid, "Group")
     monkeypatch.setenv("WORKSPACE_FILE_STORAGE_PATH", str(tmp_path))
-    file = upload(api, channel.stream_uuid)
+    file = upload(api, stream)
     db.execute(
-        "UPDATE m_workspace_files SET acl_mode=%s,provider_identity='/user_uploads/1/local.png' WHERE uuid=%s",
+        "UPDATE m_workspace_files SET acl_mode=%s WHERE uuid=%s",
         (mode, file),
     )
     readable(api, file, api.user_uuid)

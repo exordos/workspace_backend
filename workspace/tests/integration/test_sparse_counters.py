@@ -129,26 +129,11 @@ def test_delete_after_read_change_does_not_deadlock_counter_acknowledgement(
     assert api.get(f"{native.MESSAGES}{messages[-1]['uuid']}").status_code == 404
 
 
-def test_public_provider_message_delete_during_count_preserves_revision_and_realtime(
+def test_public_message_delete_during_count_preserves_revision_and_realtime(
     api, db, conversation, _test_database_url
 ):
     stream, messages, peer = conversation
     cfg.CONF.set_override("enabled", False, group=mutation_journal_opts.DOMAIN)
-    provider = uuid.uuid5(uuid.NAMESPACE_DNS, "counter.example.com")
-    db.execute(
-        "INSERT INTO messenger_providers VALUES(%s,'counter.example.com') ON CONFLICT DO NOTHING",
-        (provider,),
-    )
-    db.execute(
-        "UPDATE messenger_streams SET source_name='zulip',provider_uuid=%s,provider_identity='42' "
-        "WHERE project_id=%s AND uuid=%s",
-        (provider, api.project_id, stream["uuid"]),
-    )
-    db.execute(
-        "UPDATE messenger_messages SET source_name='zulip',provider_uuid=%s,provider_identity=uuid::text "
-        "WHERE project_id=%s",
-        (provider, api.project_id),
-    )
     topic = stream["default_topic_uuid"]
     db.execute(
         "SELECT messenger_queue_counters(%s,%s,%s,%s)",

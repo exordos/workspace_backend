@@ -29,11 +29,12 @@ from oslo_config import cfg
 from restalchemy.common import contexts
 from restalchemy.dm import filters as dm_filters
 
+import workspace.messenger_api.dm.message_payloads as message_payloads
+import workspace.messenger_api.dm.v2_models as v2_models
 from workspace.common import messenger_reaction_opts
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import file_storage, publication
 from workspace.messenger_api.api import resource_projection
-from workspace.messenger_api.dm import message_payloads, synchronization, v2_models
 from workspace.services.messenger_workers import owned_projection
 
 LOG = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ _CLAIM_PARTITION_CURSORS: dict[
 LEGACY_FOLDER_SNAPSHOT_SOURCE_KINDS = (
     "legacy_message_state.deleted",
     "legacy_message_state.updated",
-    "zulip.reconciled",
+    "stream.membership_changed",
 )
 
 
@@ -1178,18 +1179,18 @@ def _message_namespace(
     row = session.execute(
         """
         SELECT placement.uuid, placement.stream_uuid, placement.topic_uuid,
-               message.uuid AS canonical_message_uuid,
+               topic.restricted_history, message.uuid AS canonical_message_uuid,
                message.author_uuid AS user_uuid, contents.workspace_content AS payload,
-               message.created_at, message.updated_at, message.source_name,
-               message.provider_uuid,
-               message.provider_identity, message.status, message.reaction_users
+               message.created_at, message.updated_at,
+               message.reaction_users
         FROM messenger_message_placements AS placement
         JOIN messenger_messages AS message
           ON message.project_id = placement.project_id
          AND message.uuid = placement.message_uuid
         JOIN messenger_message_contents contents ON contents.uuid=message.content_uuid
+        JOIN messenger_topics topic
+          ON topic.project_id = placement.project_id AND topic.uuid = placement.topic_uuid
         WHERE placement.project_id = %s AND placement.uuid = %s
-
         """,
         (project_id, placement_uuid),
     ).fetchone()
@@ -1376,18 +1377,7 @@ def _process_fanout(
     audience_created_before = task["payload"].get(
         "audience_created_before", message.created_at
     )
-    scoped_topic_uuid = None
-    if (
-        message.source_name == "zulip"
-        and session.execute(
-            """
-        SELECT 1 FROM messenger_zulip_streams_v1
-            WHERE project_id=%s AND uuid=%s AND provider_uuid=%s AND direct_chat
-        """,
-            (project_id, message.stream_uuid, message.provider_uuid),
-        ).fetchone()
-    ):
-        scoped_topic_uuid = message.topic_uuid
+    scoped_topic_uuid = message.topic_uuid if message.restricted_history else None
     root_uuid = sys_uuid.uuid5(_uuid(task["outbox_event_uuid"]), "fanout-root")
     root = session.execute(
         """
@@ -1444,14 +1434,17 @@ def _process_fanout(
     accepted_recipients = []
     for recipient in recipients:
         user_uuid = _uuid(recipient["user_uuid"])
-        if scoped_topic_uuid is not None and not session.execute(
-            """
+        if (
+            scoped_topic_uuid is not None
+            and not session.execute(
+                """
             SELECT 1 FROM messenger_user_topic_bindings
             WHERE project_id=%s AND user_uuid=%s AND topic_uuid=%s
             FOR KEY SHARE
             """,
-            (project_id, user_uuid, scoped_topic_uuid),
-        ).fetchone():
+                (project_id, user_uuid, scoped_topic_uuid),
+            ).fetchone()
+        ):
             continue
         row_uuid = sys_uuid.uuid5(placement_uuid, str(user_uuid))
         session.execute(
@@ -1816,11 +1809,6 @@ def _process_reaction_snapshot(
         elif source_kind == "message_reaction.updated":
             old_message = types.SimpleNamespace(
                 uuid=_uuid(payload["old_message_uuid"]),
-                source_name=payload["old_source_name"],
-                provider_uuid=_uuid(payload["old_provider_uuid"])
-                if payload["old_provider_uuid"] is not None
-                else None,
-                provider_identity=payload["old_provider_identity"],
             )
             emitted = messenger_events.create_message_reaction_updated_event(
                 reaction,
@@ -1967,7 +1955,7 @@ def _process_folder_projection(
                   AND payload->>'source_kind' IN (
                       'legacy_message_state.deleted',
                       'legacy_message_state.updated',
-                      'zulip.reconciled'
+                      'stream.membership_changed'
                   )
                 FOR UPDATE SKIP LOCKED
             )
@@ -2290,15 +2278,14 @@ def _process_topic_membership_policy_rebuild(
     rows = session.execute(
         """
         SELECT placement.uuid, message.author_uuid, contents.workspace_content AS payload,
-               message.created_at, message.source_name, message.provider_uuid
+               message.created_at
         FROM messenger_message_placements AS placement
         JOIN messenger_messages AS message
           ON message.project_id = placement.project_id
          AND message.uuid = placement.message_uuid
         JOIN messenger_message_contents contents ON contents.uuid=message.content_uuid
         WHERE placement.project_id = %s AND placement.topic_uuid = %s
-          AND (message.source_name <> 'zulip'
-               OR placement.uuid <> messenger_uuid_v5(message.uuid, 'zulip-placement'))
+          AND NOT placement.restricted_history
           AND message.created_at < %s::timestamptz
           AND (
                 %s::timestamp IS NULL
@@ -2476,9 +2463,6 @@ def _deliver_snapshot_batch(
                         task["project_id"],
                         _uuid(recipient),
                         _uuid(payload["stream_uuid"]),
-                        payload["source_name"],
-                        payload["provider_uuid"],
-                        payload["provider_identity"],
                         session=session,
                     )
                 )
@@ -2501,9 +2485,6 @@ def _deliver_snapshot_batch(
                         _uuid(recipient),
                         _uuid(payload["topic_uuid"]),
                         _uuid(payload["stream_uuid"]),
-                        payload["source_name"],
-                        payload["provider_uuid"],
-                        payload["provider_identity"],
                         session=session,
                     )
                 )
@@ -2556,9 +2537,6 @@ def _deliver_snapshot_batch(
             _uuid(placement["stream_uuid"]),
             _uuid(placement["topic_uuid"]),
             _uuid(payload["author_uuid"]),
-            payload["source_name"],
-            payload["provider_uuid"],
-            payload["provider_identity"],
             session=session,
             compact=True,
         )
@@ -2890,7 +2868,6 @@ def process_one_projection_task(
             metrics[outcome_key] = metrics.get(outcome_key, 0.0) + 1
     except Exception as error:
         session.execute("ROLLBACK TO SAVEPOINT messenger_v2_projection_task", ())
-        synchronization.record_error(error, session=session)
         attempts = int(task["attempts"])
         status = "dead_letter" if attempts >= max_attempts else "failed"
         outcome = status

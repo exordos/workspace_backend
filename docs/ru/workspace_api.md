@@ -1,5 +1,8 @@
 # Workspace v1 API
 
+> Миграция `0320` убирает синхронизацию чатов и поля происхождения. Примеры с провайдерами ниже оставлены для истории. Остальные разделы API продолжают действовать.
+> [Актуальный OpenAPI](../public_workspace_api.yaml) · [Порядок обновления](../workspace_v5_upgrade.md)
+
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
@@ -740,37 +743,19 @@ REST ресурс ответы следуют стандартному RestAlche
 пропал .`default_topic_uuid`Как`null`Прочный .`stream.updated`События завершены .
 Снимок и сохранить `default_topic_uuid: null` явно.
 
-Если `direct_user_uuid` предоставлено, бэкэнд создает обычный поток с
-те же правила связей, ролей, тем, событий и файлов ACL, что и у всех остальных
-Его единственные дополнительные инварианты `private: true`, детерминированный
-потока, охватываемого проектом UUID для неорганизованной пары идентичности, и `owner`
-Обычный прямой чат имеет два
-В саморазговоре используется повторяющаяся пара `(user, user)`,
-содержит точно одно связывание для текущего пользователя, и возвращает текущего пользователя
-UUID в `direct_user_uuid`. Повторяющийся или одновременный отправка одного и того же запроса
-для одной пары возвращает существующий поток.
-источник или прямые поля идентификации возвращает HTTP `400` вместо изменения или
-молча игнорируя запрошенную личность.
+Если задан `direct_user_uuid`, сервер создаёт обычный стрим с теми же правилами
+участия, ролей, топиков, событий и доступа к файлам. В личном чате `private: true`,
+UUID стрима однозначно определяется проектом и неупорядоченной парой пользователей.
+Каждый участник получает роль `owner`. Обычно участников двое. Для чата с собой
+используется пара `(user, user)` с одним участником, а `direct_user_uuid` содержит
+UUID текущего пользователя. Повторные и одновременные запросы для одной пары
+возвращают существующий стрим. При конфликте полей идентификации API возвращает HTTP `400`.
 
-Поддерживаемые источники полезной нагрузки:
-
-```json
-{
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null
-}
-```
-
-```json
-{
-  "source_name": "zulip",
-  "provider_uuid": "11111111-1111-5111-8111-111111111111",
-  "provider_identity": "123"
-}
-```
-
-Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
+При создании стрима опускайте `source_name`. Для Android 1.4.8 API временно
+принимает `"source_name": "native"` для обычных, личных и зашифрованных чатов.
+Сервер отбрасывает поле до проверки модели. Другие значения, а также поля
+`source`, `provider_uuid` и `provider_identity` отклоняются.
+В ответах и событиях стрима этих полей нет.
 
 | Поле | Тип | Требуется при создании | Только для чтения | Описание |
 | --- | --- | --- | --- | --- |
@@ -788,9 +773,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `unread_count` | цельное число | Нет | Да, я знаю. | Чистое количество нечитаемых данных текущего пользователя. |
 | `active_unread_count` | цельное число | Нет | Да, я знаю. | Количество нечитаемых сообщений текущего пользователя, подлежащих уведомлению в режиме эффективного потока/topic. |
 | `passive_unread_count` | цельное число | Нет | Да, я знаю. | Остальное количество нечитаемых сообщений текущего пользователя от подавленного трафика уведомлений. |
-| `source_name` | `native`, `zulip` | Нет | Нет | Имя источника; по умолчанию `native`. |
-| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
-| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | булевой | Нет | Нет | Флаг потока только для приглашенных. |
 | `announce` | булевой | Нет | Нет | Объявление флага потока. |
 | `direct_user_uuid` | UUID | Условно | Только при создании | Обязателен для приватного потока. UUID собеседника; совпадает с текущим пользователем только в чате с собой. |
@@ -800,8 +782,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `avatar` | строка URN или `null` | Нет | Через действие | Ссылка на аватар канала. Загрузка через Workspace возвращает `urn:image:<file_uuid>`. При `null` клиент показывает заглушку. |
 | `last_message_uuid` | UUID или `null` | Нет | Да, я знаю. | Последнее сообщение в потоке, или `null` когда пусто. |
 | `default_topic_uuid` | UUID или `null` | Нет | Да, я знаю. | Текущая тема по умолчанию UUID, или `null`, если не настроена по умолчанию. |
-| `provider` | объект или `null` | Нет | Да, я знаю. | Значок поставщика для потоков, поддерживаемых поставщиком; `null` для потоков, которые являются нативными. |
-| `delivery` | объект или `null` | Нет | Да, я знаю. | Текущий провайдер команды доставки прогноз. |
 | `created_at` | дата и время | Нет | Да, я знаю. | Время сотворения. |
 | `updated_at` | дата и время | Нет | Да, я знаю. | Время обновления. |
 
@@ -811,9 +791,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Engineering",
   "description": "Engineering workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -825,9 +802,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Direct",
   "description": "Private workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -838,9 +812,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 {
   "name": "Personal notes",
   "description": "",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -854,7 +825,8 @@ IAM, включая субъект токена. Такие чаты досту�
 групп: у каждого приватного потока обязателен непустой `direct_user_uuid`.
 Создание потока с `private: true` без собеседника возвращает HTTP `400`.
 
-`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
+При обновлении стрима нельзя изменять `direct_user_uuid`, `private` и `private_index`.
+Временное исключение для `source_name` действует только при создании.
 
 Запрос на режим уведомления потока:
 
@@ -868,10 +840,8 @@ Content-Type: application/json
 }
 ```
 
-Мутации в родном потоке обновляют каноническое состояние PostgreSQL и их реальное время
-Неоправданные`provider`и
-Поля `delivery` описывают внешнее проекционное и рабочее состояние; оба поля
-`null` для родных потоков.
+Сервер сохраняет изменения стрима в PostgreSQL и ставит события в очередь
+в рамках одной транзакции.
 
 Действие чтения потока:
 
@@ -914,14 +884,11 @@ Authorization: Bearer <access_token>
 действием `avatar_upload`. Передайте поле `file` в multipart размером до 25 МиБ.
 Действие `avatar_reset` с пустым объектом JSON удаляет картинку. Оба действия
 возвращают обновлённый стрим с HTTP 200. Редактирование доступно в активных
-каналах. Лички, «Избранное» и импортированные личные и групповые чаты Zulip
-не участвуют в этом контракте.
+каналах. Для личных чатов и «Избранного» аватары каналов недоступны.
 
-Скачивание файла с аутентификацией проверяет текущее членство в стриме.
-Это относится к обычным каналам Workspace и каналам Zulip, включая закрытые.
-В защищённом канале сервер хранит аватар как обычные метаданные. Участник может
-загрузить его без ключа переписки. Workspace хранит картинку канала Zulip локально.
-Мост картинку не передаёт.
+Скачивать файл могут только текущие участники канала, в том числе закрытого.
+В зашифрованном канале сервер хранит аватар как доступные ему метаданные.
+Участникам не нужен ключ переписки для просмотра аватара.
 
 Загрузка, замена и сброс создают событие `stream.updated` с полем `avatar`,
 которое может быть пустым. Замена создаёт новый UUID файла. После замены, сброса
@@ -943,7 +910,7 @@ Content-Type: application/json
 }
 ```
 
-`source_name` — единое значение `native` или `zulip` для всего стрима, одинаковое для всех участников. Для стрима Zulip запрещены `encryption: true` и сообщения `e2ee`. Публичный API создаёт только нативные стримы; стримы Zulip создаёт интеграция, их флаг остаётся `encryption: false`.
+Игнорируемое поле `source_name` не влияет на проверку ключа и шифрование.
 
 После создания `encryption` неизменно. `PUT` отклоняет поля `encryption` и `current_encryption_key_uuid`, даже если переданы прежние значения. Только `owner` может отправить `key_announced`; сообщение и текущий UUID сохраняются атомарно. Объявление разрешено и при `encryption: false`: оно меняет только текущий UUID, но не флаг. Новый незашифрованный стрим возвращает `current_encryption_key_uuid: null`.
 
@@ -1009,10 +976,7 @@ Content-Type: application/json
 получает `stream.deleted` и затем `folder.updated` для пораженной системы и
 Каждый оставшийся участник потока получает
 `stream_binding.deleted` с удаленным связыванием `uuid`, `stream_uuid` и
-`user_uuid`. Для потока, поддерживаемого провайдером, добавление и удаление связей также
-прочный, ограниченный возможностями `membership.add` и `membership.remove`
-Мост поставщика решает отображаемую идентификацию поставщика и
-подписывается или отключается; нативные потоки не выполняют операцию провайдера.
+`user_uuid`.
 
 ## Темы потока
 

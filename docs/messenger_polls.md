@@ -30,7 +30,7 @@ Use the public message UUID for the following endpoints. All four POST actions r
 
 | Endpoint relative to `messages/{uuid}/` | Body or query |
 | --- | --- |
-| `POST actions/vote/invoke` | `{question_uuid, option_uuid, selected}`. Set or remove one selection. Repeating its current value makes no change. For a synchronized poll, this also retries the latest failed provider write for that option; successful and pending writes are not repeated. |
+| `POST actions/vote/invoke` | `{question_uuid, option_uuid, selected}`. Set or remove one selection. Repeating its current value makes no change. |
 | `POST actions/close_poll/invoke` | `{}`. Close permanently. |
 | `POST actions/update_settings/invoke` | `{settings: {closes_at, allow_adding_options}}`. Save both fields together; null removes a future deadline. |
 | `POST actions/add_poll_option/invoke` | `{question_uuid, option: {uuid, text}}`. Append without voting. Retrying the same UUID and text succeeds even after closing. |
@@ -42,45 +42,8 @@ Message reads include `poll_state` (null for other kinds). It contains `revision
 
 Each question can also include `option_voter_previews`, a map from option UUID to up to 20 voter UUIDs in ascending UUID order. Empty options have no entry. Non-anonymous polls include previews for visible results: when results are always visible, the poll is closed, or the reader has voted on that question. Anonymous polls and questions with no eligible preview omit this field. A preview whose length matches `option_counts` for that option is complete. Otherwise use its last UUID as the exclusive `page_marker` for `poll_voters/` to continue the list.
 
-## Zulip interoperability
-
-Unencrypted native and Zulip conversations accept poll payloads. A poll uses a
-native interactive Zulip widget when it has one question, distinct single-line
-options, public results, multiple answers, revoting and option additions enabled,
-no anonymous voting, no correct-answer keys, and no closing deadline. Leading or
-trailing whitespace and mention commands also select the preview path, so the
-bridge never silently changes the question or sends unexpected notifications.
-
-Compatible polls synchronize creation, selections, withdrawn votes, added
-options and question edits from Zulip. Workspace clicks use the connected
-account of the voter; a user without an active matching account cannot vote as
-someone else. Updates reuse the ordinary durable inbox and outgoing intent
-queue. Repeated submessages and retries do not duplicate votes. An incoming
-provider snapshot preserves local selections whose outgoing writes are pending.
-Provider widgets outside the native payload limits remain readable snapshots.
-
-Shared provider observations preserve each connected account's own read and
-starred flags for polls as well as text messages. Poll payloads do not have a
-Markdown `content` field and do not contribute text mentions.
-
-Zulip widgets cannot close or enforce a different voting policy. Those settings
-are fixed for a compatible poll in a Zulip conversation; the API returns 409
-rather than accepting a change that the other client would ignore. Create an
-extended poll when a deadline, anonymity or another restriction is needed.
-
-Extended Workspace polls stay interactive in Workspace. Zulip receives a
-read-only preview with every question and option, an explicit partial-support
-notice and a **View and vote in Workspace** link to that exact placement. The
-preview does not export personal selections or voter identities. A provider
-echo cannot replace the authoritative poll with its Markdown preview. Text is
-literal, so a preview cannot notify mentioned people; an oversized preview is
-rejected instead of being silently truncated.
-
-Set `workspace_url` in the connected Zulip account's settings to the public
-Workspace origin, for example `https://workspace.example.test`. This deployment
-setting is required for extended polls: workers must not guess another server's
-URL. The link includes the project, stream, topic and public message UUID and
-continues to require normal Workspace authentication and access permissions.
+Imported polls keep their stored questions, votes and revisions. New votes
+and edits use the same local authorization rules as any other poll.
 
 ## Realtime ordering
 
@@ -113,7 +76,3 @@ opt-in repair preserves project IDs and clears only the nullable redirect when
 its target is deleted. It is idempotent, does nothing when the extension is
 absent, and refuses an unexpected constraint definition. It does not mark any
 migration applied or bypass normal migration execution.
-
-History restoration reconciles compatible Zulip poll widgets through the durable inbox after each imported page commits. Replaying a page preserves an existing interactive Workspace poll and its current votes until that refresh completes. Extended Workspace polls retain their original payload when the provider preview is read back.
-
-A Zulip-backed poll cannot switch from a text preview to an interactive widget by changing its settings: Zulip initializes widgets only when a message is created. Such a transition returns 409 without changing the poll; create a new compatible poll instead. Other settings changes that keep an extended poll in preview mode remain supported by the API.

@@ -120,7 +120,7 @@ def test_summary_boundary_probes_do_not_scan_unrelated_topics(api, db):
     # unrelated modules otherwise change the planner and measured row counts.
     response = api.post(
         "/v1/messenger/streams/",
-        json={"name": "Summary query scale", "source_name": "native"},
+        json={"name": "Summary query scale"},
     )
     assert response.status_code == 201, response.text
     stream = response.json()
@@ -208,7 +208,9 @@ def test_summary_boundary_probes_do_not_scan_unrelated_topics(api, db):
         class Probe:
             def execute(self, statement, values=()):
                 if "snapshot_boundary_message_uuid" not in statement:
-                    return db.cursor(row_factory=rows.dict_row).execute(statement, values)
+                    return db.cursor(row_factory=rows.dict_row).execute(
+                        statement, values
+                    )
                 self.plan = db.execute(
                     "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) " + statement,
                     values,

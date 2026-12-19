@@ -89,17 +89,6 @@ membership guards, and include every placement of the canonical message.
 The lookup runs while a global projection owns project event ordering; bounding
 it also prevents unrelated counter snapshots from waiting on a history scan.
 
-Outgoing Zulip reference resolution accepts both placement and canonical
-message UUIDs. Use two indexed branches with `UNION ALL` and a final `LIMIT 1`,
-keeping the same visibility conditions in each branch. Resolve canonical message
-UUIDs and incoming provider identities to placement UUIDs through the placement
-index before expanding the visibility view. Its keyed lateral history joins
-cannot push a canonical-message predicate back into binding indexes. Use the
-public placement UUID to retain both indexed lookup and full visibility checks.
-An `OR` across those
-identities belongs to different underlying relations and can scan unrelated
-history even for a single missing reference.
-
 ## Validation
 
 Use a dedicated database: the integration harness recreates its public schema.
@@ -110,8 +99,7 @@ that database and `WORKSPACE_REQUIRE_INTEGRATION_TESTS=1`:
 .tox/develop/bin/python -m pytest \
   workspace/tests/integration/test_message_view_stale_statistics.py \
   workspace/tests/integration/test_messenger_mention_query_plan.py \
-  workspace/tests/integration/test_sparse_message_flag_pages.py \
-  workspace/tests/integration/test_zulip_reference_lookups.py
+  workspace/tests/integration/test_sparse_message_flag_pages.py
 ```
 
 The regression assertions measure actual history rows examined, including rows
@@ -126,9 +114,7 @@ batch and imports 1001 messages into a new project. It bounds actual buffer work
 and binding rows examined for both bulk and single-message reads, checks every
 read flag, and reads all HTTP pages with
 equal timestamps, payloads and sparse flags, including cross-user/project checks.
-Its SQL timeout bounds a broken plan; it is not an increased API timeout. Also
-run the existing bridge modules in order (`test_zulip_history.py`,
-`test_zulip_incoming.py`, `test_zulip_outgoing.py`) to check the original trigger.
+Its SQL timeout bounds a broken plan.
 
 `test_message_page_selectivity.py` captures the real HTTP page SQL and bounds
 unrelated history work for present and absent stream/topic filters. It also

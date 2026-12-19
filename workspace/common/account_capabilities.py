@@ -2,7 +2,6 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 _CAPABILITIES = {
-    "zulip": ("messenger",),
     "mail": ("mail",),
     "calendar": ("calendar",),
     "imap_smtp": ("mail",),

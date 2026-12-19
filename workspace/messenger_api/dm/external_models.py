@@ -91,6 +91,12 @@ class ExternalAccount(
         types.AllowNone(types.String()),
         default=None,
     )
+
+    def validate(self) -> None:
+        super().validate()
+        if self.provider.strip().lower() == "zulip":
+            raise exceptions.ValidationErrorException()
+
     @classmethod
     def restore_row(cls, row: typing.Any, pour: typing.Any = None) -> "ExternalAccount":
         account = super().restore_row(row, pour=pour)
@@ -147,11 +153,6 @@ class ExternalAccount(
                 **self.settings,
                 "server_url": endpoint._replace(netloc=netloc).geturl(),
             }
-
-    def connection_settings(self) -> dict:
-        return {
-            name: self.settings.get(name) for name in ("server_url", "email", "api_key")
-        }
 
     def update_status(
         self,

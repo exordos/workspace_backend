@@ -3,7 +3,6 @@
 
 """Deletion is durable before delivery, and imports cannot resurrect a root."""
 
-import asyncio
 import json
 import uuid
 
@@ -14,11 +13,8 @@ from workspace.common import mutation_journal_opts
 from workspace.services.messenger_workers import counters
 from workspace.tests.integration import test_messenger_v2 as native
 from workspace.tests.integration import test_mutation_journal as journal
-from workspace.tests.integration import test_zulip_history as history_tests
-from workspace.tests.integration import test_zulip_incoming as provider
 
 conversation = journal.conversation
-incoming = provider.incoming
 
 
 def test_delete_removes_root_before_worker_and_delivers_to_read_recipient(
@@ -58,7 +54,6 @@ def test_delete_removes_root_before_worker_and_delivers_to_read_recipient(
     assert set(payload["recipients"]) == {str(peer), str(api.user_uuid)}
     assert payload["membership_generations"][str(peer)] >= 1
     native._drain()
-    provider.publish()
     assert db.execute(
         "SELECT count(DISTINCT user_uuid) FROM m_workspace_visible_events WHERE project_id=%s AND action='deleted' AND payload->>'uuid'=%s",
         (api.project_id, message["uuid"]),
@@ -99,104 +94,15 @@ def test_count_plan_never_expands_message_or_access_rows(api, db, conversation):
         assert '"Relation Name": "' + table + '"' not in encoded
 
 
-def test_unknown_provider_delete_fences_late_message(incoming):
-    api, db, account, *_ = incoming
-    provider.apply(
-        incoming,
-        {"type": "delete_message", "message_ids": [991]},
-        provider.event(identifier=991),
-    )
-    assert (
-        db.execute(
-            "SELECT 1 FROM messenger_messages WHERE project_id=%s AND provider_identity='991'",
-            (api.project_id,),
-        ).fetchone()
-        is None
-    )
-    marker = uuid.uuid5(
-        account["project_id"], f"{account['provider_uuid']}:message:991"
-    )
-    assert db.execute(
-        "SELECT 1 FROM messenger_message_delete_tombstones WHERE project_id=%s AND canonical_message_uuid=%s",
-        (api.project_id, marker),
-    ).fetchone() == (1,)
-
-
-def test_known_provider_delete_fences_replayed_message(incoming):
-    api, db, *_ = incoming
-    provider.apply(incoming, provider.event(identifier=992))
-    provider.apply(incoming, {"type": "delete_message", "message_ids": [992]})
-    assert (
-        db.execute(
-            "SELECT 1 FROM messenger_messages WHERE project_id=%s AND provider_identity='992'",
-            (api.project_id,),
-        ).fetchone()
-        is None
-    )
-    provider.apply(incoming, provider.event(identifier=992))
-    assert (
-        db.execute(
-            "SELECT 1 FROM messenger_messages WHERE project_id=%s AND provider_identity='992'",
-            (api.project_id,),
-        ).fetchone()
-        is None
-    )
-
-
-def test_prepared_history_page_cannot_recreate_deleted_message(incoming):
-    api, db, account, *_ = incoming
-    provider.apply(incoming, provider.event(identifier=993))
-    history_tests.request(db, account)
-
-    async def run():
-        messages = {993: history_tests.message(993), 994: history_tests.message(994)}
-        async with history_tests.worker(incoming, messages) as (service, _):
-            current = await history_tests.job(service, account)
-            batch = await service.operations.prepare_batch(
-                current, list(messages.values())
-            )
-            canonical = db.execute(
-                "SELECT uuid FROM messenger_messages WHERE project_id=%s AND provider_identity='993'",
-                (api.project_id,),
-            ).fetchone()[0]
-            db.execute(
-                "SELECT messenger_delete_message(%s,%s)", (api.project_id, canonical)
-            )
-            async with service.db.transaction() as connection:
-                await service.operations.merge_batch(connection, current, batch)
-            assert db.execute(
-                "SELECT provider_identity FROM messenger_messages WHERE project_id=%s ORDER BY provider_identity",
-                (api.project_id,),
-            ).fetchall() == [("994",)]
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("source", ["native", "zulip"])
 @pytest.mark.parametrize(
     "membership,default_active",
     [("all_messages", 2), ("mentions_only", 1), ("muted", 0)],
 )
 @pytest.mark.parametrize("personal", ["default", "follow", "mute", "unmute"])
 def test_prepared_count_preserves_all_notification_policies(
-    api, db, conversation, source, membership, default_active, personal
+    api, db, conversation, membership, default_active, personal
 ):
     stream, messages, peer = conversation
-    provider_uuid = uuid.uuid4()
-    db.execute(
-        "INSERT INTO messenger_providers(uuid,hostname) VALUES(%s,%s)",
-        (provider_uuid, str(provider_uuid) + ".invalid"),
-    )
-    db.execute(
-        "UPDATE messenger_streams SET source_name=%s,provider_uuid=%s,provider_identity=%s WHERE project_id=%s AND uuid=%s",
-        (
-            source,
-            provider_uuid if source == "zulip" else None,
-            "42" if source == "zulip" else None,
-            api.project_id,
-            stream["uuid"],
-        ),
-    )
     db.execute(
         "UPDATE messenger_stream_bindings SET notification_mode=%s WHERE project_id=%s AND user_uuid=%s AND stream_uuid=%s",
         (membership, api.project_id, peer, stream["uuid"]),
@@ -210,13 +116,10 @@ def test_prepared_count_preserves_all_notification_policies(
         "INSERT INTO messenger_user_message_mentions VALUES(%s,%s,%s,%s,%s)",
         (api.project_id, peer, messages[-1]["uuid"], stream["uuid"], values[-1]),
     )
-    overrides = {
-        "native": {"follow": 2, "mute": 0, "unmute": 1},
-        "zulip": {"follow": 2, "mute": 1, "unmute": 2},
-    }
+    overrides = {"follow": 2, "mute": 0, "unmute": 1}
     assert db.execute(counters.COUNT_TOPIC_SQL, values).fetchone() == (
         2,
-        overrides[source].get(personal, default_active),
+        overrides.get(personal, default_active),
     )
 
 
@@ -282,47 +185,3 @@ def test_deleted_uuid_cannot_be_recreated_by_native_api(api, db, conversation):
         },
     )
     assert response.status_code == 400, response.text
-
-
-def test_late_send_echo_keeps_receipt_after_physical_delete(incoming):
-    api, db, account, *_ = incoming
-    provider.apply(incoming, provider.event(identifier=996))
-    stream = api.get(native.STREAMS).json()[0]
-    created = api.post(
-        native.MESSAGES,
-        json={
-            "stream_uuid": stream["uuid"],
-            "payload": {"kind": "markdown", "content": "Pending send"},
-        },
-    )
-    assert created.status_code == 201, created.text
-    canonical = db.execute(
-        "SELECT message_uuid FROM messenger_message_placements WHERE uuid=%s",
-        (created.json()["uuid"],),
-    ).fetchone()[0]
-    delivery = uuid.uuid4()
-    db.execute(
-        "INSERT INTO bridge_zulip_v5_deliveries(uuid,project_id,message_uuid,stream_uuid,external_account_uuid,hostname,external_account_id,recipient,topic_name,sending) VALUES(%s,%s,%s,%s,%s,%s,'7','{}','General',true)",
-        (
-            delivery,
-            api.project_id,
-            canonical,
-            stream["uuid"],
-            account["uuid"],
-            account["hostname"],
-        ),
-    )
-    assert api.delete(f"{native.MESSAGES}{created.json()['uuid']}").status_code == 204
-    echo = provider.event("Pending send", identifier=997)
-    echo["local_message_id"] = str(canonical)
-    provider.apply(incoming, echo)
-    assert db.execute(
-        "SELECT zulip_message_id,sending FROM bridge_zulip_v5_deliveries WHERE uuid=%s",
-        (delivery,),
-    ).fetchone() == (997, False)
-    assert (
-        db.execute(
-            "SELECT 1 FROM messenger_messages WHERE uuid=%s", (canonical,)
-        ).fetchone()
-        is None
-    )

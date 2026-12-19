@@ -17,8 +17,11 @@
 import enum
 import uuid as sys_uuid
 
+import restalchemy.dm.models as models
+import restalchemy.dm.properties as properties
+import restalchemy.dm.relationships as relationships
+import restalchemy.dm.types as types
 from restalchemy.dm import filters as dm_filters
-from restalchemy.dm import models, properties, relationships, types, types_dynamic
 from restalchemy.storage.sql import orm
 
 from workspace.common import models as common_models
@@ -145,10 +148,6 @@ class Service(
     )
 
 
-class NativeSource(types_dynamic.AbstractKindModel):
-    KIND = "native"
-
-
 class WorkspaceStream(
     models.ModelWithUUID,
     common_models.ModelWithRequiredNameDesc,
@@ -157,16 +156,6 @@ class WorkspaceStream(
 ):
     __tablename__ = "workspace_streams"
 
-    source_name = properties.property(
-        types.Enum(["native"]),
-        required=True,
-    )
-    source = properties.property(
-        types_dynamic.KindModelSelectorType(
-            types_dynamic.KindModelType(NativeSource),
-        ),
-        required=True,
-    )
     invite_only = properties.property(
         types.Boolean(),
         default=False,

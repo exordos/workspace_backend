@@ -35,7 +35,7 @@ ENQUEUE_SQL = """
         INSERT INTO messenger_publication_outbox
             (uuid, project_id, entity_uuid, kind, recipients, payload, recipient_payloads, priority)
         VALUES (%s, %s, %s, %s, %s::uuid[], %s::jsonb, %s::jsonb,
-                CASE WHEN %s OR current_setting('workspace.zulip_history',true)='on' THEN 1 ELSE 0 END)
+                CASE WHEN %s THEN 1 ELSE 0 END)
         RETURNING uuid
     )
     SELECT uuid, pg_notify('workspace_projection_tasks', '') FROM queued

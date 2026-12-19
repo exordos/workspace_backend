@@ -1,10 +1,8 @@
 # Документация Workspace Backend
 
-Current contract: [Workspace public OpenAPI](../public_workspace_api.yaml).
-External accounts contain an owner, `provider` and generic `settings`.
-Workspace processes native messages and membership; provider synchronization and
-external delivery live elsewhere. The remaining design and architecture pages
-are historical references from before migration `0186`.
+[Актуальный OpenAPI](../public_workspace_api.yaml) · [Порядок обновления](../workspace_v5_upgrade.md)
+
+Миграция `0320` убирает синхронизацию чатов и поля происхождения. Примеры с провайдерами ниже оставлены для истории. Остальные разделы API продолжают действовать.
 
 Главный навигационный индекс документации Workspace Backend. Статус каждого
 документа указан явно: **действующий контракт/действующая архитектура**

@@ -90,3 +90,19 @@ def test_removed_processing_routes_are_absent(api):
         "external_provider_health",
     ):
         assert api.get(f"/v1/{resource}/").status_code == 501
+
+
+def test_retired_chat_provider_cannot_be_registered_or_selected(api):
+    for root in ("/v1/external_accounts/", "/v1/messenger/external_accounts/"):
+        permissions = (
+            "workspace.external_account.create",
+            "workspace.external_account.update",
+        )
+        spec = {"uuid": str(sys_uuid.uuid4()), "provider": "zulip", "settings": {}}
+        assert api.post(root, json=spec, permissions=permissions).status_code == 400
+        spec["provider"] = "example"
+        assert api.post(root, json=spec, permissions=permissions).status_code == 201
+        response = api.put(
+            root + spec["uuid"], json={"provider": "zulip"}, permissions=permissions
+        )
+        assert response.status_code == 400

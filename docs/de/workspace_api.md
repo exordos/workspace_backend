@@ -1,5 +1,8 @@
 # Workspace v1 API
 
+> Migration `0320` entfernt die Chat-Synchronisierung und die Herkunftsfelder. Die bisherigen Anbieterbeispiele dienen der Dokumentation früherer Versionen. Andere API-Abschnitte gelten weiterhin.
+> [Aktuelle OpenAPI](../public_workspace_api.yaml) · [Aktualisierung](../workspace_v5_upgrade.md)
+
 This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
@@ -740,37 +743,20 @@ und weglassen nullfähige Felder, deren Wert `null` ist, so müssen die Kunden a
 fehlt `default_topic_uuid` als `null`. Dauerhafte `stream.updated`-Ereignisse sind voll
 Schnappschüsse und `default_topic_uuid: null` explizit behalten.
 
-Wenn `direct_user_uuid` angegeben ist, erstellt das Backend einen normalen Stream mit
-die gleichen Bindungen, Rollen, Themen, Ereignisse und Datei ACL Regeln wie alle anderen
-Die einzigen zusätzlichen Invarianten sind `private: true`, eine deterministische
-Projektumfangströmung UUID für das nicht geordnete Identitätspaar und `owner`
-Ein normaler direkter Chat hat zwei
-Ein Selbstchat verwendet das wiederholte Paar `(user, user)`,
-enthält genau eine Bindung für den aktuellen Benutzer und gibt den aktuellen Benutzer zurück
-UUID in `direct_user_uuid` Wiederholung oder gleichzeitige Zusendung derselben Anfrage
-für ein Paar gibt den vorhandenen Stream zurück.
-Quelle oder direkte Identitätsfelder gibt HTTP `400` anstelle von
-Sie ignorieren die Identität.
+Mit `direct_user_uuid` erstellt der Server einen Stream mit den üblichen Regeln für
+Mitgliedschaft, Rollen, Themen, Ereignisse und Dateizugriff. Für Direktchats gilt
+`private: true`. Die Stream-UUID ergibt sich aus dem Projekt und dem ungeordneten
+Benutzerpaar. Jeder Teilnehmer erhält die Rolle `owner`. Ein Direktchat hat zwei
+Teilnehmer. Ein Selbstchat verwendet das Paar `(user, user)` mit nur einer Mitgliedschaft.
+`direct_user_uuid` enthält dann die UUID des aktuellen Benutzers. Wiederholte oder
+gleichzeitige Anfragen für dasselbe Paar liefern den bestehenden Stream zurück.
+Bei widersprüchlichen Identitätsangaben antwortet die API mit HTTP `400`.
 
-Unterstützte Quell-Nutzlasten:
-
-```json
-{
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null
-}
-```
-
-```json
-{
-  "source_name": "zulip",
-  "provider_uuid": "11111111-1111-5111-8111-111111111111",
-  "provider_identity": "123"
-}
-```
-
-Provider instances are stored once with their UUID and hostname. Public origins expose `source_name`, `provider_uuid`, and `provider_identity`; credentials and synchronization state remain private.
+Lassen Sie `source_name` beim Erstellen eines Streams weg. Für Android 1.4.8
+akzeptiert die API vorübergehend `"source_name": "native"` für normale, direkte und
+verschlüsselte Chats. Sie verwirft das Feld vor der Modellvalidierung. Andere Werte
+und die Felder `source`, `provider_uuid` und `provider_identity` werden abgelehnt.
+Antworten und Ereignisse für Streams enthalten keines dieser Felder.
 
 | Feld | Typ | Erforderlich bei der Erstellung | Nur für Lesen | Beschreibung |
 | --- | --- | --- | --- | --- |
@@ -788,9 +774,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die ungelesenen Daten des aktuellen Benutzers. |
 | `active_unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die Anzahl der nicht gelesenen Daten des aktuellen Benutzers, die unter den Notifizierungsmodi effektiver Streams /topic zulässig ist. |
 | `passive_unread_count` | ganzzahl | - Nein. | - Ja, das ist es. | Die verbleibende nicht gelesenen Daten des aktuellen Benutzers aus dem gedämpften Benachrichtigungsverkehr. |
-| `source_name` | `native`, `zulip` | - Nein. | - Nein. | Quelle-Name; Standard für `native`. |
-| `provider_uuid` | UUID or `null` | no | yes | Provider instance UUID; `null` for native origins. |
-| `provider_identity` | string, max 255 or `null` | no | yes | Identity within that provider; `null` for native origins. |
 | `invite_only` | Boolean | - Nein. | - Nein. | Streaming-Flagge nur auf Einladung. |
 | `announce` | Boolean | - Nein. | - Nein. | Ankündigung der Streaming-Flagge. |
 | `direct_user_uuid` | UUID | Bedingt | Nur bei Erstellung | Für private Streams erforderlich. UUID des Gesprächspartners; entspricht nur im Selbstchat dem aktuellen Benutzer. |
@@ -800,8 +783,6 @@ Provider instances are stored once with their UUID and hostname. Public origins 
 | `avatar` | URN-Zeichenfolge oder `null` | Nein | Über Aktionen | Referenz auf den Kanalavatar. Ein Workspace-Upload liefert `urn:image:<file_uuid>`. Bei `null` zeigt der Client einen Platzhalter an. |
 | `last_message_uuid` | UUID oder `null` | - Nein. | - Ja, das ist es. | Letzte Nachricht im Stream oder `null`, wenn es leer ist. |
 | `default_topic_uuid` | UUID oder `null` | - Nein. | - Ja, das ist es. | Aktuelles Standardthema UUID oder `null`, wenn kein Standardkonfiguration vorhanden ist. |
-| `provider` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Anbieter-Badge für von Anbietern unterstützte Streams; `null` für native Streams. |
-| `delivery` | Gegenstand oder `null` | - Nein. | - Ja, das ist es. | Aktuelle Anbieter-Befehls-Versandprojektion. |
 | `created_at` | Zeit und Datum | - Nein. | - Ja, das ist es. | Die Schöpfungszeit. |
 | `updated_at` | Zeit und Datum | - Nein. | - Ja, das ist es. | Zeit für die Aktualisierung. |
 
@@ -811,9 +792,6 @@ Erstellen einer Anfrage:
 {
   "name": "Engineering",
   "description": "Engineering workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "invite_only": false,
   "announce": false
 }
@@ -825,9 +803,6 @@ Erstellen Sie eine direkte Chat-Anfrage:
 {
   "name": "Direct",
   "description": "Private workspace",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "33333333-3333-3333-3333-333333333333"
 }
 ```
@@ -838,9 +813,6 @@ Selbst-Chat-Erstellungsanfrage:
 {
   "name": "Personal notes",
   "description": "",
-  "source_name": "native",
-  "provider_uuid": null,
-  "provider_identity": null,
   "direct_user_uuid": "11111111-1111-1111-1111-111111111111"
 }
 ```
@@ -854,7 +826,8 @@ Selbstchats an `private && direct_user_uuid == current_user_uuid`. Native Worksp
 unterstützt keine privaten Gruppen: Jeder private Stream benötigt eine nicht leere
 `direct_user_uuid`. `private: true` ohne Gesprächspartner ergibt HTTP `400`.
 
-`source_name`, `provider_uuid`, `provider_identity`, `direct_user_uuid`, `private`, and `private_index` are immutable through the public API. Native creation requires `source_name = "native"` and null provider fields.
+Bei Änderungen am Stream bleiben `direct_user_uuid`, `private` und `private_index` unveränderlich.
+Die vorübergehende Ausnahme für `source_name` gilt nur beim Erstellen.
 
 Stream-Benachrichtigungsmodus-Anfrage:
 
@@ -868,10 +841,8 @@ Content-Type: application/json
 }
 ```
 
-Native Stream-Mutationen aktualisieren den kanonischen PostgreSQL-Zustand und ihre Echtzeit
-Die Null `provider` und die Null `provider` werden in der Anforderungstransaktion
-`delivery` Felder beschreiben einen externen Projektions- und Betriebszustand; beide sind
-`null` für native Ströme.
+Der Server speichert Stream-Änderungen in PostgreSQL und stellt Echtzeitereignisse
+in derselben Transaktion in die Warteschlange.
 
 Stream-Leseaktion:
 
@@ -914,15 +885,12 @@ Eigentümer und Administratoren aktiver Kanäle können mit der Aktion
 `avatar_upload` PNG-, JPEG-, GIF- oder WebP-Dateien hochladen. Senden Sie das
 Multipart-Feld `file` mit bis zu 25 MiB. Die Aktion `avatar_reset` mit einem
 leeren JSON-Objekt entfernt das Bild. Beide Aktionen geben den aktualisierten
-Kanal mit HTTP 200 zurück. Die Bearbeitung gilt für aktive Kanäle. Direktchats,
-persönliche Chats sowie importierte Direkt- und Gruppen-DMs aus Zulip sind
-vom Vertrag ausgenommen.
+Kanal mit HTTP 200 zurück. Nur aktive Kanäle können bearbeitet werden.
+Direktchats und Selbstchats unterstützen keine Kanalavatare.
 
-Beim authentifizierten Dateidownload wird die aktuelle Kanalmitgliedschaft
-geprüft. Dies gilt für native und Zulip-Kanäle einschließlich Kanälen mit
-Einladungspflicht. In verschlüsselten Kanälen speichert der Server den Avatar
+Nur aktuelle Mitglieder können die Datei herunterladen. Das gilt auch für Kanäle
+mit Einladungspflicht. In verschlüsselten Kanälen speichert der Server den Avatar
 als lesbare Metadaten. Mitglieder benötigen zum Anzeigen keinen Chatschlüssel.
-Workspace speichert das Bild für Zulip-Kanäle lokal. Die Bridge überträgt es nicht.
 
 Hochladen, Ersetzen und Zurücksetzen erzeugen einen `stream.updated`-Snapshot mit
 einem optional leeren Feld `avatar`. Ein Ersatz erhält eine neue Datei-UUID.
@@ -945,7 +913,7 @@ Content-Type: application/json
 }
 ```
 
-`source_name` hat für den gesamten Stream einen gemeinsamen Wert, `native` oder `zulip`, der für alle Teilnehmer identisch ist. Ein Zulip-Stream erlaubt weder `encryption: true` noch `e2ee`-Nachrichten. Die öffentliche API erstellt nur native Streams; Zulip-Streams werden vom Provider verwaltet und behalten `encryption: false`.
+Das ignorierte Feld `source_name` hat keinen Einfluss auf die Schlüsselprüfung oder die Verschlüsselung.
 
 Nach dem Erstellen ist `encryption` unveränderlich. `PUT` lehnt `encryption` und `current_encryption_key_uuid` auch bei unveränderten Werten ab. Nur ein `owner` darf `key_announced` senden; Nachricht und aktuelle UUID werden atomar gespeichert. Die Ankündigung ist auch bei `encryption: false` erlaubt und ändert nur die UUID, nicht das Flag. Ein neuer unverschlüsselter Stream liefert `current_encryption_key_uuid: null`.
 
@@ -1011,10 +979,7 @@ Das Löschen einer Bindung entfernt den Zugriff des Benutzers auf den Stream.
 empfängt `stream.deleted` und dann `folder.updated` für das betroffene System und
 Jeder verbleibende Stream-Teilnehmer erhält
 `stream_binding.deleted` mit entferntem Bindungsmaterial `uuid`, `stream_uuid` und
-`user_uuid`. Für einen vom Anbieter unterstützten Stream können auch Bindungen hinzugefügt und gelöscht werden
-Die Kommission hat die Kommission aufgefordert, die`membership.add`Und ...`membership.remove`
-Die Provider-Brücke löst die abgegrenzte Provider-Identität und
-Abonnent oder Abonnent; native Streams führen keinen Provider-Betrieb aus.
+`user_uuid`.
 
 ## Streaming-Themen
 

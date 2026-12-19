@@ -68,16 +68,17 @@ def test_existing_v5_upgrade_does_not_rewrite_data_or_require_a_bridge(starting_
                 "SELECT to_jsonb(stream) FROM messenger_streams stream WHERE uuid=%s",
                 (stream,),
             ).fetchone()[0]
-            # The v6 cutover intentionally removes the nested source column.
-            # All original business data must survive its replacement.
-            assert {key: after[key] for key in before if key != "source"} == {
-                key: value for key, value in before.items() if key != "source"
+            retired = {
+                "source",
+                "source_name",
+                "provider_uuid",
+                "provider_identity",
+                "status",
             }
-            assert "source" not in after
-            assert after["source_name"] == "native"
-            assert after["provider_uuid"] is None
-            assert after["provider_identity"] is None
-            assert after["status"] == "active"
+            assert retired.isdisjoint(after)
+            for key, value in before.items():
+                if key not in retired:
+                    assert after[key] == value
             assert database.execute(
                 "SELECT to_regclass('public.workspace_zulip_v5_legacy_state')"
             ).fetchone() == (None,)
@@ -314,8 +315,6 @@ def test_data_conversion_rewrites_nested_forward_links_without_changing_edit_tim
     import base64
     import hashlib
 
-    from workspace.bridges.zulip import message_conversion
-
     # This helper belongs to the identity cutover, before payload columns
     # moved to immutable pages. End-to-end upgrades below still target HEAD.
     head = next(conftest.MIGRATIONS_DIR.glob("0272-*.py")).name
@@ -356,15 +355,11 @@ def test_data_conversion_rewrites_nested_forward_links_without_changing_edit_tim
             ).fetchone()
         assert edited == before
         assert digest == hashlib.sha256(payload["content"].encode()).hexdigest()
-        references = list(message_conversion.workspace_references(payload["content"]))
-        assert references[0][1] == str(new)
-        middle = message_conversion.parse_snapshot(references[0][2])
-        nested_reference = next(message_conversion.workspace_references(middle))
-        assert nested_reference[1] == str(new)
-        assert (
-            message_conversion.parse_snapshot(nested_reference[2])
-            == f"[Original](urn:message:{new}) Plain UUID: {old}"
-        )
+        expected = f"[Original](urn:message:{new}) Plain UUID: {old}"
+        for label in ("Forward", "Outer"):
+            snapshot = base64.urlsafe_b64encode(expected.encode()).decode().rstrip("=")
+            expected = f"[{label}](urn:forward:{new}?snapshot={snapshot})"
+        assert payload["content"] == expected
 
 
 def test_data_conversion_keeps_pending_projection_ordering_and_progress_on_new_ids():
