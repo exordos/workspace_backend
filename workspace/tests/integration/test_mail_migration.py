@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import importlib.util
+import uuid
 
 from workspace.tests.integration import conftest
 
@@ -90,3 +91,71 @@ def test_mail_schema_migration_round_trip(db):
           AND column_name = 'attachments_not_loaded'
         """
     ).fetchone() == ("false", "NO")
+
+
+def test_remove_only_legacy_caldav_calendars(db):
+    migration = _load_migration("0322-Remove-legacy-CalDAV-*.py")
+    owner, project, caldav, other = (uuid.uuid4() for _ in range(4))
+    conftest.seed_workspace_user(db, owner, "cassi-calendar")
+    db.execute(
+        """INSERT INTO m_external_accounts_v2
+            (uuid, project_id, owner_user_uuid, provider, settings)
+            VALUES (%s, %s, %s, ' CalDAV ', '{}'), (%s, %s, %s, 'google', '{}')""",
+        (caldav, project, owner, other, project, owner),
+    )
+    db.execute(
+        """INSERT INTO groupware_account_credentials
+            (external_account_uuid, service, encrypted_password)
+            VALUES (%s, 'calendar', %s)""",
+        (caldav, b"preserved"),
+    )
+    for name, account in (
+        ("Internal", None),
+        ("Other", other),
+        ("Linked", caldav),
+        ("Bound", caldav),
+        ("Detached", None),
+    ):
+        calendar, event = uuid.uuid4(), uuid.uuid4()
+        db.execute(
+            """INSERT INTO m_workspace_calendars
+                (uuid, project_id, owner_user_uuid, name, external_account_uuid)
+                VALUES (%s, %s, %s, %s, %s)""",
+            (calendar, project, owner, name, account),
+        )
+        db.execute(
+            """INSERT INTO m_workspace_calendar_events
+                (uuid, project_id, owner_user_uuid, calendar_uuid, payload, starts_at, ends_at)
+                VALUES (%s, %s, %s, %s, jsonb_build_object('title', %s::text),
+                        now(), now() + interval '1 hour')""",
+            (event, project, owner, calendar, name),
+        )
+        if name in ("Bound", "Detached"):
+            db.execute(
+                """INSERT INTO groupware_calendar_bindings (calendar_uuid, remote_path)
+                    VALUES (%s, '/old/')""",
+                (calendar,),
+            )
+            db.execute(
+                """INSERT INTO groupware_calendar_event_bindings
+                    (event_uuid, calendar_uuid, remote_path, etag, data)
+                    VALUES (%s, %s, '/old/event.ics', 'etag', 'data')""",
+                (event, calendar),
+            )
+
+    migration.upgrade(db)
+    migration.downgrade(db)
+    assert db.execute(
+        "SELECT name FROM m_workspace_calendars ORDER BY name"
+    ).fetchall() == [("Internal",), ("Other",)]
+    assert db.execute(
+        "SELECT payload->>'title' FROM m_workspace_calendar_events ORDER BY 1"
+    ).fetchall() == [("Internal",), ("Other",)]
+    assert db.execute("SELECT * FROM groupware_calendar_bindings").fetchall() == []
+    assert (
+        db.execute("SELECT * FROM groupware_calendar_event_bindings").fetchall() == []
+    )
+    assert db.execute(
+        "SELECT encrypted_password FROM groupware_account_credentials WHERE external_account_uuid=%s",
+        (caldav,),
+    ).fetchone() == (b"preserved",)

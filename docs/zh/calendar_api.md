@@ -27,11 +27,15 @@ Create a calendar with a name and an optional UUID. Workspace rejects external
 account links. Calendar and event routes return only internal resources,
 including when a client supplies a UUID or a date range.
 
-Migration 0321 keeps previously linked calendars, events, bindings and encrypted
-credentials in storage. The API hides those calendars and their events, and the
-worker no longer reads calendar credentials or contacts calendar servers.
-Existing external events are not copied into personal calendars. Stop older
-workers during the upgrade to end synchronization.
+Stop older workers before upgrading and back up the database. Migration 0321
+hides external calendars and their events. Migration 0322 permanently deletes
+Workspace calendars linked to a CalDAV account or carrying a CalDAV binding,
+including bindings left after account removal. Their events and remote bindings
+are deleted by cascade. A downgrade cannot restore them.
+
+Internal calendars, other providers' data, accounts and encrypted credentials
+are preserved. The worker no longer reads calendar credentials or contacts
+calendar servers. The migration leaves remote calendars untouched.
 
 The change feed filters snapshots before pagination and keeps existing cursor
 positions. For changes recorded before the upgrade, replay requires a matching
