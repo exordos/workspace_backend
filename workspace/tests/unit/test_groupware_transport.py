@@ -7,16 +7,13 @@ import imaplib
 import socket
 import ssl
 import uuid
-import zoneinfo
 from unittest import mock
 
 import pytest
-import requests
 from oslo_config import cfg
 
 from workspace.common import groupware_opts
 from workspace.services import (
-    groupware_calendar,
     groupware_content,
     groupware_mail,
     groupware_network,
@@ -210,175 +207,6 @@ def test_smtp_exposes_partial_recipient_refusal_without_provider_error_text():
     )
 
 
-CALDAV_ORIGIN = "https://calendar.example.test"
-
-
-def _response(url, code, body="", **headers):
-    response = requests.Response()
-    response.url = url
-    response.status_code = code
-    response.headers.update(headers)
-    response._content = body.encode()
-    return response
-
-
-def _xml(*items):
-    return (
-        '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
-        + "".join(
-            f"<d:response><d:href>{path}</d:href><d:propstat><d:prop>{prop}"
-            "</d:prop><d:status>HTTP/1.1 200 OK</d:status>"
-            "</d:propstat></d:response>"
-            for path, prop in items
-        )
-        + "</d:multistatus>"
-    )
-
-
-def test_caldav_preserves_propfind_on_redirect_and_discovers_all_calendars():
-    session = mock.Mock()
-    origin = CALDAV_ORIGIN
-    session.request.side_effect = [
-        _response(origin + "/principals/", 301, Location="/principals/me/"),
-        _response(
-            origin + "/principals/me/",
-            207,
-            _xml(
-                (
-                    "/principals/me/",
-                    "<d:current-user-principal><d:href>.</d:href></d:current-user-principal>",
-                )
-            ),
-        ),
-        _response(
-            origin + "/principals/me/",
-            207,
-            _xml(
-                (
-                    "/principals/me/",
-                    "<c:calendar-home-set><d:href>/home/me/</d:href></c:calendar-home-set>",
-                )
-            ),
-        ),
-        _response(
-            origin + "/home/me/",
-            207,
-            _xml(
-                ("/home/me/", "<d:resourcetype><d:collection/></d:resourcetype>"),
-                (
-                    "work/",
-                    "<d:resourcetype><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>"
-                    "<d:current-user-privilege-set><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>",
-                ),
-                (
-                    "shared/",
-                    "<d:resourcetype><c:calendar/></d:resourcetype><d:displayname>Shared</d:displayname>",
-                ),
-                (
-                    "tasks/",
-                    "<d:resourcetype><c:calendar/></d:resourcetype><c:supported-calendar-component-set>"
-                    '<c:comp name="VTODO"/></c:supported-calendar-component-set>',
-                ),
-            ),
-        ),
-    ]
-
-    calendars = groupware_calendar.Client(
-        session, origin + "/principals/", "person@example.org", "test"
-    ).calendars()
-
-    assert calendars == [
-        groupware_calendar.Calendar("/home/me/work/", "Work", True),
-        groupware_calendar.Calendar("/home/me/shared/", "Shared", False),
-    ]
-    assert session.request.call_args_list[0].args == (
-        "PROPFIND",
-        origin + "/principals/",
-    )
-    assert session.request.call_args_list[1].args == (
-        "PROPFIND",
-        origin + "/principals/me/",
-    )
-    assert all(
-        call.kwargs["allow_redirects"] is False
-        for call in session.request.call_args_list
-    )
-
-
-@pytest.mark.parametrize("location", ["https://other.test/me", "//other.test/me"])
-def test_caldav_does_not_forward_credentials_to_a_different_origin(location):
-    session = mock.Mock()
-    session.request.return_value = _response(
-        CALDAV_ORIGIN + "/principals/", 301, Location=location
-    )
-
-    with pytest.raises(groupware_calendar.CalendarError, match="Unexpected.+address"):
-        groupware_calendar.Client(
-            session, CALDAV_ORIGIN + "/principals/", "person@example.org", "test"
-        ).calendars()
-
-    assert session.request.call_count == 1
-
-
-def test_caldav_queries_a_calendar_and_guards_writes_with_an_etag():
-    session = mock.Mock()
-    path = "/home/me/work/meeting.ics"
-    origin = CALDAV_ORIGIN
-    session.request.side_effect = [
-        _response(
-            origin + "/home/me/work/",
-            207,
-            _xml(
-                (
-                    path,
-                    '<d:getetag>"1"</d:getetag><c:calendar-data>event</c:calendar-data>',
-                )
-            ),
-        ),
-        _response(origin + path, 204, ETag='"2"'),
-        _response(origin + path, 412),
-    ]
-    calendar = groupware_calendar.Calendar("/home/me/work/", "Work", True)
-    client = groupware_calendar.Client(
-        session, CALDAV_ORIGIN + "/principals/", "person@example.org", "test"
-    )
-    start = datetime.datetime(2026, 11, 25, 12, tzinfo=datetime.timezone.utc)
-    end = start + datetime.timedelta(days=1)
-
-    assert client.events(calendar, start, end) == [
-        groupware_calendar.Event(path, '"1"', "event")
-    ]
-    assert client.put(path, "modified event", etag='"1"') == '"2"'
-    with pytest.raises(groupware_calendar.CalendarHTTPError) as error:
-        client.delete(path, etag='"1"')
-
-    assert error.value.status == 412
-    assert (
-        b'start="20261125T120000Z"' in session.request.call_args_list[0].kwargs["data"]
-    )
-    assert session.request.call_args_list[1].kwargs["headers"]["If-Match"] == '"1"'
-    assert session.request.call_args_list[2].kwargs["headers"]["If-Match"] == '"1"'
-
-
-def test_caldav_empty_calendar_report_can_include_collection_etag():
-    session = mock.Mock()
-    path = "/home/me/empty/"
-    session.request.return_value = _response(
-        CALDAV_ORIGIN + path,
-        207,
-        _xml((path, '<d:getetag>"collection"</d:getetag>')),
-    )
-    calendar = groupware_calendar.Calendar(path, "Empty", True)
-    start = datetime.datetime(2026, 11, 25, tzinfo=datetime.timezone.utc)
-
-    assert (
-        groupware_calendar.Client(
-            session, CALDAV_ORIGIN + "/principals/", "person@example.org", "test"
-        ).events(calendar, start, start + datetime.timedelta(days=1))
-        == []
-    )
-
-
 def test_multipart_mail_preserves_text_html_and_attachment_bytes():
     fixture = email.message.EmailMessage()
     fixture["From"] = "Sender <sender@example.org>"
@@ -424,7 +252,11 @@ def test_multipart_mail_preserves_unnamed_inline_image_from_related_body():
     html = message.get_body(preferencelist=("html",))
     html.add_related(b"image-data", "image", "png", cid="<image@example.org>")
     message.add_attachment(
-        b"regular-image", "image", "png", filename="other.png", cid="<other@example.org>"
+        b"regular-image",
+        "image",
+        "png",
+        filename="other.png",
+        cid="<other@example.org>",
     )
 
     parsed = groupware_content.parse_mail(message.as_bytes())
@@ -433,38 +265,6 @@ def test_multipart_mail_preserves_unnamed_inline_image_from_related_body():
     assert parsed.attachments[0].content_id == "image@example.org"
     assert parsed.attachments[1].name == "other.png"
     assert parsed.attachments[1].content_id is None
-
-
-def test_event_projects_floating_and_all_day_dates_in_calendar_timezone():
-    prefix = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:work-event\r\n"
-    suffix = "\r\nSUMMARY:Встреча\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    timezone = zoneinfo.ZoneInfo("Europe/Moscow")
-    timed = groupware_content.parse_event(
-        prefix + "DTSTART:20261125T120000\r\nDURATION:PT45M" + suffix, timezone
-    )
-    all_day = groupware_content.parse_event(
-        prefix + "DTSTART;VALUE=DATE:20261125" + suffix, timezone
-    )
-
-    assert timed.title == "Встреча"
-    assert timed.starts_at == datetime.datetime(
-        2026, 11, 25, 9, tzinfo=datetime.timezone.utc
-    )
-    assert timed.ends_at - timed.starts_at == datetime.timedelta(minutes=45)
-    assert all_day.starts_at == datetime.datetime(
-        2026, 11, 24, 21, tzinfo=datetime.timezone.utc
-    )
-    assert all_day.ends_at - all_day.starts_at == datetime.timedelta(days=1)
-
-
-def test_recurring_event_is_not_written_as_a_single_event():
-    data = (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly-event\r\n"
-        "DTSTART:20261125T120000Z\r\nDURATION:PT45M\r\nRRULE:FREQ=WEEKLY\r\n"
-        "SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-
-    assert groupware_content.parse_event(data, datetime.timezone.utc) is None
 
 
 def _address(ip, port, family=socket.AF_INET):
@@ -562,26 +362,6 @@ def test_private_endpoint_rule_does_not_authorize_other_destinations(
     dial.assert_not_called()
 
 
-def test_caldav_connects_to_configured_private_ipv6_with_verified_tls(
-    monkeypatch, private_endpoints
-):
-    private_endpoints(["dav.example.test:443=fd00::7"])
-    lookup = mock.Mock(return_value=[_address("fd00::7", 443, socket.AF_INET6)])
-    monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    request = requests.Request(
-        "PROPFIND", "https://dav.example.test/principal/"
-    ).prepare()
-    adapter = groupware_network.HTTPSAdapter()
-    with pytest.raises(groupware_network.EndpointError, match="verified TLS"):
-        adapter.get_connection_with_tls_context(request, False)
-
-    pool = adapter.get_connection_with_tls_context(request, True)
-
-    assert (pool.scheme, pool.host, pool.port) == ("https", "fd00::7", 443)
-    assert pool.conn_kw["server_hostname"] == pool.assert_hostname == "dav.example.test"
-    assert request.headers["Host"] == "dav.example.test"
-
-
 def test_protocol_connect_pins_the_validated_ip_and_keeps_tls_hostname(monkeypatch):
     lookup = mock.Mock(return_value=[_address("8.8.8.8", 993)])
     dial = mock.Mock()
@@ -596,22 +376,6 @@ def test_protocol_connect_pins_the_validated_ip_and_keeps_tls_hostname(monkeypat
         dial.return_value, server_hostname="mail.example.test"
     )
     assert result is context.wrap_socket.return_value
-
-
-def test_caldav_pins_address_and_keeps_http_host_and_tls_hostname(monkeypatch):
-    lookup = mock.Mock(return_value=[_address("8.8.8.8", 8443)])
-    monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    request = requests.Request(
-        "PROPFIND", "https://dav.example.test:8443/principal/"
-    ).prepare()
-
-    pool = groupware_network.HTTPSAdapter().get_connection_with_tls_context(
-        request, True
-    )
-
-    assert (pool.scheme, pool.host, pool.port) == ("https", "8.8.8.8", 8443)
-    assert pool.conn_kw["server_hostname"] == pool.assert_hostname == "dav.example.test"
-    assert request.headers["Host"] == "dav.example.test:8443"
 
 
 def test_starttls_is_completed_before_authenticating_for_both_protocols(monkeypatch):

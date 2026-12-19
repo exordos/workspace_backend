@@ -12,9 +12,6 @@ import email.utils
 import typing
 import uuid
 
-import icalendar
-
-from workspace.calendar_api import models as calendar_models
 from workspace.mail_api.dm import payloads as mail_payloads
 
 
@@ -92,7 +89,9 @@ def _related_body_images(
                     continue
                 # An ambiguous ID must not resolve to a different image.
                 images[cid] = None if cid in images else id(item)
-            return {part_id: cid for cid, part_id in images.items() if part_id is not None}
+            return {
+                part_id: cid for cid, part_id in images.items() if part_id is not None
+            }
         if part.get_content_maintype() == "multipart":
             if part.get_content_subtype() == "related":
                 related = part
@@ -190,92 +189,3 @@ def compose_mail(
             attachment.body, media, subtype, filename=attachment.name
         )
     return outgoing
-
-
-def _utc(
-    value: datetime.datetime | datetime.date, zone: datetime.tzinfo
-) -> datetime.datetime:
-    if not isinstance(value, datetime.datetime):
-        value = datetime.datetime.combine(value, datetime.time(), tzinfo=zone)
-    elif value.tzinfo is None:
-        value = value.replace(tzinfo=zone)
-    return value.astimezone(datetime.timezone.utc)
-
-
-def parse_event(
-    data: str, calendar_zone: datetime.tzinfo
-) -> calendar_models.EventPayload | None:
-    events = icalendar.Calendar.from_ical(data).walk("VEVENT")
-    if len(events) != 1:
-        return None
-    event = events[0]
-    if event.keys() & {"RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID"}:
-        return None
-    if event.get("STATUS") == "CANCELLED" or "DTSTART" not in event:
-        return None
-    raw_start = event.decoded("DTSTART")
-    if "DTEND" in event:
-        raw_end = event.decoded("DTEND")
-    elif "DURATION" in event:
-        raw_end = raw_start + event.decoded("DURATION")
-    elif not isinstance(raw_start, datetime.datetime):
-        raw_end = raw_start + datetime.timedelta(days=1)
-    else:
-        return None
-    start = _utc(raw_start, calendar_zone)
-    end = _utc(raw_end, calendar_zone)
-    if start >= end:
-        return None
-    return calendar_models.EventPayload(
-        title=str(event.get("SUMMARY", ""))[:1024] or "Untitled event",
-        description=str(event["DESCRIPTION"]) if "DESCRIPTION" in event else None,
-        location=str(event["LOCATION"])[:2048] if "LOCATION" in event else None,
-        starts_at=start,
-        ends_at=end,
-    )
-
-
-def compose_event(
-    event_uuid: uuid.UUID,
-    payload: calendar_models.EventPayload,
-    original: str | None = None,
-) -> str:
-    event: icalendar.Component
-    if original is None:
-        document = icalendar.Calendar()
-        document.add("VERSION", "2.0")
-        document.add("PRODID", "-//Exordos//Workspace//EN")
-        event = icalendar.Event()
-        event.add("UID", f"workspace-{event_uuid}")
-        document.add_component(event)
-    else:
-        document, event = editable_event(original)
-        sequence = int(event.pop("SEQUENCE", 0))
-        event.add("SEQUENCE", sequence + 1)
-    for name, value in (
-        ("DTSTAMP", datetime.datetime.now(datetime.timezone.utc)),
-        ("DTSTART", payload.starts_at),
-        ("DTEND", payload.ends_at),
-        ("SUMMARY", payload.title),
-        ("DESCRIPTION", payload.description),
-        ("LOCATION", payload.location),
-    ):
-        event.pop(name, None)
-        if value is not None:
-            event.add(name, value)
-    event.pop("DURATION", None)
-    return document.to_ical().decode("utf-8")
-
-
-def editable_event(data: str) -> tuple[icalendar.Calendar, icalendar.Component]:
-    document = icalendar.Calendar.from_ical(data)
-    (event,) = document.walk("VEVENT")
-    if "ATTENDEE" in event or event.keys() & {
-        "RRULE",
-        "RDATE",
-        "EXRULE",
-        "EXDATE",
-        "RECURRENCE-ID",
-    }:
-        raise ValueError("Workspace edits only single events without attendees")
-    return document, event

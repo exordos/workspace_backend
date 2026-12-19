@@ -40,19 +40,22 @@ class ExternalAccountApplicationService:
         actor: ExternalAccountActor,
         account: external_models.ExternalAccount,
     ) -> None:
-        if groupware_accounts.is_groupware(account.provider):
-            resources = session.execute(
-                """
-                SELECT EXISTS (
-                    SELECT 1 FROM m_mail_folders WHERE external_account_uuid = %s
-                    UNION ALL
-                    SELECT 1 FROM m_workspace_calendars WHERE external_account_uuid = %s
-                ) AS present
-                """,
-                (account.uuid, account.uuid),
-            ).fetchone()
-            if resources["present"]:
-                raise exceptions.ValidationErrorException()
+        # ON DELETE SET NULL must not turn a linked calendar into a local one.
+        resources = session.execute(
+            """
+            SELECT 1 FROM m_workspace_calendars WHERE external_account_uuid = %s
+            UNION ALL
+            SELECT 1 FROM m_mail_folders WHERE external_account_uuid = %s AND %s
+            LIMIT 1
+            """,
+            (
+                account.uuid,
+                account.uuid,
+                groupware_accounts.is_groupware(account.provider),
+            ),
+        ).fetchone()
+        if resources is not None:
+            raise exceptions.ValidationErrorException()
         messenger_events.create_external_resource_event(
             actor.project_id,
             actor.user_uuid,
@@ -75,7 +78,7 @@ class ExternalAccountApplicationService:
             if spec.keys() - {"uuid", "provider", "settings"} or "settings" not in spec:
                 raise exceptions.ValidationErrorException()
             settings, password = groupware_accounts.normalize(
-                typing.cast(str, provider), spec["settings"], require_password=True
+                spec["settings"], require_password=True
             )
             spec = {**spec, "settings": settings}
         spec = {**spec, "project_id": actor.project_id}
@@ -88,7 +91,7 @@ class ExternalAccountApplicationService:
             ExternalAccountApplicationService._groupware_store().save(
                 session,
                 account.uuid,
-                groupware_accounts.PROVIDERS[account.provider],
+                "mail",
                 password,
             )
         messenger_events.create_external_resource_event(
@@ -134,7 +137,6 @@ class ExternalAccountApplicationService:
             raise exceptions.ValidationErrorException()
         disabled = spec.get("disabled", account.disabled)
         settings, password = groupware_accounts.normalize(
-            account.provider,
             {**account.settings, **updates},
             require_password=account.disabled and not disabled,
         )
@@ -158,7 +160,7 @@ class ExternalAccountApplicationService:
                 store.save(
                     session,
                     account.uuid,
-                    groupware_accounts.PROVIDERS[account.provider],
+                    "mail",
                     password,
                 )
             account.status = external_models.ExternalAccountStatus.NEW.value

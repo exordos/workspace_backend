@@ -4,14 +4,12 @@
 import collections.abc
 import contextlib
 import dataclasses
-import datetime
 import hmac
 import imaplib
 import logging
 import smtplib
 import typing
 
-import requests
 from cryptography import exceptions as crypto_exceptions
 from gcl_looper.services import basic
 from oslo_config import cfg
@@ -23,7 +21,6 @@ from workspace.messenger_api import events
 from workspace.messenger_api.dm import external_models
 from workspace.services import (
     groupware_accounts,
-    groupware_calendar,
     groupware_credentials,
     groupware_delivery,
     groupware_mail,
@@ -33,13 +30,11 @@ from workspace.services import (
 LOG = logging.getLogger(__name__)
 MAIL_BATCH_PER_FOLDER = 25
 MAIL_BYTES_PER_SYNC = 64 * 1024 * 1024
-CALENDAR_SYNC_SPAN = datetime.timedelta(days=365)
 
 
 @dataclasses.dataclass(frozen=True)
 class Connection:
     account: external_models.ExternalAccount
-    service: groupware_credentials.Service
     password: str = dataclasses.field(repr=False)
 
 
@@ -89,11 +84,11 @@ class Synchronizer:
         with self._engine.session_manager() as session:
             row = session.execute(
                 """
-                SELECT credentials.external_account_uuid, credentials.service
+                SELECT credentials.external_account_uuid
                 FROM groupware_account_credentials credentials
                 JOIN m_external_accounts_v2 account ON account.uuid = credentials.external_account_uuid
                 WHERE NOT account.disabled AND credentials.next_sync_at <= now()
-                  AND account.provider IN ('imap_smtp', 'caldav')
+                  AND account.provider = 'imap_smtp' AND credentials.service = 'mail'
                 ORDER BY credentials.next_sync_at, credentials.external_account_uuid
                 LIMIT 1 FOR UPDATE OF credentials SKIP LOCKED
                 """
@@ -101,26 +96,25 @@ class Synchronizer:
             if row is None:
                 return None
             account_uuid = row["external_account_uuid"]
-            service = row["service"]
             session.execute(
                 """
                 UPDATE groupware_account_credentials
                 SET next_sync_at = now() + %s * interval '1 second'
-                WHERE external_account_uuid = %s AND service = %s
+                WHERE external_account_uuid = %s AND service = 'mail'
                 """,
-                (self._interval, account_uuid, service),
+                (self._interval, account_uuid),
             )
             account = external_models.ExternalAccount.objects.get_one(
                 filters={"uuid": filters.EQ(account_uuid)}, session=session
             )
             try:
-                password = self._store.load(session, account_uuid, service)
+                password = self._store.load(session, account_uuid, "mail")
             except crypto_exceptions.InvalidTag:
                 LOG.error("Unable to decrypt an external groupware credential")
                 return None
             if password is None or account.disabled:
                 return None
-            return Connection(account, service, password)
+            return Connection(account, password)
 
     def _current(
         self, session: typing.Any, connection: Connection
@@ -135,7 +129,7 @@ class Synchronizer:
         )
         if account is None:
             return None
-        password = self._store.load(session, account.uuid, connection.service)
+        password = self._store.load(session, account.uuid, "mail")
         if password is None or not hmac.compare_digest(
             password.encode(), connection.password.encode()
         ):
@@ -259,47 +253,17 @@ class Synchronizer:
                 )
             _update_state(session, account, "error" if error else "active", error)
 
-    def _sync_calendars(self, connection: Connection) -> None:
-        settings = connection.account.settings
-        now = datetime.datetime.now(datetime.timezone.utc)
-        start = now - CALENDAR_SYNC_SPAN
-        end = now + CALENDAR_SYNC_SPAN
-        with requests.Session() as http_session:
-            client = groupware_calendar.Client(
-                http_session, settings["url"], settings["username"], connection.password
-            )
-            results = [
-                (calendar, client.events(calendar, start, end))
-                for calendar in client.calendars()
-            ]
-        with self._engine.session_manager() as session:
-            account = self._current(session, connection)
-            if account is None:
-                return
-            projection = groupware_projection.AccountProjection(session, account)
-            for source, incoming in results:
-                calendar = projection.calendar(source)
-                projection.reconcile_calendar(
-                    calendar, incoming, start, end, source.timezone, now
-                )
-            _update_state(session, account, "active", None)
-
     def sync_next(self) -> bool:
         connection = self._claim()
         if connection is None:
             return False
         try:
-            if connection.service == "mail":
-                self._sync_mail(connection)
-            else:
-                self._sync_calendars(connection)
+            self._sync_mail(connection)
         except (
             imaplib.IMAP4.error,
             smtplib.SMTPException,
             OSError,
             ValueError,
-            groupware_calendar.CalendarError,
-            requests.RequestException,
         ):
             # Remote error strings can include account credentials or message data.
             with self._engine.session_manager() as session:
@@ -309,9 +273,7 @@ class Synchronizer:
                         session,
                         account,
                         "error",
-                        "Unable to connect or synchronize with the IMAP server."
-                        if connection.service == "mail"
-                        else "Unable to connect or synchronize with the external server.",
+                        "Unable to connect or synchronize with the IMAP server.",
                     )
         return True
 

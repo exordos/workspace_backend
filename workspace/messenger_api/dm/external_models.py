@@ -68,7 +68,7 @@ class ExternalAccount(
     models.ModelWithTimestamp,
     orm.SQLStorableMixin,
 ):
-    __tablename__ = "m_external_accounts_v2"
+    __tablename__ = "m_workspace_supported_external_accounts"
 
     owner_user_uuid = properties.property(types.UUID(), required=True, read_only=True)
     provider = properties.property(
@@ -94,7 +94,7 @@ class ExternalAccount(
 
     def validate(self) -> None:
         super().validate()
-        if self.provider.strip().lower() == "zulip":
+        if self.provider.strip().lower() in {"zulip", "calendar", "caldav"}:
             raise exceptions.ValidationErrorException()
 
     @classmethod

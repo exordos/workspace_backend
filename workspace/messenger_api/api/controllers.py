@@ -1418,7 +1418,7 @@ class ExternalAccountJSONPacker(ObjectJSONPacker):
             provider = result.get("provider")
             if groupware_accounts.is_groupware(provider):
                 result["settings"] = groupware_accounts.public_settings(
-                    provider, result["settings"]
+                    result["settings"]
                 )
             else:
                 result["settings"] = external_models.public_settings(result["settings"])

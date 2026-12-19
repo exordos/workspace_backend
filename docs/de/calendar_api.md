@@ -21,52 +21,24 @@ supports the normal pagination and `calendar_uuid` filter.
 Events and calendars use the shared Workspace cursor and `calendar.event.*` and
 `calendar.calendar.*` realtime kinds.
 
-## External Accounts
+## Internal calendars
 
-Use `/api/workspace/v1/external_accounts/` for accounts linked to Mail, Calendar
-or Messenger. `/api/workspace/v1/messenger/external_accounts/` is an alias.
-The read-only `capabilities` array describes which sections can reference the
-account. Connection and delivery status are separate from capabilities.
+Create a calendar with a name and an optional UUID. Workspace rejects external
+account links. Calendar and event routes return only internal resources,
+including when a client supplies a UUID or a date range.
 
-Create a CalDAV account by sending the following JSON to the external-accounts
-collection. A user can connect several accounts in one Workspace project. The
-worker discovers every calendar that supports events for each account.
+Stop older workers before upgrading and back up the database. Migration 0321
+hides external calendars and their events. Migration 0322 permanently deletes
+Workspace calendars linked to a CalDAV account or carrying a CalDAV binding,
+including bindings left after account removal. Their events and remote bindings
+are deleted by cascade. A downgrade cannot restore them.
 
-```json
-{
-  "provider": "caldav",
-  "settings": {
-    "url": "https://calendar.example.org/remote.php/dav/",
-    "username": "customer",
-    "password": "application-password"
-  }
-}
-```
+Internal calendars, other providers' data, accounts and encrypted credentials
+are preserved. The worker no longer reads calendar credentials or contacts
+calendar servers. The migration leaves remote calendars untouched.
 
-Use the server's HTTPS CalDAV address. Redirects can stay on that HTTPS origin.
-If the host redirects to a different origin, use the final CalDAV address.
-For servers on private networks, have the Backend operator
-[configure the CalDAV endpoint](mail_api.md#private-groupware-endpoints).
-Workspace stores the password encrypted and omits it from responses and events.
-The synchronization worker changes `status` to `active` when discovery and the
-first pull succeed. It synchronizes one-time events within a year on either side
-of the current date.
-
-Use the existing event routes to create, edit, or delete one-time events on a
-writable CalDAV calendar. Workspace uses the provider's ETag so a concurrent
-provider edit is kept and picked up on the next sync. Provider calendar
-collections, recurring series, invitations, and moves involving a CalDAV
-calendar are outside these operations.
-
-For safe retries after an uncertain create result, supply a client-generated
-event `uuid` on `POST /v1/calendar/events/` and reuse it with the same calendar
-and payload. CalDAV creation uses that UUID to identify the remote event and
-recover the same resource on retry.
-
-To disconnect, send `{"disabled": true}` to the account's update route. This
-removes the stored password and stops the next sync. Imported resources stay
-linked to the disabled account. Accounts with imported resources can be
-disconnected through this update, which preserves their links. To reconnect,
-update `disabled` to `false` and
-include a new `settings.password`. To use a different endpoint or login, create
-another account.
+The change feed filters snapshots before pagination and keeps existing cursor
+positions. For changes recorded before the upgrade, replay requires a matching
+internal calendar that already existed when the change was recorded. If the
+calendar was deleted and its origin cannot be verified, replay skips that old
+snapshot. New internal changes retain their origin even after calendar deletion.

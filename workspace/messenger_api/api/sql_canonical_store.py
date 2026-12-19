@@ -62,7 +62,7 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
             event."updated_at", event."schema_version",
             event."object_type", event."action",
             NULL::jsonb AS poll_previews, NULL::jsonb AS poll_my_votes
-        FROM "m_workspace_events" AS event
+        FROM "m_workspace_supported_direct_events" AS event
         WHERE event."project_id" = %s
           AND event."user_uuid" = %s
           AND event."epoch_version" > %s
@@ -123,7 +123,7 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
             event."schema_version", event."object_type", event."action",
             event."payload"#>'{{user_uuid,poll_previews_v1}}' AS poll_previews,
             override."payload"#>'{{user_uuid,poll_my_votes_v1}}' AS poll_my_votes
-        FROM "m_workspace_broadcast_message_events_v1" AS event
+        FROM "m_workspace_supported_broadcast_events" AS event
         JOIN "m_workspace_event_audience_members_v1" AS recipient
           ON recipient."audience_snapshot_uuid" =
               event."audience_snapshot_uuid"

@@ -2,7 +2,6 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import contextlib
-import datetime
 import email.message
 import smtplib
 import uuid
@@ -12,7 +11,6 @@ import pytest
 from cryptography import exceptions
 from cryptography.hazmat.primitives.ciphers import aead
 from oslo_config import cfg
-from restalchemy.common import exceptions as ra_exceptions
 from restalchemy.storage.sql import engines
 
 from workspace.common import groupware_opts
@@ -20,9 +18,6 @@ from workspace.mail_api.dm import models as mail_models
 from workspace.messenger_api import file_storage
 from workspace.messenger_api.dm import external_models
 from workspace.services import (
-    groupware_caldav_write,
-    groupware_calendar,
-    groupware_content,
     groupware_credentials,
     groupware_delivery,
     groupware_mail,
@@ -51,17 +46,7 @@ def _account(api, address):
     return uuid.UUID(response.json()["uuid"])
 
 
-def _event(calendar, title):
-    return groupware_calendar.Event(
-        calendar.path + "same.ics",
-        '"1"',
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event\r\n"
-        "DTSTART:20261125T120000Z\r\nDURATION:PT45M\r\n"
-        f"SUMMARY:{title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
-    )
-
-
-def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
+def test_two_mailboxes_are_visible_and_keep_distinct_ids(
     workspace_api, db, tmp_path, monkeypatch
 ):
     monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
@@ -82,9 +67,6 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
         b"attachment", "application", "octet-stream", filename="sample.bin"
     )
     mail = groupware_mail.Message(3, source.as_bytes(), False, True)
-    first = groupware_calendar.Calendar("/calendars/first/", "First", True)
-    second = groupware_calendar.Calendar("/calendars/second/", "Second", False)
-
     engine = engines.engine_factory.get_engine()
     for _ in range(2):
         with engine.session_manager() as session:
@@ -94,25 +76,12 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
             projection = groupware_projection.AccountProjection(session, account)
             folder = projection.mail_folder(inbox)
             first_message = projection.mail_message(folder, 42, mail)
-            for calendar in (first, second):
-                projection.calendar_event(
-                    projection.calendar(calendar),
-                    _event(calendar, calendar.name),
-                    datetime.timezone.utc,
-                )
-
             account = external_models.ExternalAccount.objects.get_one(
                 filters={"uuid": home}, session=session
             )
             projection = groupware_projection.AccountProjection(session, account)
             folder = projection.mail_folder(inbox)
             second_message = projection.mail_message(folder, 42, mail)
-            projection.calendar_event(
-                projection.calendar(first),
-                _event(first, "Other"),
-                datetime.timezone.utc,
-            )
-
             assert first_message.uuid != second_message.uuid
 
     messages = workspace_api.get("/v1/mail/messages/").json()
@@ -155,12 +124,6 @@ def test_two_mailboxes_and_multiple_calendars_are_visible_and_keep_distinct_ids(
         "WHERE project_id=%s AND object_type='file' AND payload->>'uuid'=ANY(%s)",
         (workspace_api.project_id, list(attachments)),
     ).fetchone() == (0,)
-    calendars = workspace_api.get("/v1/calendar/calendars/").json()
-    assert len(calendars) == 3
-    assert sum(item["external_account_uuid"] == str(work) for item in calendars) == 2
-    events = workspace_api.get("/v1/calendar/events/").json()
-    assert {item["payload"]["title"] for item in events} == {"First", "Second", "Other"}
-    assert workspace_api.get("/v1/calendar/events/", user=other_user).json() == []
 
 
 def test_credentials_are_encrypted_and_bound_to_the_account_and_service(
@@ -386,26 +349,10 @@ def test_groupware_connect_sync_disconnect_and_reconnect_api(
         },
     )
     assert mail.status_code == 201, mail.text
-    calendar = workspace_api.post(
-        "/v1/external_accounts/",
-        permissions=permissions,
-        json={
-            "provider": "caldav",
-            "settings": {
-                "url": "https://calendar.example.test/dav/",
-                "username": "calendar-login",
-                "password": secret,
-            },
-        },
-    )
-    assert calendar.status_code == 201, calendar.text
     assert mail.json()["capabilities"] == ["mail"]
-    assert calendar.json()["capabilities"] == ["calendar"]
-    assert mail.json()["status"] == calendar.json()["status"] == "new"
-    assert all(
-        secret not in response.text and "password" not in response.json()["settings"]
-        for response in (mail, calendar)
-    )
+    assert mail.json()["status"] == "new"
+    assert secret not in mail.text
+    assert "password" not in mail.json()["settings"]
 
     imap = mock.Mock()
     imap.folders.return_value = [groupware_mail.Folder(b"Inbox", "Inbox", "inbox")]
@@ -424,14 +371,8 @@ def test_groupware_connect_sync_disconnect_and_reconnect_api(
         smtp_open.side_effect = smtplib.SMTPServerDisconnected("fixture")
     monkeypatch.setattr(groupware_mail, "open_imap", imap_open)
     monkeypatch.setattr(groupware_mail, "open_smtp", smtp_open)
-    caldav = mock.Mock()
-    calendar_source = groupware_calendar.Calendar("/dav/home/", "Personal", True)
-    caldav.calendars.return_value = [calendar_source]
-    caldav.events.return_value = [_event(calendar_source, "Imported")]
-    monkeypatch.setattr(groupware_calendar, "Client", mock.Mock(return_value=caldav))
     engine = engines.engine_factory.get_engine()
     sync = groupware_sync.Synchronizer(engine, groupware_store, interval=300)
-    assert sync.sync_next() is True
     assert sync.sync_next() is True
     assert sync.sync_next() is False
     imap_open.assert_called_once_with(
@@ -455,11 +396,6 @@ def test_groupware_connect_sync_disconnect_and_reconnect_api(
         if item["payload"]["kind"] == "mail.message.created"
     ]
     assert created_event["snapshot"]["attachments_not_loaded"] is smtp_available
-    assert [
-        entry["payload"]["title"]
-        for entry in workspace_api.get("/v1/calendar/events/").json()
-    ] == ["Imported"]
-
     mail_uuid = mail.json()["uuid"]
     mail_path = f"/v1/external_accounts/{mail_uuid}"
     mail_state = workspace_api.get(mail_path, permissions=permissions).json()
@@ -640,142 +576,28 @@ def test_mail_import_saves_bodies_with_nul_and_advances_checkpoint(
     ).fetchone() == (40, 2)
 
 
-@pytest.mark.parametrize(
-    "create_result", ("etag", "read_failed", "rolled_back", "imported")
-)
-def test_calendar_api_writes_provider_events_and_protects_against_conflicts(
-    workspace_api, db, groupware_store, monkeypatch, create_result
+@pytest.mark.parametrize("provider", ("caldav", "imap_smtp"))
+def test_worker_ignores_legacy_calendar_credentials(
+    workspace_api, db, groupware_store, provider
 ):
-    created_account = workspace_api.post(
-        "/v1/external_accounts/",
-        permissions=ACCOUNT_PERMISSIONS,
-        json={
-            "provider": "caldav",
-            "settings": {
-                "url": "https://calendar.example.test/remote.php/dav/",
-                "username": "login",
-                "password": "fixture",
-            },
-        },
+    account = _account(workspace_api, "first@example.test")
+    db.execute(
+        "UPDATE m_external_accounts_v2 SET provider=%s WHERE uuid=%s",
+        (provider, account),
     )
-    assert created_account.status_code == 201, created_account.text
-    client = mock.Mock()
-    source = groupware_calendar.Calendar(
-        "/remote.php/dav/calendars/login/test/", "Personal", True
+    db.execute(
+        """INSERT INTO groupware_account_credentials
+           (external_account_uuid, service, encrypted_password)
+           VALUES (%s, 'calendar', %s)""",
+        (account, b"unused"),
     )
-    server = {}
-
-    def put(path, data, *, etag):
-        old = server.get(path)
-        if (old.etag if old is not None else None) != etag:
-            raise groupware_calendar.CalendarHTTPError(412)
-        tag = f'"{uuid.uuid4()}"'
-        server[path] = groupware_calendar.Event(path, tag, data)
-        if etag is None and create_result == "read_failed":
-            return None
-        return tag
-
-    def delete(path, *, etag):
-        assert server[path].etag == etag
-        del server[path]
-
-    client.calendars.return_value = [source]
-    client.events.side_effect = lambda *args: list(server.values())
-    client.get.side_effect = lambda path: server[path]
-    client.put.side_effect = put
-    client.delete.side_effect = delete
-    monkeypatch.setattr(groupware_calendar, "Client", mock.Mock(return_value=client))
     sync = groupware_sync.Synchronizer(
         engines.engine_factory.get_engine(), groupware_store, interval=300
     )
-    assert sync.sync_next()
-    (calendar,) = workspace_api.get("/v1/calendar/calendars/").json()
-    assert calendar["read_only"] is False
-    event_payload = {
-        "kind": "event",
-        "title": "Created in Workspace",
-        "starts_at": "2026-11-25T13:00:00Z",
-        "ends_at": "2026-11-25T13:15:00Z",
-    }
-    request = {"calendar_uuid": calendar["uuid"], "payload": event_payload}
-    if create_result in ("rolled_back", "imported"):
-        request["uuid"] = str(uuid.uuid4())
-        with monkeypatch.context() as patch:
-            patch.setattr(
-                groupware_caldav_write,
-                "write_event_binding",
-                mock.Mock(side_effect=ra_exceptions.ValidationErrorException),
-            )
-            failed = workspace_api.post("/v1/calendar/events/", json=request)
-        assert failed.status_code == 400
-        assert len(server) == 1
-        assert workspace_api.get("/v1/calendar/events/").json() == []
-        if create_result == "imported":
-            db.execute(
-                "UPDATE groupware_account_credentials SET next_sync_at = now() WHERE external_account_uuid = %s",
-                (created_account.json()["uuid"],),
-            )
-            assert sync.sync_next()
-    if create_result == "read_failed":
-        client.get.side_effect = groupware_calendar.CalendarError(
-            "fixture read failure"
-        )
-    event = workspace_api.post("/v1/calendar/events/", json=request)
-    assert event.status_code == 201, event.text
-    if "uuid" in request:
-        assert event.json()["uuid"] == request["uuid"]
-        replay = workspace_api.post("/v1/calendar/events/", json=request)
-        assert replay.status_code == 201
-        assert replay.json() == event.json()
-    event_path = f"/v1/calendar/events/{event.json()['uuid']}"
-    (remote_path,) = server
-    assert (
-        groupware_content.parse_event(
-            server[remote_path].data, datetime.timezone.utc
-        ).title
-        == event_payload["title"]
-    )
-    if create_result == "read_failed":
-        assert workspace_api.delete(event_path).status_code == 400
-        db.execute(
-            "UPDATE groupware_account_credentials SET next_sync_at = now() WHERE external_account_uuid = %s",
-            (created_account.json()["uuid"],),
-        )
-        assert sync.sync_next()
-    updated = workspace_api.put(
-        event_path, json={"payload": {**event_payload, "title": "Edited in Workspace"}}
-    )
-    assert updated.status_code == 200, updated.text
-    assert (
-        groupware_content.parse_event(
-            server[remote_path].data, datetime.timezone.utc
-        ).title
-        == "Edited in Workspace"
-    )
-
-    remote = server[remote_path]
-    server[remote_path] = groupware_calendar.Event(
-        remote_path,
-        '"changed"',
-        remote.data.replace("Edited in Workspace", "Edited at provider"),
-    )
-    conflict = workspace_api.put(
-        event_path, json={"payload": {**event_payload, "title": "Conflict"}}
-    )
-    assert conflict.status_code == 400
-    assert (
-        workspace_api.get(event_path).json()["payload"]["title"]
-        == "Edited in Workspace"
-    )
-    db.execute(
-        "UPDATE groupware_account_credentials SET next_sync_at = now() WHERE external_account_uuid = %s",
-        (created_account.json()["uuid"],),
-    )
-    assert sync.sync_next()
-    assert (
-        workspace_api.get(event_path).json()["payload"]["title"] == "Edited at provider"
-    )
-    assert len(workspace_api.get("/v1/calendar/events/").json()) == 1
-    assert workspace_api.delete(event_path).status_code == 204
-    assert workspace_api.get(event_path).status_code == 404
-    assert not server
+    with mock.patch.object(groupware_store, "load") as load:
+        assert sync.sync_next() is False
+        load.assert_not_called()
+    assert db.execute(
+        "SELECT encrypted_password FROM groupware_account_credentials WHERE external_account_uuid=%s",
+        (account,),
+    ).fetchone() == (b"unused",)

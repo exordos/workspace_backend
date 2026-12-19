@@ -631,7 +631,7 @@ class WorkspaceEvent(
 
 
 class WorkspaceVisibleEvent(WorkspaceEvent):
-    __tablename__ = "m_workspace_visible_events"
+    __tablename__ = "m_workspace_supported_visible_events"
 
 
 class WorkspaceProject(

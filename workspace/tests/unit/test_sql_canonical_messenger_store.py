@@ -419,8 +419,8 @@ def test_canonical_store_events_preserve_cursor_scope_order_and_limit(monkeypatc
     assert result == [{"epoch_version": 21}]
     statement, parameters = session.statements[2]
     assert statement.count("LIMIT %s") == 3
-    assert 'FROM "m_workspace_events"' in statement
-    assert 'FROM "m_workspace_broadcast_message_events_v1"' in statement
+    assert 'FROM "m_workspace_supported_direct_events"' in statement
+    assert 'FROM "m_workspace_supported_broadcast_events"' in statement
     assert statement.count('FROM "messenger_stream_bindings" AS binding') == 2
     assert "m_workspace_messages" not in statement
     assert "m_confirmed_external" not in statement
