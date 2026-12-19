@@ -3,11 +3,9 @@
 
 _CAPABILITIES = {
     "mail": ("mail",),
-    "calendar": ("calendar",),
     "imap_smtp": ("mail",),
-    "caldav": ("calendar",),
-    "google": ("mail", "calendar"),
-    "microsoft": ("mail", "calendar"),
+    "google": ("mail",),
+    "microsoft": ("mail",),
 }
 
 

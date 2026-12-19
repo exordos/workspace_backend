@@ -725,6 +725,11 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     ) == {"post"}
     calendar = _component_schema(specification, "Calendar_Get")
     assert "timezone" not in calendar["properties"]
+    assert "external_account_uuid" not in calendar["properties"]
+    assert set(_component_schema(specification, "Calendar_Create")["properties"]) == {
+        "uuid",
+        "name",
+    }
     calendar_event = _component_schema(specification, "CalendarEvent_Create")
     event = calendar_event["properties"]["payload"]["oneOf"][0]
     assert set(event["properties"]) == {
@@ -746,6 +751,7 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
         "properties"
     ]["capabilities"]
     assert capabilities["readOnly"] is True
+    assert "calendar" not in capabilities["items"]["enum"]
     assert "/v1/providers/" not in paths
     push_device_path = "/v1/push_devices/{PushDeviceUuid}"
     assert set(paths[push_device_path]) == {"put", "delete"}

@@ -286,7 +286,7 @@ def add_public_projection_contract(
     schemas = specification["components"]["schemas"]
     _component_schema(schemas, "ExternalAccount_Get")["properties"]["capabilities"] = {
         "type": "array",
-        "items": {"type": "string", "enum": ["mail", "calendar", "messenger"]},
+        "items": {"type": "string", "enum": ["mail", "messenger"]},
         "readOnly": True,
     }
     # Draft persistence only supports markdown.
@@ -1087,8 +1087,8 @@ def add_external_account_contract(
     ]
     settings["description"] = (
         "Provider-specific settings. IMAP/SMTP uses email, optional username, and imap/smtp "
-        "objects with host, port, and tls (implicit or starttls). CalDAV uses an HTTPS url and "
-        "username. Password is required to connect or reconnect and is never returned."
+        "objects with host, port, and tls (implicit or starttls). "
+        "Password is required to connect or reconnect and is never returned."
     )
     settings["properties"] = {"password": {"type": "string", "writeOnly": True}}
     for path in ("/v1/external_accounts/", "/v1/messenger/external_accounts/"):
@@ -1160,7 +1160,7 @@ def add_calendar_contract(
         schemas,
         "Calendar",
         "Create",
-        ("uuid", "name", "external_account_uuid"),
+        ("uuid", "name"),
         ["name"],
     )
     _write_fields(schemas, "Calendar", "Update", ("name",), ["name"])

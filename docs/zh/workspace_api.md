@@ -7,8 +7,8 @@ This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
 push-device registrations, Mail, Calendar, and REST events all use
-`workspace-api`. Mail and Calendar share Workspace external accounts and
-the existing realtime cursor.
+`workspace-api`. Mail and Calendar share the realtime cursor. Only Mail uses
+external accounts for synchronization.
 
 美国人Messenger资源,会员,用户状态,事件,提供商映射
 客户端设置在 PostgreSQL 中是正规的.

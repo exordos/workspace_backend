@@ -81,11 +81,6 @@ components:
           format: date-time
           readOnly: true
           default: '2006-01-02T15:04:05.000576Z'
-        external_account_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
         name:
           type: string
           example: any_string
@@ -117,11 +112,6 @@ components:
           example: any_string
           minLength: 1
           maxLength: 256
-        external_account_uuid:
-          type: string
-          example: 00000000-0000-0000-0000-000000000000
-          format: uuid
-          nullable: true
       required:
       - name
     Calendar_Update:
@@ -461,8 +451,8 @@ components:
             key: value
           description: Provider-specific settings. IMAP/SMTP uses email, optional
             username, and imap/smtp objects with host, port, and tls (implicit or
-            starttls). CalDAV uses an HTTPS url and username. Password is required
-            to connect or reconnect and is never returned.
+            starttls). Password is required to connect or reconnect and is never
+            returned.
           properties:
             password:
               type: string
@@ -486,7 +476,6 @@ components:
             type: string
             enum:
             - mail
-            - calendar
             - messenger
           readOnly: true
       required:
@@ -3102,14 +3091,6 @@ components:
         example: 00000000-0000-0000-0000-000000000000
         format: uuid
         readOnly: true
-    Calendar_external_account_uuid:
-      name: external_account_uuid
-      in: query
-      schema:
-        type: string
-        example: 00000000-0000-0000-0000-000000000000
-        format: uuid
-        nullable: true
     Calendar_name:
       name: name
       in: query
@@ -6746,7 +6727,6 @@ paths:
       - $ref: '#/components/parameters/Calendar_created_at'
       - $ref: '#/components/parameters/Calendar_updated_at'
       - $ref: '#/components/parameters/Calendar_owner_user_uuid'
-      - $ref: '#/components/parameters/Calendar_external_account_uuid'
       - $ref: '#/components/parameters/Calendar_name'
       - $ref: '#/components/parameters/Calendar_primary'
       - $ref: '#/components/parameters/Calendar_read_only'

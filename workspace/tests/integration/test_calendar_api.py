@@ -61,7 +61,124 @@ def test_calendar_event_crud_filters_and_move_are_owner_scoped(workspace_api):
     ]
 
 
-def test_unlinking_account_preserves_calendar_and_events(workspace_api):
+def test_calendar_rejects_external_accounts(workspace_api):
+    permissions = (
+        "workspace.external_account.create",
+        "workspace.external_account.update",
+    )
+    for path in ("/v1/external_accounts/", "/v1/messenger/external_accounts/"):
+        for provider in ("calendar", "caldav", " CalDAV "):
+            response = workspace_api.post(
+                path,
+                permissions=permissions,
+                json={"provider": provider, "settings": {}},
+            )
+            assert response.status_code == 400
+    accounts = "/v1/external_accounts/"
+    for provider in ("google", "microsoft"):
+        account = workspace_api.post(
+            accounts,
+            permissions=permissions,
+            json={"provider": provider, "settings": {}},
+        )
+        assert account.status_code == 201
+        assert account.json()["capabilities"] == ["mail"]
+        account_uuid = account.json()["uuid"]
+        assert (
+            workspace_api.put(
+                accounts + account_uuid,
+                permissions=permissions,
+                json={"provider": "caldav"},
+            ).status_code
+            == 400
+        )
+        assert (
+            workspace_api.post(
+                CALENDARS,
+                json={"name": "Linked", "external_account_uuid": account_uuid},
+            ).status_code
+            == 400
+        )
+
+
+def test_linked_calendars_and_events_stay_private_and_intact(workspace_api, db):
+    api = workspace_api
+    local = api.post(CALENDARS, json={"name": "Local"}).json()
+    linked = api.post(CALENDARS, json={"name": "Imported"}).json()
+    payload = {
+        "kind": "event",
+        "title": "Review",
+        "starts_at": "2026-11-25T09:00:00Z",
+        "ends_at": "2026-11-25T10:00:00Z",
+    }
+
+    def create_event(calendar):
+        return api.post(
+            EVENTS, json={"calendar_uuid": calendar["uuid"], "payload": payload}
+        )
+
+    visible = create_event(local).json()
+    hidden = create_event(linked).json()
+    account = sys_uuid.uuid4()
+    db.execute(
+        """INSERT INTO m_external_accounts_v2
+           (uuid, project_id, owner_user_uuid, provider, settings)
+           VALUES (%s, %s, %s, 'caldav', '{}')""",
+        (account, api.project_id, api.user_uuid),
+    )
+    db.execute(
+        "UPDATE m_workspace_calendars SET external_account_uuid=%s WHERE uuid=%s",
+        (account, linked["uuid"]),
+    )
+    permissions = tuple(
+        f"workspace.external_account.{action}"
+        for action in ("read", "update", "delete")
+    )
+    for path in ("/v1/external_accounts/", "/v1/messenger/external_accounts/"):
+        assert api.get(path, permissions=permissions).json() == []
+        assert (
+            api.get(path, params={"provider": "caldav"}, permissions=permissions).json()
+            == []
+        )
+        assert api.get(path + str(account), permissions=permissions).status_code == 404
+        assert (
+            api.put(
+                path + str(account), permissions=permissions, json={"disabled": False}
+            ).status_code
+            == 404
+        )
+        assert (
+            api.delete(path + str(account), permissions=permissions).status_code == 404
+        )
+    for collection, item in ((CALENDARS, local), (EVENTS, visible)):
+        page = api.get(collection, params={"page_limit": 1})
+        assert page.json() == [item]
+        assert "X-Pagination-Marker" not in page.headers
+    calendar_path = CALENDARS + linked["uuid"]
+    event_path = EVENTS + hidden["uuid"]
+    assert api.get(EVENTS, params={"calendar_uuid": linked["uuid"]}).json() == []
+    assert api.get(calendar_path).status_code == 404
+    assert api.put(calendar_path, json={"name": "Changed"}).status_code == 404
+    assert api.delete(calendar_path).status_code == 404
+    assert create_event(linked).status_code == 404
+    assert api.get(event_path).status_code == 404
+    assert api.put(event_path, json={"payload": payload}).status_code == 404
+    assert api.delete(event_path).status_code == 404
+    for event, destination in ((visible, linked), (hidden, local)):
+        assert (
+            api.post(
+                EVENTS + event["uuid"] + "/actions/move/invoke",
+                json={"calendar_uuid": destination["uuid"]},
+            ).status_code
+            == 404
+        )
+    assert db.execute(
+        "SELECT calendar_uuid FROM m_workspace_calendar_events WHERE uuid=%s",
+        (hidden["uuid"],),
+    ).fetchone() == (sys_uuid.UUID(linked["uuid"]),)
+
+
+def test_detaching_an_account_cannot_publish_legacy_calendars(workspace_api, db):
     api = workspace_api
     accounts = "/v1/external_accounts/"
     permissions = (
@@ -70,32 +187,17 @@ def test_unlinking_account_preserves_calendar_and_events(workspace_api):
     )
     account = api.post(
         accounts, permissions=permissions, json={"provider": "google", "settings": {}}
+    ).json()["uuid"]
+    linked = api.post(CALENDARS, json={"name": "Linked"}).json()["uuid"]
+    orphan = api.post(CALENDARS, json={"name": "Orphan"}).json()["uuid"]
+    db.execute(
+        "UPDATE m_workspace_calendars SET external_account_uuid=%s WHERE uuid=%s",
+        (account, linked),
     )
-    assert account.status_code == 201, account.text
-    assert account.json()["capabilities"] == ["mail", "calendar"]
-    account_uuid = account.json()["uuid"]
-    calendar = api.post(
-        CALENDARS, json={"name": "Personal", "external_account_uuid": account_uuid}
+    db.execute(
+        "INSERT INTO groupware_calendar_bindings (calendar_uuid, remote_path) VALUES (%s, '/old/')",
+        (orphan,),
     )
-    assert calendar.status_code == 201, calendar.text
-    assert calendar.json()["external_account_uuid"] == account_uuid
-    calendar_uuid = calendar.json()["uuid"]
-    event = api.post(
-        EVENTS,
-        json={
-            "calendar_uuid": calendar_uuid,
-            "payload": {
-                "kind": "event",
-                "title": "Review",
-                "starts_at": "2026-11-25T09:00:00Z",
-                "ends_at": "2026-11-25T10:00:00Z",
-            },
-        },
-    )
-    assert event.status_code == 201, event.text
-    deleted = api.delete(accounts + account_uuid, permissions=permissions)
-    assert deleted.status_code == 204, deleted.text
-    kept = api.get(CALENDARS + calendar_uuid)
-    assert kept.status_code == 200, kept.text
-    assert "external_account_uuid" not in kept.json()
-    assert api.get(EVENTS + event.json()["uuid"]).json() == event.json()
+    assert api.delete(accounts + account, permissions=permissions).status_code == 400
+    assert api.get(CALENDARS).json() == []
+    assert api.get(CALENDARS + orphan).status_code == 404

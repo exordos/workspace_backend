@@ -7,8 +7,8 @@ This document describes the browser-facing API contract served by the unified
 `workspace-api` REST service and the companion `workspace-messenger-events`
 websocket service. Messenger resources, users, client service settings,
 push-device registrations, Mail, Calendar, and REST events all use
-`workspace-api`. Mail and Calendar share Workspace external accounts and
-the existing realtime cursor.
+`workspace-api`. Mail and Calendar share the realtime cursor. Only Mail uses
+external accounts for synchronization.
 
 Native Messenger resources, membership, user state, events, provider mappings,
 and client settings are canonical in PostgreSQL. The existing provenance fields

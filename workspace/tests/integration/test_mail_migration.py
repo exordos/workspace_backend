@@ -19,6 +19,8 @@ def test_mail_schema_migration_round_trip(db):
     successor = _load_migration("0310-Add-personal-Calendar-*.py")
     groupware = _load_migration("0311-Store-groupware-credentials-*.py")
     omitted_attachments = _load_migration("0312-Track-omitted-mail-attachments-*.py")
+    internal = _load_migration("0321-Expose-only-internal-*.py")
+    internal.downgrade(db)
     omitted_attachments.downgrade(db)
     groupware.downgrade(db)
     successor.downgrade(db)
@@ -50,6 +52,7 @@ def test_mail_schema_migration_round_trip(db):
         successor.upgrade(db)
         groupware.upgrade(db)
         omitted_attachments.upgrade(db)
+        internal.upgrade(db)
 
     assert db.execute(
         """

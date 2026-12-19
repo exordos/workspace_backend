@@ -50,12 +50,8 @@ class OwnedResource(
 
 
 class Calendar(OwnedResource, orm.SQLStorableMixin):
-    __tablename__ = "m_workspace_calendars"
+    __tablename__ = "m_workspace_internal_calendars"
 
-    external_account_uuid = properties.property(
-        types.AllowNone(types.UUID()),
-        default=None,
-    )
     name = properties.property(
         types.String(min_length=1, max_length=256), required=True
     )
@@ -64,7 +60,7 @@ class Calendar(OwnedResource, orm.SQLStorableMixin):
 
 
 class CalendarEvent(OwnedResource, orm.SQLStorableWithJSONFieldsMixin):
-    __tablename__ = "m_workspace_calendar_events"
+    __tablename__ = "m_workspace_internal_calendar_events"
     __jsonfields__ = {"payload"}
 
     calendar_uuid = properties.property(types.UUID(), required=True)

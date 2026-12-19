@@ -6,9 +6,7 @@ import ipaddress
 import socket
 import ssl
 import typing
-import urllib.parse
 
-import requests.adapters
 from oslo_config import cfg
 
 from workspace.common import groupware_opts
@@ -106,33 +104,3 @@ def _is_allowed(value: str, authority: str, private_endpoints: list[str]) -> boo
     return f"{authority}={address}" in private_endpoints and any(
         address in network for network in _PRIVATE_NETWORKS
     )
-
-
-class HTTPSAdapter(requests.adapters.HTTPAdapter):
-    """Connect to a validated address with the original HTTP host and TLS identity."""
-
-    def get_connection_with_tls_context(
-        self,
-        request: requests.PreparedRequest,
-        verify: bool | str | None,
-        proxies: typing.Mapping[str, str] | None = None,
-        cert: str | tuple[str, str] | None = None,
-    ) -> typing.Any:
-        if not verify or request.url is None or proxies:
-            raise EndpointError("Groupware HTTPS requires verified TLS")
-        url = urllib.parse.urlsplit(request.url)
-        if url.scheme != "https" or not url.hostname:
-            raise EndpointError("Invalid groupware HTTPS address")
-        endpoint = Endpoint(url.hostname, url.port or 443)
-        addresses = endpoint.allowed_addresses()
-        host, tls = super().build_connection_pool_key_attributes(request, verify, cert)
-        host["host"] = min(addresses, key=lambda address: ":" in address)
-        request.headers["Host"] = url.netloc
-        return self.poolmanager.connection_from_host(
-            **host,
-            pool_kwargs={
-                **tls,
-                "assert_hostname": endpoint.host,
-                "server_hostname": endpoint.host,
-            },
-        )

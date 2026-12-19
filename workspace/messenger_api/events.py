@@ -447,6 +447,8 @@ def pack_workspace_event(
         WORKSPACE_EVENT_RESOURCE,
         request,
     ).pack(event)
+    if result["object_type"] in (CALENDAR_OBJECT_TYPE, CALENDAR_EVENT_OBJECT_TYPE):
+        result["payload"].pop("_internal_calendar", None)
     if (
         result["object_type"] == FOLDER_OBJECT_TYPE
         and "folder_items" in result["payload"]
@@ -1559,14 +1561,19 @@ def create_external_resource_event(
         EXTERNAL_ACCOUNT_DELETED_EVENT,
     }:
         hidden_fields = (*hidden_fields, "settings")
+    payload = {
+        "uuid": _event_payload_value("uuid", resource.uuid),
+        "snapshot": _external_snapshot(resource, hidden_fields),
+    }
+    # Only the internal Calendar API can emit these events now. A replay may
+    # outlive the calendar, including after a meeting was moved elsewhere.
+    if kind.startswith("calendar."):
+        payload["_internal_calendar"] = True
     return _create_workspace_event(
         project_id=project_id,
         user_uuid=user_uuid,
         kind=kind,
-        payload={
-            "uuid": _event_payload_value("uuid", resource.uuid),
-            "snapshot": _external_snapshot(resource, hidden_fields),
-        },
+        payload=payload,
         session=session,
     )
 
