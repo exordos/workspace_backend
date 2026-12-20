@@ -20,6 +20,7 @@ import urllib.parse
 from workspace.messenger_api import events as messenger_events
 
 WORKSPACE_EVENTS_PROTOCOL = "workspace.events.v1"
+CALL_CARDS_PROTOCOL = "workspace.events.v1.calls"
 BEARER_PROTOCOL_PREFIX = "bearer."
 
 
@@ -27,6 +28,11 @@ def select_subprotocol(
     client_subprotocols: typing.Sequence[str],
     server_subprotocols: typing.Sequence[str],
 ) -> str | None:
+    if (
+        CALL_CARDS_PROTOCOL in client_subprotocols
+        and CALL_CARDS_PROTOCOL in server_subprotocols
+    ):
+        return CALL_CARDS_PROTOCOL
     if WORKSPACE_EVENTS_PROTOCOL in client_subprotocols:
         return WORKSPACE_EVENTS_PROTOCOL
     return None

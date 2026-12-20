@@ -13,6 +13,7 @@ from restalchemy.openapi import engines as openapi_engines
 from restalchemy.openapi import structures as openapi_structures
 
 from workspace import version as app_version
+from workspace.calls_api import gateway
 from workspace.messenger_api.api import context as auth_context
 from workspace.messenger_api.api import middlewares as app_middlewares
 from workspace.messenger_api.api import openapi_contract
@@ -78,11 +79,14 @@ class WorkspaceOpenApiPaths(openapi_structures.OpenApiPaths):
             specification,
             components,
         )
+        specification = openapi_contract.add_calls_contract(specification, components)
         specification = openapi_contract.add_calendar_contract(
             specification,
             components,
         )
-        specification = openapi_contract.add_external_account_contract(specification, components)
+        specification = openapi_contract.add_external_account_contract(
+            specification, components
+        )
         specification = openapi_contract.add_topic_summary_contract(
             specification,
             "/v1/messenger/",
@@ -155,6 +159,7 @@ def build_wsgi_application(iam_engine_driver: typing.Any) -> typing.Any:
                 iam_engine_driver=iam_engine_driver,
                 context_class=auth_context.WorkspaceMessengerAuthContext,
             ),
+            gateway.MediaGateway,
             app_middlewares.ServerSettingsMiddleware,
             app_middlewares.MutationResponseMiddleware,
             app_middlewares.DatabaseDeadlockRetryMiddleware,

@@ -6,6 +6,7 @@ from restalchemy.dm import types_dynamic
 
 from workspace.messenger_api.dm import message_payloads
 
+# These examples also seed messages posted by clients in integration tests.
 PAYLOAD_EXAMPLES = (
     {"kind": "markdown", "content": "Message text"},
     {
@@ -40,6 +41,10 @@ PAYLOAD_EXAMPLES = (
         "key_uuid": "80bc4f0b-87ac-4d8d-9350-e5f88f61ca20",
     },
 )
+STORED_PAYLOAD_EXAMPLES = (
+    *PAYLOAD_EXAMPLES,
+    {"kind": "call", "meet_uuid": "80bc4f0b-87ac-4d8d-9350-e5f88f61ca20"},
+)
 OPAQUE_FIELD_LIMITS = {
     ("markdown", "content"): 40_000,
     ("e2ee", "content"): 213_336,
@@ -65,7 +70,7 @@ DEVICE_FIELD_CASES = [
 ]
 
 
-@pytest.fixture(params=PAYLOAD_EXAMPLES, ids=lambda payload: payload["kind"])
+@pytest.fixture(params=STORED_PAYLOAD_EXAMPLES, ids=lambda payload: payload["kind"])
 def payload_data(request):
     return request.param.copy()
 
@@ -157,7 +162,7 @@ def test_key_announcement_rejects_key_material(field):
     "payload_data,field",
     [
         (payload, field)
-        for payload in PAYLOAD_EXAMPLES
+        for payload in STORED_PAYLOAD_EXAMPLES
         for field in payload
         if field != "kind"
     ],

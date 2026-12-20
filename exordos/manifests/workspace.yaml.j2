@@ -197,6 +197,16 @@ resources:
             label: root
 
   $core.secret.passwords:
+# {% if calls_rtc_url is defined and calls_node_ip is defined %}
+    workspace_livekit_secret:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      name: workspace_livekit_secret
+      description: "Signing key for the private Workspace media server"
+      default_length: 64
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+# {% endif %}
     workspace_projection_db_password:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
       name: workspace_projection_db_password
@@ -321,6 +331,40 @@ resources:
       instance: $s3aas.types.s3.instances.$workspace_s3:uuid
 
   $core.config.configs:
+# {% if calls_rtc_url is defined and calls_node_ip is defined %}
+    workspace_livekit_config:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      path: /etc/workspace/livekit.yaml
+      mode: "0600"
+      target:
+        kind: node
+        node: $core.compute.nodes.$workspace_backend:uuid
+      on_change:
+        kind: shell
+        command: systemctl restart workspace-livekit.service
+      body:
+        kind: text
+        content: |
+          f"
+          port: 57882
+          bind_addresses: [127.0.0.1]
+          rtc:
+            node_ip: {{ calls_node_ip }}
+            tcp_port: 57881
+            udp_port: 57885
+          room:
+            empty_timeout: 60
+            departure_timeout: 60
+          keys:
+            workspace: {$core.secret.passwords.$workspace_livekit_secret:value}
+          webhook:
+            api_key: workspace
+            urls: [http://127.0.0.1:21084/internal/calls/events]
+          logging:
+            level: warn
+          "
+
+# {% endif %}
     workspace_backend_config:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
       path: /etc/workspace/workspace.conf
@@ -367,6 +411,15 @@ resources:
           workers = 16
 
 
+          # {% if calls_rtc_url is defined and calls_node_ip is defined %}
+          [calls]
+          allow_creation = {{ 'true' if calls_allow_creation | default(false) | string | lower == 'true' else 'false' }}
+          rtc_url = {{ calls_rtc_url }}
+          service_url = http://127.0.0.1:57882
+          api_key = workspace
+          api_secret = {$core.secret.passwords.$workspace_livekit_secret:value}
+
+          # {% endif %}
           [messenger_reactions]
           user_list_limit = 5
 
@@ -477,6 +530,35 @@ resources:
                   proxy_set_header Connection "upgrade";
                   proxy_read_timeout 3600s;
                   proxy_send_timeout 3600s;
+              }
+
+              # {% if calls_rtc_url is defined and calls_node_ip is defined %}
+              location ^~ /rtc {
+                  access_log off;
+                  error_log /dev/null;
+                  set $grant $http_authorization;
+                  if ($arg_access_token != "") {
+                      set $grant "Bearer $arg_access_token";
+                  }
+                  proxy_set_header Authorization $grant;
+                  auth_request /allow_call;
+                  proxy_pass http://127.0.0.1:57882;
+                  proxy_http_version 1.1;
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection "upgrade";
+                  proxy_read_timeout 3600s;
+              }
+              location = /allow_call {
+                  internal;
+                  proxy_pass http://127.0.0.1:21084/internal/calls/authorize;
+                  proxy_pass_request_body off;
+                  proxy_set_header Content-Length "";
+                  proxy_set_header Authorization $grant;
+              }
+
+              # {% endif %}
+              location ^~ /api/workspace/internal/ {
+                  return 404;
               }
 
               location /api/workspace/ {

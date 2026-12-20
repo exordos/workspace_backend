@@ -7,12 +7,16 @@ import logging
 import sys
 import typing
 
+import gcl_looper.services.basic as basic
+import gcl_looper.services.bjoern_service as bjoern_service
+import gcl_looper.services.hub as hub
 from gcl_iam import drivers
 from gcl_iam import opts as iam_opts
-from gcl_looper.services import bjoern_service, hub
 from oslo_config import cfg
 from restalchemy.common import config_opts as ra_config_opts
 
+from workspace.calls_api import media
+from workspace.calls_api import store as calls_store
 from workspace.common import (
     config,
     database,
@@ -43,6 +47,7 @@ iam_opts.register_iam_cli_opts(CONF)
 file_storage_opts.register_opts(CONF)
 groupware_opts.register_opts(CONF)
 messenger_reaction_opts.register_opts(CONF)
+media.register_opts(CONF)
 topic_summary_opts.register_opts(CONF)
 
 
@@ -65,6 +70,16 @@ def build_http_services(iam_driver: typing.Any) -> tuple[typing.Any, ...]:
     return tuple(services)
 
 
+class CallAccessWorker(basic.BasicService):
+    def _iteration(self) -> None:
+        calls_store.revoke_invisible()
+
+
+class CallAttendanceWorker(basic.BasicService):
+    def _iteration(self) -> None:
+        calls_store.reconcile_attendance()
+
+
 def main() -> None:
     config.parse(sys.argv[1:])
     infra_log.configure()
@@ -83,6 +98,13 @@ def main() -> None:
     api_store.configure_store_factory(store_factory.build_store_factory())
     for service in build_http_services(iam_driver):
         service_hub.add_service(service)
+    if CONF.calls.rtc_url:
+        for worker_type in (CallAccessWorker, CallAttendanceWorker):
+            worker = worker_type(iter_min_period=1, iter_pause=0)
+            worker.add_setup(
+                lambda: database.configure_postgresql("workspace-calls", conf=CONF)
+            )
+            service_hub.add_service(worker)
     service_hub.start()
     log.info("Bye!!!")
 

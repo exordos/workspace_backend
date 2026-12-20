@@ -1,0 +1,47 @@
+# Copyright 2026 Genesis Corporation.
+# Licensed under the Apache License, Version 2.0 (the "License").
+
+"""Private LiveKit integration. Neither path is a public Workspace resource."""
+
+import base64
+import hashlib
+import hmac
+import json
+
+import jwt
+import restalchemy.api.middlewares as middlewares
+import restalchemy.common.contexts as contexts
+import webob
+
+import workspace.calls_api.media as media
+import workspace.calls_api.store as store
+
+
+class MediaGateway(middlewares.Middleware):
+    def process_request(self, req: webob.Request) -> webob.Response | None:
+        if req.path_info not in ("/internal/calls/authorize", "/internal/calls/events"):
+            return None
+        try:
+            token = req.headers["Authorization"].removeprefix("Bearer ")
+            claims = media.decode(token)
+            # These server requests arrive outside the IAM transaction.
+            if req.path_info == "/internal/calls/authorize":
+                with contexts.Context().session_manager() as session:
+                    if not store.admitted(session, claims):
+                        return webob.Response(status=403)
+            else:
+                if (
+                    req.method != "POST"
+                    or not req.content_length
+                    or req.content_length > 1048576
+                ):
+                    return webob.Response(status=400)
+                digest = base64.b64encode(hashlib.sha256(req.body).digest()).decode()
+                if not hmac.compare_digest(digest, claims["sha256"]):
+                    return webob.Response(status=401)
+                event = json.loads(req.body)
+                with contexts.Context().session_manager() as session:
+                    store.observe(session, event)
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
+            return webob.Response(status=401)
+        return webob.Response(status=204, headers={"Cache-Control": "no-store"})

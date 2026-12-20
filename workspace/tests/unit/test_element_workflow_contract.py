@@ -46,3 +46,10 @@ def test_repository_has_no_python_package_publication_workflow():
 
     assert not (workflows / "publish-to-pypi.yml").exists()
     assert not any("pypi" in path.name.lower() for path in workflows.iterdir())
+
+
+def test_backend_workers_can_import_uuid_loader_from_private_checkout():
+    install = (PROJECT_ROOT / "exordos/images/backend-install.sh").read_text()
+    assert 'sudo chmod a+x "$GC_PATH"' in install
+    assert 'sudo -u nobody "$VENV_PATH/bin/python"' in install
+    assert "get_loader(2950" in install

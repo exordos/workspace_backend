@@ -229,6 +229,39 @@ class MessengerEventsTestCase(unittest.TestCase):
         with self.assertRaises(ra_exc.ParseError):
             events.normalize_epoch_version("-1")
 
+    def test_websocket_call_card_depends_on_negotiated_protocol(self):
+        service = importlib.import_module("workspace.messenger_api.websocket_service")
+        server = service.MessengerEventsWebsocketServer(
+            db_url="",
+            iam_engine_driver=None,
+            heartbeat_interval=1,
+            client_timeout=1,
+            catchup_limit=5,
+            send_queue_limit=5,
+        )
+        legacy = "workspace.events.v1"
+        cards = "workspace.events.v1.calls"
+        card = {"kind": "call", "meet_uuid": "80bc4f0b-87ac-4d8d-9350-e5f88f61ca20"}
+        event = {
+            "epoch_version": 2,
+            "payload": {"kind": "message.created", "payload": card},
+        }
+        for offers, expected in (([legacy], "markdown"), ([cards, legacy], "call")):
+            socket = mock.Mock()
+            socket.subprotocol = websocket_protocol.select_subprotocol(
+                offers, [cards, legacy]
+            )
+            socket.send = mock.AsyncMock()
+            connection = service.ClientConnection(socket, None, None, 1)
+            asyncio.run(server._send_event(connection, event))
+            frame = json.loads(socket.send.await_args.args[0])
+            self.assertEqual(expected, frame["payload"]["payload"]["kind"])
+            self.assertEqual(2, connection.last_epoch_version)
+            self.assertEqual("call", event["payload"]["payload"]["kind"])
+        self.assertEqual(
+            legacy, websocket_protocol.select_subprotocol([cards, legacy], [legacy])
+        )
+
     def test_bearer_token_from_subprotocols(self):
         self.assertEqual(
             "abc.def",

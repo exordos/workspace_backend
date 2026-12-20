@@ -52,6 +52,7 @@ from restalchemy.common import contexts
 from restalchemy.storage.sql import engines
 from restalchemy.storage.sql import migrations as ra_migrations
 
+from workspace.calls_api import gateway
 from workspace.common import (
     database,
     file_storage_opts,
@@ -231,6 +232,7 @@ def build_test_wsgi_application():
         application,
         [
             middlewares.configure_middleware(MockedIamAuthMiddleware),
+            gateway.MediaGateway,
             app_middlewares.ServerSettingsMiddleware,
             app_middlewares.MutationResponseMiddleware,
             app_middlewares.DatabaseDeadlockRetryMiddleware,

@@ -20,6 +20,7 @@ Direktes örtliches Angebot:
 
 ```text
 Messenger REST API:  http://127.0.0.1:21084/v1/messenger
+Calls REST API:      http://127.0.0.1:21084/v1/calls
 Mail REST API:       http://127.0.0.1:21084/v1/mail
 Events WebSocket:    ws://127.0.0.1:21082/v1/events/ws
 Workspace REST API:  http://127.0.0.1:21084/v1
@@ -36,6 +37,7 @@ der Weg:
 ```text
 Workspace REST root: /api/workspace/v1/...
 Messenger REST:      /api/workspace/v1/messenger/...
+Calls REST:          /api/workspace/v1/calls/...
 Mail REST:           /api/workspace/v1/mail/...
 Events REST:         /api/workspace/v1/events/...
 Events WebSocket:    /api/workspace/v1/events/ws?last_epoch_version=<number>&epoch_generation=<generation>
@@ -272,6 +274,7 @@ Autoritative Momentaufnahmen vor dem Start eines neuen Cursors.
 | `GET` | `/api/workspace/v1/` | Liste der unter `/api/workspace/v1/` stehenden Strecken. |
 | `GET` | `/api/workspace/v1/mail/` | See [Mail resources and actions](mail_api.md). |
 | `GET` | `/api/workspace/v1/calendar/` | See [Calendar resources and actions](calendar_api.md). |
+| `GET` | `/api/workspace/v1/calls/` | See [Native topic calls](../calls_api.md) for meets, join and leave. |
 | `GET`, `POST` | `/api/workspace/v1/external_accounts/` | List or create external accounts. |
 | `GET`, `PUT`, `DELETE` | `/api/workspace/v1/external_accounts/{account_uuid}` | Read, update or delete an account. |
 | `GET` | `/api/workspace/v1/messenger/` | Liste der Messenger Strecken unter `/api/workspace/v1/messenger/`. |
