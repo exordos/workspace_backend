@@ -31,6 +31,7 @@ from gcl_iam import tokens as iam_tokens
 from workspace.messenger_api import events as messenger_events
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api import websocket_protocol
+from workspace.messenger_api.dm import message_payloads
 from workspace.services.messenger_workers import agents as messenger_worker_agents
 
 LOG = logging.getLogger(__name__)
@@ -144,7 +145,10 @@ class MessengerEventsWebsocketServer:
             port,
             subprotocols=typing.cast(
                 typing.Any,
-                [websocket_protocol.WORKSPACE_EVENTS_PROTOCOL],
+                [
+                    websocket_protocol.CALL_CARDS_PROTOCOL,
+                    websocket_protocol.WORKSPACE_EVENTS_PROTOCOL,
+                ],
             ),
             select_subprotocol=typing.cast(
                 typing.Any,
@@ -247,6 +251,11 @@ class MessengerEventsWebsocketServer:
         connection: ClientConnection,
         event: dict[str, typing.Any],
     ) -> None:
+        if (
+            getattr(connection.websocket, "subprotocol", None)
+            != websocket_protocol.CALL_CARDS_PROTOCOL
+        ):
+            event = message_payloads.for_legacy_client(event)
         await self._send_json(connection, event)
         connection.last_epoch_version = max(
             connection.last_epoch_version,

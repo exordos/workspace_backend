@@ -489,7 +489,13 @@ def add_message_encryption_contract(
             "description": "An absent or null topic UUID selects the default topic.",
         }
     )
-    for variant in message_create_schema["properties"]["payload"]["oneOf"]:
+    payload = message_create_schema["properties"]["payload"]
+    payload["oneOf"] = [
+        variant
+        for variant in payload["oneOf"]
+        if variant["properties"]["kind"]["enum"] != ["call"]
+    ]
+    for variant in payload["oneOf"]:
         if variant["properties"]["kind"]["enum"] == [polls.PollCreatePayload.KIND]:
             fields = polls.PollCreatePayload.properties.properties
             variant.update(
@@ -515,7 +521,8 @@ def add_message_encryption_contract(
     editable_payload["oneOf"] = [
         variant
         for variant in editable_payload["oneOf"]
-        if variant["properties"]["kind"]["enum"][0] not in {"key_announced", "poll"}
+        if variant["properties"]["kind"]["enum"][0]
+        not in {"key_announced", "poll", "call"}
     ]
     message_update = specification["paths"][
         f"{root}messages/{{WorkspaceUserMessageUuid}}"
@@ -525,7 +532,7 @@ def add_message_encryption_contract(
     )
     message_update["description"] = (
         "Replace a message payload as its author. PUT cannot create or edit "
-        "poll or key_announced messages."
+        "poll, call or key_announced messages."
     )
     message_update["responses"] = {
         **message_update["responses"],
@@ -1572,4 +1579,108 @@ def add_sticker_catalog_contract(
             },
         }
     }
+    return specification
+
+
+def add_calls_contract(specification: dict, components: dict) -> dict:
+    paths = specification["paths"]
+    messages = "/v1/messenger/messages/"
+    message = messages + "{WorkspaceUserMessageUuid}"
+    for path in ("/v1/events/", messages, message):
+        paths[path]["get"].setdefault("parameters", []).append(
+            {
+                "name": "X-Workspace-Call-Cards",
+                "in": "header",
+                "required": False,
+                "description": "Set to 1 to receive call cards. Other clients receive Markdown.",
+                "schema": {"type": "string", "enum": ["1"]},
+            }
+        )
+    collection = "/v1/calls/meets/"
+    item = collection + "{MeetUuid}"
+    schemas = components["components"]["schemas"]
+    meet = schemas["Meet_Get"]
+    meet["required"] = list(meet["properties"])
+    schemas["Meet_Create"] = {"$ref": "#/components/schemas/Meet_Get"}
+    components["components"]["parameters"].pop("Meet_user_uuid", None)
+    listing = paths[collection]["get"]
+    listing["parameters"] = [
+        parameter
+        for parameter in listing["parameters"]
+        if parameter.get("$ref") != "#/components/parameters/Meet_user_uuid"
+    ]
+    for parameter in listing["parameters"]:
+        if parameter.get("name") == "q":
+            parameter["x-ra-filter-fields"] = sorted(meet["properties"])
+            parameter["example"] = 'topic_uuid = "10000000-0000-4000-8000-000000000001"'
+    listing["description"] = (
+        "Active calls in readable topics. Empty rooms expire after 60 seconds."
+    )
+    identifier = {"type": "string", "format": "uuid"}
+    create = paths[collection]["post"]
+    create["requestBody"] = _request_body(
+        _object_schema(
+            {"uuid": identifier, "topic_uuid": identifier}, ["uuid", "topic_uuid"]
+        )
+    )
+    create["responses"][201]["headers"] = {"Location": {"schema": {"type": "string"}}}
+    create["responses"][409] = _restalchemy_error_response("Reused call UUID.")
+    create["description"] = (
+        "Start a call and post one server-generated call card in an unencrypted topic."
+    )
+    join = paths[item + "/actions/join/invoke"]["post"]
+    leave = paths[item + "/actions/leave/invoke"]["post"]
+    for action in (join, leave):
+        action["requestBody"] = _request_body(
+            _object_schema({"device_uuid": identifier}, ["device_uuid"])
+        )
+        action["responses"] = {}
+    for operation in (join, leave, create, paths[item]["get"]):
+        operation["responses"][404] = _restalchemy_error_response(
+            "No visible topic or active call."
+        )
+        operation["responses"][400] = _restalchemy_error_response("Invalid input.")
+    for operation in (join, leave, create):
+        operation["responses"][503] = _restalchemy_error_response(
+            "Media server unavailable."
+        )
+    grant_tag = {"type": "string", "pattern": '^"[0-9a-f-]{36}"$'}
+    join["responses"][429] = _restalchemy_error_response(
+        "The device, user or project limit for call connections was reached."
+    )
+    join["responses"][200] = {
+        "description": "Short-lived credentials for this device only. Replaces its previous connection.",
+        "headers": {
+            "Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}},
+            "ETag": {
+                "description": "Strong tag for this admission.",
+                "schema": grant_tag,
+            },
+        },
+        "content": {
+            "application/json": {
+                "schema": _object_schema(
+                    {
+                        "rtc_url": {"type": "string", "format": "uri"},
+                        "access_token": {"type": "string"},
+                    },
+                    ["rtc_url", "access_token"],
+                )
+            }
+        },
+    }
+    leave["parameters"].append(
+        {
+            "name": "If-Match",
+            "in": "header",
+            "required": True,
+            "description": "Copy the ETag from the join response, including quotes.",
+            "schema": dict(grant_tag),
+        }
+    )
+    leave["responses"][204] = {"description": "This device has left the call."}
+    leave["responses"][412] = _restalchemy_error_response(
+        "This admission was replaced."
+    )
+    leave["responses"][428] = _restalchemy_error_response("If-Match is required.")
     return specification

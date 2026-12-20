@@ -19,6 +19,7 @@ from restalchemy.dm import models, properties, types
 from restalchemy.storage.sql import orm
 
 import workspace.messenger_api.dm.base as base
+import workspace.messenger_api.dm.message_payloads as message_payloads
 import workspace.messenger_api.dm.polls as polls
 from workspace.common import models as common_models
 from workspace.common import types as common_types
@@ -229,6 +230,8 @@ class WorkspaceUserMessage(
         return {"binding_uuid": cls.properties.properties["binding_uuid"]}
 
     def validate_payload_update(self, payload: typing.Mapping[str, typing.Any]) -> None:
+        if message_payloads.CallPayload.KIND in (self.payload.KIND, payload["kind"]):
+            raise ra_exc.ValidationErrorException()
         if self.payload.KIND == polls.PollPayload.KIND:
             raise messenger_exceptions.PollConflictError()
         if payload["kind"] == polls.PollPayload.KIND:

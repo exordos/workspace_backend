@@ -1,0 +1,21 @@
+[Unit]
+Description=Workspace calls media server
+After=network-online.target nftables.service
+PartOf=nftables.service
+ConditionPathExists=/etc/workspace/livekit.yaml
+
+[Service]
+User=workspace
+LoadCredential=livekit.yaml:/etc/workspace/livekit.yaml
+ExecStartPre=+/usr/sbin/nft -f /etc/workspace/livekit.nft
+ExecStart=/usr/local/bin/livekit-server --config %d/livekit.yaml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

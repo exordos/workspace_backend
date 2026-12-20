@@ -1,0 +1,10 @@
+# Only the nginx gateway and the Workspace service can use the local
+# signaling and control port. Replace this table atomically on restart.
+table inet workspace_livekit
+flush table inet workspace_livekit
+table inet workspace_livekit {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        ip daddr 127.0.0.1 tcp dport 57882 meta skuid != { "www-data", "workspace" } reject with tcp reset
+    }
+}

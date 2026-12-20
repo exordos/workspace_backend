@@ -448,6 +448,7 @@ def test_generated_openapi_describes_encryption_requests_and_fixed_payloads(
             "recipient_device_id",
         },
         "key_announced": {"kind", "key_uuid"},
+        "call": {"kind", "meet_uuid"},
         "poll": {
             "kind",
             "multiple_answers",
@@ -539,7 +540,7 @@ def test_generated_openapi_describes_encryption_requests_and_fixed_payloads(
     assert {
         variant["properties"]["kind"]["enum"][0]
         for variant in update_message["properties"]["payload"]["oneOf"]
-    } == set(expected_fields) - {"key_announced", "poll"}
+    } == set(expected_fields) - {"key_announced", "poll", "call"}
     _assert_draft_contract(paths, f"{root}drafts/")
 
 
@@ -1033,3 +1034,54 @@ def test_reports_have_one_write_only_contract_for_each_visible_target():
             }
         )
         assert receipt["properties"]["created_at"]["format"] == "date-time"
+
+
+def test_public_calls_contract_matches_restalchemy():
+    generated = _build_openapi(workspace_app)
+    published = yaml.safe_load(
+        (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "docs/public_workspace_api.yaml"
+        ).read_text()
+    )
+    collection = "/v1/calls/meets/"
+    item = collection + "{MeetUuid}"
+    join = item + "/actions/join/invoke"
+    leave = item + "/actions/leave/invoke"
+    expected = {collection, item, join, leave}
+    for spec in (generated, published):
+        paths = spec["paths"]
+        assert {k for k in paths if k.startswith(collection)} == expected
+        for read in (
+            "/v1/events/",
+            "/v1/messenger/messages/",
+            "/v1/messenger/messages/{WorkspaceUserMessageUuid}",
+        ):
+            assert any(
+                item.get("name") == "X-Workspace-Call-Cards" and item["in"] == "header"
+                for item in paths[read]["get"]["parameters"]
+            )
+        assert set(paths[collection]) == {"post", "get"}
+        assert set(paths[item]) == {"get"}
+        assert 409 in paths[collection]["post"]["responses"]
+        assert 204 in paths[leave]["post"]["responses"]
+        headers = paths[join]["post"]["responses"][200]["headers"]
+        assert headers["Cache-Control"]["schema"]["enum"] == ["no-store"]
+        assert "ETag" in headers
+        assert 429 in paths[join]["post"]["responses"]
+        close = paths[leave]["post"]
+        assert {412, 428} <= close["responses"].keys()
+        assert any(
+            p.get("name") == "If-Match" and p["in"] == "header" and p["required"]
+            for p in close["parameters"]
+        )
+        variants = _component_schema(spec, "WorkspaceUserMessage_Get")["properties"][
+            "payload"
+        ]["oneOf"]
+        assert any(set(v["properties"]) == {"kind", "meet_uuid"} for v in variants)
+    for path in expected:
+        assert published["paths"][path] == generated["paths"][path]
+    for kind in ("schemas", "parameters"):
+        for name, value in generated["components"][kind].items():
+            if name.startswith("Meet"):
+                assert published["components"][kind][name] == value

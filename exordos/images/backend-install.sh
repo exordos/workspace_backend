@@ -92,7 +92,17 @@ sudo mkdir -p \
 sudo cp "$GC_PATH/etc/workspace/logging.yaml" "$GC_CFG_DIR/"
 
 cd "$GC_PATH"
+# The copied checkout can inherit mode 0700. Workers drop privileges before
+# psycopg imports its UUID loader on the first request.
+sudo chmod a+x "$GC_PATH"
 uv sync --locked --no-dev
+sudo -u nobody "$VENV_PATH/bin/python" - <<'PY'
+import psycopg
+
+
+for fmt in psycopg.pq.Format:
+    psycopg.adapt.Transformer().get_loader(2950, fmt)
+PY
 
 sudo rm -f /usr/bin/workspace-history-import /usr/bin/workspace-zulip-realtime \
     /usr/bin/workspace-zulip-incoming /usr/bin/workspace-zulip-history /usr/bin/workspace-zulip-outgoing
@@ -125,3 +135,19 @@ sudo install -D -m 0644 "$GC_PATH/exordos/images/workspace-journald.conf" \
     /etc/systemd/journald.conf.d/50-workspace.conf
 sudo systemctl daemon-reload
 sudo systemctl enable logrotate.timer
+
+# Only builds supplied with the pinned media artifact run an SFU.
+rtc_archive="$GC_PATH/exordos/images/livekit_1.14.1_linux_amd64.tar.gz"
+if [ -f "$rtc_archive" ]; then
+    echo "29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54  $rtc_archive" | sha256sum -c -
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y nftables
+    sudo install -m 0644 "$GC_PATH/exordos/images/livekit.nft" /etc/workspace/livekit.nft
+    if ! sudo grep -Fxq 'include "/etc/workspace/livekit.nft"' /etc/nftables.conf; then
+        printf '\ninclude "/etc/workspace/livekit.nft"\n' | sudo tee -a /etc/nftables.conf >/dev/null
+    fi
+    sudo tar -xzf "$rtc_archive" -C /usr/local/bin livekit-server
+    sudo install -m 0644 "$GC_PATH/exordos/images/workspace-livekit.service" \
+        /etc/systemd/system/workspace-livekit.service
+    sudo systemctl daemon-reload
+    sudo systemctl enable workspace-livekit.service
+fi

@@ -6,6 +6,7 @@
 from restalchemy.api import routes
 
 from workspace.calendar_api import routes as calendar_routes
+from workspace.calls_api import routes as calls_routes
 from workspace.mail_api.api import routes as mail_routes
 from workspace.messenger_api.api import routes as messenger_routes
 from workspace.user_api.api import routes as user_routes
@@ -76,3 +77,4 @@ class WorkspaceApiEndpointRoute(routes.Route):
     messenger = routes.route(MessengerRoute)
     mail = routes.route(MailRoute)
     calendar = routes.route(CalendarRoute)
+    calls = routes.route(calls_routes.CallsRoute)

@@ -54,6 +54,47 @@ components:
           code: 400
           type: ValidationErrorException
           message: Validation error occurred.
+    Meet_Get:
+      type: object
+      properties:
+        uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        project_id:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        created_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        updated_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        topic_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+      required:
+      - uuid
+      - project_id
+      - created_at
+      - updated_at
+      - topic_uuid
+    Meet_Create:
+      $ref: '#/components/schemas/Meet_Get'
+    Meet_Filter:
+      $ref: '#/components/schemas/Meet_Get'
     Calendar_Get:
       type: object
       properties:
@@ -1701,6 +1742,20 @@ components:
               kind:
                 type: string
                 enum:
+                - call
+              meet_uuid:
+                type: string
+                example: 00000000-0000-0000-0000-000000000000
+                format: uuid
+            required:
+            - kind
+            - meet_uuid
+            additionalProperties: false
+          - type: object
+            properties:
+              kind:
+                type: string
+                enum:
                 - markdown
               content:
                 type: string
@@ -3038,6 +3093,58 @@ components:
       - duplicates
       - items
   parameters:
+    Meet_uuid:
+      name: uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    MeetUuid:
+      name: MeetUuid
+      in: path
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+      required: true
+    Meet_project_id:
+      name: project_id
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    Meet_created_at:
+      name: created_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Meet_updated_at:
+      name: updated_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Meet_topic_uuid:
+      name: topic_uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
     Calendar_uuid:
       name: uuid
       in: query
@@ -5046,6 +5153,20 @@ components:
             kind:
               type: string
               enum:
+              - call
+            meet_uuid:
+              type: string
+              example: 00000000-0000-0000-0000-000000000000
+              format: uuid
+          required:
+          - kind
+          - meet_uuid
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
               - markdown
             content:
               type: string
@@ -6629,6 +6750,371 @@ paths:
       operationId: Filter_v1
       security:
       - bearerAuth: []
+  /v1/calls/:
+    get:
+      summary: Returns a list of all routes in the main route that are collection
+      tags: []
+      parameters:
+      - name: filters
+        description: 'the filters to apply when filtering the routes (Is not
+
+          implemented now)
+
+          '
+        schema:
+          type: string
+        in: query
+      - name: order_by
+        description: 'fields to order the routes by (Is not implemented
+
+          now)
+
+          '
+        schema:
+          type: string
+        in: query
+      responses:
+        200:
+          description: Get nested urls
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - epoch_version
+                - epoch_generation
+                - current_epoch_version
+                - minimum_epoch_version
+                properties:
+                  epoch_version:
+                    type: integer
+                    minimum: 0
+                  epoch_generation:
+                    type: string
+                  current_epoch_version:
+                    type: integer
+                    minimum: 0
+                  minimum_epoch_version:
+                    type: integer
+                    minimum: 1
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_calls
+      security:
+      - bearerAuth: []
+  /v1/calls/meets/:
+    get:
+      summary: Get Meets
+      tags:
+      - Meet
+      parameters:
+      - name: q
+        in: query
+        required: false
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name = \"\
+          vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT\
+          \ (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators:\
+          \ `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\nor with `*`\
+          \ that the field is set), `AND` `OR` `NOT`, parentheses.\nThe keywords are\
+          \ uppercase, and `OR` binds tighter than `AND`. Values\ncarrying `:`, `.`\
+          \ or spaces must be quoted."
+        schema:
+          type: string
+        example: topic_uuid = "10000000-0000-4000-8000-000000000001"
+        x-ra-filter-fields:
+        - created_at
+        - project_id
+        - topic_uuid
+        - updated_at
+        - uuid
+      - $ref: '#/components/parameters/Meet_uuid'
+      - $ref: '#/components/parameters/Meet_project_id'
+      - $ref: '#/components/parameters/Meet_created_at'
+      - $ref: '#/components/parameters/Meet_updated_at'
+      - $ref: '#/components/parameters/Meet_topic_uuid'
+      - name: page_limit
+        in: query
+        description: Maximum resources returned in this page.
+        schema:
+          type: integer
+          minimum: 0
+      - name: page_marker
+        in: query
+        description: Last resource identifier from the previous page.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Meet_Filter
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Meet_Filter'
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_calls_meets
+      security:
+      - bearerAuth: []
+      description: Active calls in readable topics. Empty rooms expire after 60 seconds.
+    post:
+      summary: Create Meet
+      tags:
+      - Meet
+      parameters: []
+      responses:
+        201:
+          description: Meet_Create
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meet_Create'
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+        409:
+          description: Reused call UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: No visible topic or active call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Create_v1_calls_meets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                uuid:
+                  type: string
+                  format: uuid
+                topic_uuid:
+                  type: string
+                  format: uuid
+              required:
+              - uuid
+              - topic_uuid
+      security:
+      - bearerAuth: []
+      description: Start a call and post one server-generated call card in an unencrypted
+        topic.
+  /v1/calls/meets/{MeetUuid}:
+    get:
+      summary: Get Meet
+      tags:
+      - Meet
+      parameters:
+      - $ref: '#/components/parameters/MeetUuid'
+      responses:
+        200:
+          description: Meet_Get
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Meet_Get'
+        default:
+          $ref: '#/components/responses/Error'
+        404:
+          description: No visible topic or active call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Get_v1_calls_meets_MeetUuid
+      security:
+      - bearerAuth: []
+  /v1/calls/meets/{MeetUuid}/actions/join/invoke:
+    post:
+      summary: Join Meet
+      tags:
+      - Meet
+      parameters:
+      - $ref: '#/components/parameters/MeetUuid'
+      responses:
+        404:
+          description: No visible topic or active call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        429:
+          description: The device, user or project limit for call connections was
+            reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        200:
+          description: Short-lived credentials for this device only. Replaces its
+            previous connection.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              description: Strong tag for this admission.
+              schema:
+                type: string
+                pattern: ^"[0-9a-f-]{36}"$
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  rtc_url:
+                    type: string
+                    format: uri
+                  access_token:
+                    type: string
+                required:
+                - rtc_url
+                - access_token
+      operationId: Join_v1_calls_meets_MeetUuid_actions_join_invoke
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                device_uuid:
+                  type: string
+                  format: uuid
+              required:
+              - device_uuid
+  /v1/calls/meets/{MeetUuid}/actions/leave/invoke:
+    post:
+      summary: Leave Meet
+      tags:
+      - Meet
+      parameters:
+      - $ref: '#/components/parameters/MeetUuid'
+      - name: If-Match
+        in: header
+        required: true
+        description: Copy the ETag from the join response, including quotes.
+        schema:
+          type: string
+          pattern: ^"[0-9a-f-]{36}"$
+      responses:
+        404:
+          description: No visible topic or active call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        204:
+          description: This device has left the call.
+        412:
+          description: This admission was replaced.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        428:
+          description: If-Match is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Leave_v1_calls_meets_MeetUuid_actions_leave_invoke
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                device_uuid:
+                  type: string
+                  format: uuid
+              required:
+              - device_uuid
   /v1/calendar/:
     get:
       summary: Returns a list of all routes in the main route that are collection
@@ -7148,6 +7634,14 @@ paths:
         schema:
           type: integer
           minimum: 0
+      - name: X-Workspace-Call-Cards
+        in: header
+        required: false
+        description: Set to 1 to receive call cards. Other clients receive Markdown.
+        schema:
+          type: string
+          enum:
+          - '1'
       - name: epoch_generation
         in: query
         description: Generation paired with a non-zero epoch cursor.
@@ -9553,6 +10047,14 @@ paths:
           enum:
           - asc
           - desc
+      - name: X-Workspace-Call-Cards
+        in: header
+        required: false
+        description: Set to 1 to receive call cards. Other clients receive Markdown.
+        schema:
+          type: string
+          enum:
+          - '1'
       responses:
         200:
           description: WorkspaceUserMessage_Filter
@@ -9869,6 +10371,14 @@ paths:
       - WorkspaceUserMessage
       parameters:
       - $ref: '#/components/parameters/WorkspaceUserMessageUuid'
+      - name: X-Workspace-Call-Cards
+        in: header
+        required: false
+        description: Set to 1 to receive call cards. Other clients receive Markdown.
+        schema:
+          type: string
+          enum:
+          - '1'
       responses:
         200:
           description: WorkspaceUserMessage_Get
@@ -10049,7 +10559,7 @@ paths:
       security:
       - bearerAuth: []
       description: Replace a message payload as its author. PUT cannot create or edit
-        poll or key_announced messages.
+        poll, call or key_announced messages.
     delete:
       summary: Delete WorkspaceUserMessage
       tags:

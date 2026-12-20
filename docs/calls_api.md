@@ -1,0 +1,216 @@
+# Native topic calls
+
+Workspace uses RestAlchemy for call discovery, creation and device access.
+LiveKit carries microphone and camera tracks over WebRTC. The UI starts with
+the camera off. There is no recording, screen sharing, ringing, invitation
+list, or end-for-everyone action in this version.
+
+## Public API
+
+Use the current Workspace project and bearer token. All paths below start
+at `/api/workspace/v1/calls`. Only active calls in topics visible to the
+current user are returned.
+
+| Method | Path | Successful result |
+| --- | --- | --- |
+| GET | `/meets/` | 200, array of active meets |
+| POST | `/meets/` | 201, created meet and Location header |
+| GET | `/meets/{uuid}` | 200, one meet |
+| POST | `/meets/{uuid}/actions/join/invoke` | 200, short-lived room credentials and `ETag` |
+| POST | `/meets/{uuid}/actions/leave/invoke` | Send `If-Match` from join. 204, empty body |
+
+The complete request and response schemas are in [OpenAPI](public_workspace_api.yaml).
+Use the standard optional RestAlchemy filters and pagination. For example,
+`GET /meets/?topic_uuid=03000000-0000-4000-8000-000000000003&page_limit=1`
+returns an empty array when the topic has no active call. Pass the
+`X-Pagination-Marker` header value as `page_marker` for the next page.
+
+### Start a call
+
+Generate the meet UUID once for the creation attempt. Send this body to
+`POST /meets/`.
+
+```json
+{
+  "uuid": "01000000-0000-4000-8000-000000000001",
+  "topic_uuid": "03000000-0000-4000-8000-000000000003"
+}
+```
+
+Creation and subsequent reads return the same fields.
+
+```json
+{
+  "uuid": "01000000-0000-4000-8000-000000000001",
+  "topic_uuid": "03000000-0000-4000-8000-000000000003",
+  "project_id": "09000000-0000-4000-8000-000000000009",
+  "created_at": "2026-12-20T10:00:00.125000Z",
+  "updated_at": "2026-12-20T10:00:00.125000Z"
+}
+```
+
+Each new UUID creates an independent call, even when the topic already
+has active calls. Reusing an existing UUID produces 409. After a lost
+response, look up the exact UUID and check the topic before joining.
+A successful creation in an ordinary
+topic publishes one message from the initiator in the same transaction.
+Creation is disabled by default (503). Enable it only after the reader
+upgrade described below. Existing meets remain readable while creation
+is disabled.
+Clients that support cards send `X-Workspace-Call-Cards: 1` on message
+and event requests. For WebSocket, offer `workspace.events.v1.calls`
+and the original `workspace.events.v1` alongside the bearer subprotocol.
+Preserve the header and the negotiated subprotocol at the gateway.
+Legacy readers see a Markdown placeholder (`📹 Workspace call`) under the
+same message UUID. This keeps older clients able to read the full history
+and event stream. With the opt-in, the message and the standard
+`message.created` event carry this payload.
+
+```json
+{
+  "kind": "call",
+  "meet_uuid": "01000000-0000-4000-8000-000000000001"
+}
+```
+
+Only the server can create that payload. Clients cannot edit the card or
+send it through Messenger. Joining produces no additional message.
+Encrypted topics use call discovery in the header without a plaintext card.
+The media server terminates WebRTC transport encryption. Chat encryption does
+not extend to media.
+
+### Join and leave
+
+Send the same body to both actions. Use the existing Workspace device ID.
+
+```json
+{"device_uuid":"02000000-0000-4000-8000-000000000002"}
+```
+
+A join response includes `Cache-Control: no-store` and a strong `ETag` for
+this admission. Keep the tag in memory with the room. When leaving, echo it
+unchanged in `If-Match`, including the quotes. For example, a join with
+`ETag: "02000000-0000-4000-8000-000000000003"` requires
+`If-Match: "02000000-0000-4000-8000-000000000003"`. A missing header yields
+428. A stale tag yields 412 and leaves a replacement connection intact.
+Pass the credentials
+directly to the LiveKit client. Keep them out of messages, logs and storage.
+
+```json
+{"rtc_url":"wss://rtc.example.org","access_token":"[REDACTED]"}
+```
+
+Device IDs are scoped to the authenticated user in the project. Each user
+can have up to eight current device grants per meet. Across all meets in
+one project, the default limits in `[calls]` are `user_grant_limit = 32`
+per user and `project_grant_limit = 256` overall. These count pending and
+connected devices. The separate `project_room_limit = 256` counts rooms
+that have issued a grant and are occupied or recently vacated. Retain the
+slot until both 60 seconds after the last departure and 120 seconds after
+the last grant. This covers delayed handshakes and the LiveKit room timeout.
+A join over budget gets 429. Rejoining on an existing
+device reuses its slot. Creating calls has no per-topic limit. An unused
+admission expires once the worker confirms absence after 60 seconds.
+Rejoining on that device replaces its connection and invalidates the old
+grant. Leave affects only that device. The client should release local media
+even if the HTTP request fails. An invalid body yields 400 and an unavailable or hidden meet yields
+404. Missing media configuration or an unsuccessful required disconnection
+can yield 503.
+
+The server gives each grant a distinct media identity. It rechecks admission
+on the signed join event and disconnects a late arrival after leave or
+replacement. Conflicting connection IDs and departure events are checked
+against the current participant before retiring a grant. Once per second
+under normal load, an independent process checks grants against topic
+visibility and the original membership, interleaving revocations across
+projects. A separate process lists rooms and participants on the dedicated
+LiveKit server. A scan must start after the unused grant deadline to
+expire an unused grant in an active room. A missing join event is
+recovered from the participant identity and SID. When a
+confirmed participant is absent across successful checks for five seconds,
+the worker accounts for the departure. Failed roster requests do not count
+as evidence that a room is empty. The worker removes
+participants without a matching grant even if a join event was lost or a
+previous removal failed. Removing a member revokes their devices even if they are
+added back. Deleting the topic retires the meet UUID permanently. The worker
+retries unsuccessful removals. Media disconnection is asynchronous and can
+be delayed if the control service is unavailable.
+
+A new meet has 60 seconds to receive its first confirmed media connection.
+Issuing a grant alone does not count as attendance. Once connected, any
+remaining device keeps the meet active. The last departure starts the
+60-second empty interval. A confirmed reconnection cancels that interval.
+At the deadline the server excludes the meet from reads and rejects new
+joins. If a roster scan or signed event crosses that deadline, the server
+checks the current participant under the meet lock. Only an authorized
+connection that LiveKit confirms joined before the deadline can restore
+the meet. A failed lookup is retried. Membership revocation runs independently.
+The original card remains in the topic as an ended call.
+
+## Deployment
+
+1. Apply Workspace migrations to HEAD, including `0323` for calls, `0324` for
+   parallel calls in one topic and `0325` for grant revocation. Drain calls
+   on earlier preview builds before upgrading. The new worker revokes legacy
+   grants. Rolling back `0325` is blocked once a deleted topic has left a
+   reserved room UUID or different users share a device ID. Preserve `ETag`
+   and `If-Match` at the gateway. For media-enabled builds, place
+   the upstream `livekit_1.14.1_linux_amd64.tar.gz` archive under
+   `exordos/images/`. The install script checks its pinned SHA-256 digest.
+   Obtain it before building the backend element.
+
+   ```sh
+   gh release download v1.14.1 --repo livekit/livekit \
+     --pattern livekit_1.14.1_linux_amd64.tar.gz --dir exordos/images
+   ```
+
+2. Deploy all readers first. Leave `[calls] allow_creation = false`
+   (default) while upgrading every API process, event service and background
+   message consumer. Verify that every instance can decode the `call` kind.
+   The previous server rejects it even for legacy clients. Once any card
+   has been written, keep compatible readers in service if rolling back.
+   Turning creation off prevents new cards but leaves existing cards intact.
+   Build the Workspace element with both `--manifest-var calls_rtc_url=wss://rtc.example.org`
+   and `--manifest-var calls_node_ip=<reachable-media-IP>`. These are deployment
+   inputs. The manifest provisions the signing key and the systemd service.
+   Without media configuration, creation returns 503.
+3. Route `/rtc` and its subpaths at the TLS edge to the backend nginx
+   WebSocket location. Preserve the query, Authorization and Upgrade
+   headers. The gateway uses the browser's `access_token` parameter when
+   present and otherwise uses the SDK's Authorization header. Both the
+   admission check and LiveKit receive the selected credential. Disable
+   credential and query logging. Keep the authorization subrequest, webhooks, and the media
+   control port 57882 private. The media image installs an nftables output
+   rule before starting LiveKit. Only the nginx worker (`www-data`) and API
+   (`workspace`) accounts can connect to the loopback listener on TCP 57882.
+   Keep the `livekit.nft` include when replacing the host firewall policy.
+   Forward UDP 57885 and TCP 57881 to the media
+   node using the advertised IP. Verify both media directions from the
+   intended client network. This installation has no TURN relay.
+4. After confirming the reader rollout and gateway configuration, enable
+   creation with `--manifest-var calls_allow_creation=true`. Verify a
+   two-device call, camera and microphone changes, individual
+   leave, membership removal and expiry after the last disconnect. Monitor
+   signed participant events and the reconciliation worker. Losing both
+   event delivery and room inventory delays recovery.
+
+## Check calls from the gateway machine
+
+When a client runs on the host that owns the advertised IPv4 address, its
+packets originate locally. A DNAT rule in `PREROUTING` only handles traffic
+arriving from another machine. Route local connections to the same media
+node as well. If the gateway uses iptables, scope the `nat OUTPUT` rules to
+that source and destination IP and just the two media ports. Keep the
+existing rules for remote clients.
+
+Run these checks on the host that owns the address.
+
+```sh
+WORKSPACE_CALLS_NODE_IP="$advertised_ip" python -m pytest -q workspace/tests/deployment/test_calls_host_media.py
+```
+
+An accepted TCP connection and no UDP rejection only establish basic
+reachability. Start a call from a different machine and join from the
+gateway. Verify increasing inbound audio samples and decoded video frames
+at both endpoints. A successful `join` response and a WebSocket handshake
+alone do not establish media connectivity.

@@ -40,6 +40,7 @@ from workspace.messenger_api.api import store as api_store
 from workspace.messenger_api.dm import (
     external_models,
     helpers,
+    message_payloads,
     message_responses,
     models,
     polls,
@@ -51,6 +52,7 @@ from workspace.services import groupware_accounts
 
 LOG = logging.getLogger(__name__)
 MAX_AVATAR_SIZE_BYTES = 25 * 1024 * 1024
+CALL_CARDS_HEADER = "X-Workspace-Call-Cards"
 AVATAR_CONTENT_TYPES = {
     "image/gif",
     "image/jpeg",
@@ -1002,8 +1004,20 @@ class PollVoterController(StoreResourceController):
         return self._paginate_result(rows)
 
 
+class MessageJSONPacker(ObjectJSONPacker):
+    """Keep unknown kinds out of older clients' history and event pages."""
+
+    def pack_resource(self, obj: typing.Any) -> typing.Any:
+        result = super().pack_resource(obj)
+        if self._req.headers.get(CALL_CARDS_HEADER) == "1" or not isinstance(
+            result, dict
+        ):
+            return result
+        return message_payloads.for_legacy_client(result)
+
+
 class WorkspaceMessageController(StoreResourceController):
-    __packer__ = ObjectJSONPacker
+    __packer__ = MessageJSONPacker
     resource_name = "messages"
     __default_sort__ = {"created_at": "asc"}
     __sortable_fields__ = ("created_at",)
@@ -1088,6 +1102,7 @@ class WorkspaceMessageController(StoreResourceController):
                     body[-1]["uuid"] if isinstance(body[-1], dict) else body[-1].uuid
                 )
                 headers[self._header_page_marker] = str(marker)
+        headers["Vary"] = CALL_CARDS_HEADER
         return ra_controllers.Controller._create_response(
             self,
             body,
@@ -1288,6 +1303,7 @@ class WorkspaceMessageReactionController(StoreResourceController):
 
 
 class WorkspaceEventController(StoreResourceController):
+    __packer__ = MessageJSONPacker
     resource_name = "events"
     __resource__ = ra_resources.ResourceByRAModel(
         model_class=models.WorkspaceEvent,
@@ -1295,6 +1311,12 @@ class WorkspaceEventController(StoreResourceController):
         process_filters=True,
     )
     __default_sort__ = {"epoch_version": "asc"}
+
+    def _create_response(
+        self, body: typing.Any, status: typing.Any, headers: typing.Any
+    ) -> typing.Any:
+        headers["Vary"] = CALL_CARDS_HEADER
+        return super()._create_response(body, status, headers)
 
     def _prepare_filters(self, params: typing.Any) -> typing.Any:
         generations = params.getall("epoch_generation")

@@ -17,7 +17,9 @@
 import collections.abc
 import typing
 
-from restalchemy.dm import properties, types, types_dynamic
+import restalchemy.dm.properties as properties
+import restalchemy.dm.types as types
+import restalchemy.dm.types_dynamic as types_dynamic
 
 from workspace.messenger_api.dm import polls
 
@@ -41,6 +43,29 @@ class MarkdownPayload(types_dynamic.AbstractKindModel):
         types.String(min_length=1, max_length=MARKDOWN_CONTENT_MAX_LENGTH),
         required=True,
     )
+
+
+class CallPayload(types_dynamic.AbstractKindModel):
+    KIND = "call"
+
+    meet_uuid = properties.property(types.UUID(), required=True)
+
+
+def for_legacy_client(resource: dict) -> dict:
+    """Project a message or event without changing the saved card or its UUID."""
+    payload = resource.get("payload")
+    if not isinstance(payload, dict):
+        return resource
+    if payload.get("kind") == CallPayload.KIND:
+        return {
+            **resource,
+            "payload": {"kind": "markdown", "content": "📹 Workspace call"},
+        }
+    if payload.get("kind") in ("message.created", "message.updated", "message.read"):
+        nested = payload.get("payload")
+        if isinstance(nested, dict) and nested.get("kind") == CallPayload.KIND:
+            return {**resource, "payload": for_legacy_client(payload)}
+    return resource
 
 
 class E2EEPayload(types_dynamic.AbstractKindModel):
@@ -106,7 +131,7 @@ _NON_POLL_PAYLOAD_TYPES = (
     types_dynamic.KindModelType(KeyAnnouncedPayload),
 )
 WORKSPACE_MESSAGE_PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
-    *_NON_POLL_PAYLOAD_TYPES, polls.POLL_TYPE
+    *_NON_POLL_PAYLOAD_TYPES, polls.POLL_TYPE, types_dynamic.KindModelType(CallPayload)
 )
 
 
