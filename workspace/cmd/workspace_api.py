@@ -37,6 +37,7 @@ api_cli_opts = [
     cfg.StrOpt("bind-host", default="127.0.0.1"),
     cfg.IntOpt("bind-port", default=21084),
     cfg.IntOpt("workers", default=16),
+    cfg.StrOpt("worker-user", default="nobody", choices=("nobody", "workspace")),
 ]
 
 CONF = cfg.CONF
@@ -60,6 +61,8 @@ def build_http_services(iam_driver: typing.Any) -> tuple[typing.Any, ...]:
             port=CONF[DOMAIN].bind_port,
             bjoern_kwargs=dict(reuse_port=True),
         )
+        # Local attachments are private to the original worker UID.
+        service.__mp_downgrade_user__ = CONF[DOMAIN].worker_user
         service.add_setup(
             lambda: database.configure_postgresql(
                 "workspace-api",
@@ -71,11 +74,16 @@ def build_http_services(iam_driver: typing.Any) -> tuple[typing.Any, ...]:
 
 
 class CallAccessWorker(basic.BasicService):
+    __mp_downgrade_user__ = "workspace"
+
     def _iteration(self) -> None:
         calls_store.revoke_invisible()
+        calls_store.expire_invites()
 
 
 class CallAttendanceWorker(basic.BasicService):
+    __mp_downgrade_user__ = "workspace"
+
     def _iteration(self) -> None:
         calls_store.reconcile_attendance()
 

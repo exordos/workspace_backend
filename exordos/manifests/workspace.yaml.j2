@@ -412,6 +412,8 @@ resources:
 
 
           # {% if calls_rtc_url is defined and calls_node_ip is defined %}
+          worker_user = workspace
+
           [calls]
           allow_creation = {{ 'true' if calls_allow_creation | default(false) | string | lower == 'true' else 'false' }}
           rtc_url = {{ calls_rtc_url }}

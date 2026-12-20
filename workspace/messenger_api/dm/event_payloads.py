@@ -19,6 +19,7 @@ import typing
 
 from restalchemy.dm import models, properties, types, types_dynamic
 
+from workspace.calls_api import models as call_models
 from workspace.common import models as common_models
 from workspace.messenger_api.dm import base, message_responses
 from workspace.messenger_api.dm import models as messenger_models
@@ -517,7 +518,21 @@ class CalendarEventDeletedEventPayload(ExternalEventPayloadBase):
     KIND = "calendar.event.deleted"
 
 
+class CallInviteCreatedEventPayload(
+    types_dynamic.AbstractKindModel, call_models.InviteData
+):
+    KIND = "call_invite.created"
+
+
+class CallInviteUpdatedEventPayload(
+    types_dynamic.AbstractKindModel, call_models.InviteData
+):
+    KIND = "call_invite.updated"
+
+
 WORKSPACE_EVENT_PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
+    types_dynamic.KindModelType(CallInviteCreatedEventPayload),
+    types_dynamic.KindModelType(CallInviteUpdatedEventPayload),
     types_dynamic.KindModelType(MessageCreatedEventPayload),
     types_dynamic.KindModelType(MessageUpdatedEventPayload),
     types_dynamic.KindModelType(MessageReadEventPayload),
