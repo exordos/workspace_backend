@@ -12,6 +12,7 @@ import restalchemy.common.exceptions as exceptions
 
 import workspace.calls_api.media as media
 import workspace.calls_api.models as models
+from workspace.messenger_api import events
 
 
 def create(session: typing.Any, meet: models.Meet) -> None:
@@ -54,10 +55,17 @@ def _empty_if_last(session: typing.Any, meet_uuid: uuid.UUID) -> None:
     )
 
 
-def join(session: typing.Any, meet: models.Meet, device: uuid.UUID) -> uuid.UUID:
+def join(
+    session: typing.Any,
+    meet: models.Meet,
+    device: uuid.UUID,
+    invite_uuid: uuid.UUID | None = None,
+) -> uuid.UUID:
     # Retire the row transactionally. A refusal rolls it back, so postpone the
     # irreversible media disconnect until the replacement has been admitted.
     previous = _take_grant(session, meet, device)
+    if invite_uuid is not None:
+        _check_invite(session, meet, invite_uuid)
     if not previous:
         # Only a new slot can increase project usage. No media I/O under this lock.
         session.execute(
@@ -98,12 +106,24 @@ def join(session: typing.Any, meet: models.Meet, device: uuid.UUID) -> uuid.UUID
     inserted = session.execute(
         """
         INSERT INTO calls_connections
-            (meet_uuid, user_uuid, device_uuid, generation, membership_uuid, membership_generation)
-        SELECT meet_uuid, user_uuid, %s, %s, membership_uuid, membership_generation
-        FROM calls_memberships WHERE meet_uuid = %s AND user_uuid = %s
+            (meet_uuid, user_uuid, device_uuid, generation, membership_uuid, membership_generation, invite_uuid)
+        SELECT m.uuid, %s, %s, %s, b.membership_uuid, b.membership_generation,
+               CASE WHEN b.membership_uuid IS NULL THEN %s::uuid END
+        FROM calls_meets m LEFT JOIN calls_memberships b ON b.meet_uuid = m.uuid AND b.user_uuid = %s
+        WHERE m.uuid = %s AND m.project_id = %s
+          AND (b.membership_uuid IS NOT NULL OR %s::uuid IS NOT NULL)
         RETURNING generation
         """,
-        (device, generation, meet.uuid, meet.user_uuid),
+        (
+            meet.user_uuid,
+            device,
+            generation,
+            invite_uuid,
+            meet.user_uuid,
+            meet.uuid,
+            meet.project_id,
+            invite_uuid,
+        ),
     ).fetchone()
     if not inserted:
         raise exceptions.NotFoundError(path=str(meet.uuid))
@@ -111,6 +131,7 @@ def join(session: typing.Any, meet: models.Meet, device: uuid.UUID) -> uuid.UUID
         "UPDATE calls_meets SET last_grant_at = statement_timestamp() WHERE uuid = %s",
         (meet.uuid,),
     )
+    _accept(session, meet, invite_uuid)
     if previous:
         media.disconnect(meet.uuid, _identity(previous))
         _empty_if_last(session, meet.uuid)
@@ -125,7 +146,7 @@ def _take_grant(
     return session.execute(
         """DELETE FROM calls_connections
            WHERE meet_uuid = %s AND user_uuid = %s AND device_uuid = %s
-           RETURNING user_uuid, device_uuid, generation, membership_uuid""",
+           RETURNING user_uuid, device_uuid, generation, membership_uuid, invite_uuid""",
         (meet.uuid, meet.user_uuid, device),
     ).fetchone()
 
@@ -254,7 +275,11 @@ def _remove(session: typing.Any, key: tuple) -> None:
 
 def _identity(row: dict) -> str:
     identity = f"{row['user_uuid']}:{row['device_uuid']}"
-    return f"{identity}:{row['generation']}" if row["membership_uuid"] else identity
+    return (
+        f"{identity}:{row['generation']}"
+        if row["membership_uuid"] or row.get("invite_uuid")
+        else identity
+    )
 
 
 def revoke_invisible() -> None:
@@ -383,3 +408,175 @@ def observe(session: typing.Any, event: dict) -> None:
         _joined(session, key, live_sid)
     elif event["event"] == "participant_left":
         _remove(session, key)
+
+
+def guest_meet(
+    session: typing.Any, meet_uuid: uuid.UUID, project: uuid.UUID, user: uuid.UUID
+) -> models.Meet:
+    row = session.execute(
+        """SELECT m.uuid, m.project_id, m.topic_uuid, m.created_at, m.updated_at
+           FROM calls_active_meets m
+           WHERE m.uuid = %s AND m.project_id = %s AND m.topic_uuid IS NOT NULL
+           AND EXISTS (SELECT FROM calls_invites i WHERE i.meet_uuid = m.uuid AND i.invitee_uuid = %s)""",
+        (meet_uuid, project, user),
+    ).fetchone()
+    if not row:
+        raise exceptions.NotFoundError(path=str(meet_uuid))
+    return models.Meet(user_uuid=user, **row)
+
+
+def _check_invite(
+    session: typing.Any, meet: models.Meet, invite_uuid: uuid.UUID
+) -> None:
+    row = session.execute(
+        """SELECT status, can_join FROM calls_invite_states
+           WHERE uuid = %s AND meet_uuid = %s AND project_id = %s AND invitee_uuid = %s""",
+        (invite_uuid, meet.uuid, meet.project_id, meet.user_uuid),
+    ).fetchone()
+    if not row:
+        raise exceptions.NotFoundError(path=str(invite_uuid))
+    if row["status"] in ("declined", "cancelled"):
+        raise models.InviteConflict()
+    if not row["can_join"]:
+        raise exceptions.NotFoundError(path=str(invite_uuid))
+
+
+def _send(session: typing.Any, identifier: uuid.UUID, *, created: bool = False) -> None:
+    row = session.execute(
+        "SELECT * FROM calls_invite_states WHERE uuid = %s", (identifier,)
+    ).fetchone()
+    events.create_call_invite_event(session, row, created=created)
+
+
+def _update_invite(session: typing.Any, identifier: uuid.UUID, status: str) -> None:
+    session.execute(
+        """UPDATE calls_invites SET status = %s, updated_at = statement_timestamp()
+           WHERE uuid = %s""",
+        (status, identifier),
+    )
+    _send(session, identifier)
+
+
+def _accept(
+    session: typing.Any, meet: models.Meet, invite_uuid: uuid.UUID | None
+) -> None:
+    # Joining from the topic or an older missed call also silences a new ring.
+    rows = session.execute(
+        """SELECT i.uuid, s.can_join, s.status FROM calls_invites i
+           JOIN calls_invite_states s USING (uuid)
+           WHERE i.meet_uuid = %s AND i.invitee_uuid = %s AND
+             (i.status = 'ringing' OR (i.uuid = %s AND i.status = 'missed'))""",
+        (meet.uuid, meet.user_uuid, invite_uuid),
+    ).fetchall()
+    for row in rows:
+        accepted = row["can_join"] and (
+            row["status"] == "ringing" or row["uuid"] == invite_uuid
+        )
+        _update_invite(session, row["uuid"], "accepted" if accepted else "missed")
+
+
+def invite(
+    session: typing.Any,
+    project: uuid.UUID,
+    user: uuid.UUID,
+    identifier: uuid.UUID,
+    meet_uuid: uuid.UUID,
+    invitee: uuid.UUID,
+) -> None:
+    if (
+        not _lock(session, meet_uuid)
+        or not session.execute(
+            """SELECT 1 FROM calls_meets m JOIN calls_present_members b ON b.meet_uuid = m.uuid
+           JOIN calls_project_users p ON p.project_id = m.project_id
+           WHERE m.uuid = %s AND m.project_id = %s AND b.user_uuid = %s AND p.user_uuid = %s""",
+            (meet_uuid, project, user, invitee),
+        ).fetchone()
+    ):
+        raise exceptions.NotFoundError(path=str(meet_uuid))
+    if session.execute(
+        """SELECT 1 FROM calls_connections WHERE meet_uuid = %s AND user_uuid = %s
+                 AND participant_sid IS NOT NULL
+           UNION ALL SELECT 1 FROM calls_invites WHERE uuid = %s""",
+        (meet_uuid, invitee, identifier),
+    ).fetchone():
+        raise models.InviteConflict()
+    # Serialize attempts per recipient. The binding's user FK takes KEY SHARE
+    # on this parent, so even a first membership must wait for the invite.
+    if not session.execute(
+        """SELECT 1 FROM messenger_project_users
+           WHERE project_id = %s AND user_uuid = %s FOR UPDATE""",
+        (project, invitee),
+    ).fetchone():
+        raise exceptions.NotFoundError(path=str(meet_uuid))
+    # An existing binding can be reactivated without rechecking the FK.
+    # Lock inactive bindings too, before taking the membership snapshot.
+    session.execute(
+        """SELECT 1 FROM messenger_stream_bindings b
+           JOIN messenger_topics t USING (project_id, stream_uuid)
+           JOIN calls_meets m ON m.project_id = t.project_id AND m.topic_uuid = t.uuid
+           WHERE m.uuid = %s AND b.user_uuid = %s FOR SHARE OF b""",
+        (meet_uuid, invitee),
+    )
+    if session.execute(
+        """SELECT 1 FROM calls_invites i JOIN calls_meets m ON m.uuid = i.meet_uuid
+           WHERE m.project_id = %s AND i.invitee_uuid = %s AND i.inviter_uuid = %s
+             AND i.created_at > statement_timestamp() - interval '60 seconds'
+           OFFSET 4 LIMIT 1""",
+        (project, invitee, user),
+    ).fetchone():
+        raise models.InviteLimitReached()
+    previous = session.execute(
+        """SELECT i.uuid, s.status FROM calls_invites i JOIN calls_invite_states s USING (uuid)
+           WHERE i.meet_uuid = %s AND i.invitee_uuid = %s AND i.status = 'ringing'""",
+        (meet_uuid, invitee),
+    ).fetchone()
+    if previous:
+        _update_invite(
+            session,
+            previous["uuid"],
+            "cancelled" if previous["status"] == "ringing" else "missed",
+        )
+    inserted = session.execute(
+        """INSERT INTO calls_invites (uuid, meet_uuid, inviter_uuid, invitee_uuid,
+                                      membership_uuid, membership_generation)
+           SELECT %s, %s, %s, %s, b.membership_uuid, b.membership_generation
+           FROM (SELECT 1) seed LEFT JOIN calls_memberships b ON b.meet_uuid = %s AND b.user_uuid = %s
+           ON CONFLICT (uuid) DO NOTHING RETURNING uuid""",
+        (identifier, meet_uuid, user, invitee, meet_uuid, invitee),
+    ).fetchone()
+    if not inserted:
+        raise models.InviteConflict()
+    _send(session, identifier, created=True)
+
+
+def stop_ringing(session: typing.Any, invite: models.Invite, status: str) -> None:
+    actor = invite.invitee_uuid if status == "declined" else invite.inviter_uuid
+    if actor != invite.viewer_uuid:
+        raise exceptions.NotFoundError(path=str(invite.uuid))
+    if (
+        not _lock(session, invite.meet_uuid)
+        or not session.execute(
+            "SELECT 1 FROM calls_invite_states WHERE uuid = %s AND status = 'ringing'",
+            (invite.uuid,),
+        ).fetchone()
+    ):
+        raise models.InviteConflict()
+    _update_invite(session, invite.uuid, status)
+
+
+def expire_invites() -> None:
+    with contexts.Context().session_manager() as session:
+        pending = session.execute(
+            """SELECT i.meet_uuid, i.uuid FROM calls_invites i
+               JOIN calls_invite_states s USING (uuid)
+               WHERE i.status = 'ringing' AND s.status = 'missed' ORDER BY i.ring_until LIMIT 128"""
+        ).fetchall()
+    for row in pending:
+        with contexts.Context().session_manager() as session:
+            _lock(session, row["meet_uuid"])
+            if session.execute(
+                """SELECT 1 FROM calls_invites i JOIN calls_invite_states s USING (uuid)
+                   WHERE i.uuid = %s AND i.status = 'ringing' AND s.status = 'missed'""",
+                (row["uuid"],),
+            ).fetchone():
+                _update_invite(session, row["uuid"], "missed")

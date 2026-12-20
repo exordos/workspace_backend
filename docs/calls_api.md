@@ -2,14 +2,14 @@
 
 Workspace uses RestAlchemy for call discovery, creation and device access.
 LiveKit carries microphone and camera tracks over WebRTC. The UI starts with
-the camera off. There is no recording, screen sharing, ringing, invitation
-list, or end-for-everyone action in this version.
+the camera off. Connected clients receive incoming calls over Workspace events.
+Recording, screen sharing and an end-for-everyone action remain out of scope.
 
 ## Public API
 
 Use the current Workspace project and bearer token. All paths below start
-at `/api/workspace/v1/calls`. Only active calls in topics visible to the
-current user are returned.
+at `/api/workspace/v1/calls`. Meet discovery returns active calls in readable
+topics. Guests use the invitation collection and join action directly.
 
 | Method | Path | Successful result |
 | --- | --- | --- |
@@ -18,6 +18,11 @@ current user are returned.
 | GET | `/meets/{uuid}` | 200, one meet |
 | POST | `/meets/{uuid}/actions/join/invoke` | 200, short-lived room credentials and `ETag` |
 | POST | `/meets/{uuid}/actions/leave/invoke` | Send `If-Match` from join. 204, empty body |
+| GET | `/invites/` | 200, visible invitations |
+| GET | `/invites/{uuid}` | 200, one invitation |
+| POST | `/invites/` | 201, created invitation and Location header |
+| POST | `/invites/{uuid}/actions/decline/invoke` | Invitee declines. Send `{}` for 204 |
+| POST | `/invites/{uuid}/actions/cancel/invoke` | Inviter cancels. Send `{}` for 204 |
 
 The complete request and response schemas are in [OpenAPI](public_workspace_api.yaml).
 Use the standard optional RestAlchemy filters and pagination. For example,
@@ -79,9 +84,91 @@ Encrypted topics use call discovery in the header without a plaintext card.
 The media server terminates WebRTC transport encryption. Chat encryption does
 not extend to media.
 
+### Invite project users
+
+Once LiveKit confirms the caller's presence, a member who can read the topic
+can invite a project user, including someone outside the stream. Send one
+`POST /invites/` per person. Generate a fresh UUID for each new attempt.
+
+```json
+{
+  "uuid": "04000000-0000-4000-8000-000000000004",
+  "meet_uuid": "01000000-0000-4000-8000-000000000001",
+  "invitee_uuid": "05000000-0000-4000-8000-000000000005"
+}
+```
+
+The server takes the project and inviter from the current identity. The
+201 response and subsequent GET use the same schema.
+
+```json
+{
+  "uuid": "04000000-0000-4000-8000-000000000004",
+  "meet_uuid": "01000000-0000-4000-8000-000000000001",
+  "invitee_uuid": "05000000-0000-4000-8000-000000000005",
+  "inviter_uuid": "06000000-0000-4000-8000-000000000006",
+  "project_id": "09000000-0000-4000-8000-000000000009",
+  "status": "ringing",
+  "ring_until": "2026-12-20T10:01:30.000000Z",
+  "can_join": true,
+  "created_at": "2026-12-20T10:01:00.000000Z",
+  "updated_at": "2026-12-20T10:01:00.000000Z"
+}
+```
+
+Invitations create no chat messages or unread counts. The inviter and invitee
+receive `object_type=call_invite` on the existing events stream. The payload
+contains every field above plus `kind=call_invite.created` or
+`kind=call_invite.updated`. Ring on the invitee's devices only, while the
+status is `ringing` and the UTC deadline is in the future. Reconcile against
+the collection on reconnect. An event snapshot may predate the end of the
+meeting. WebSocket delivery requires a running client. This version does
+not wake a terminated mobile app through APNs or FCM.
+
+The inviter and invitee can both read the history. Other connected topic
+members can list only current rings for their meetings. Example queries follow.
+
+```http
+GET /api/workspace/v1/calls/invites/?meet_uuid=01000000-0000-4000-8000-000000000001&status=ringing
+GET /api/workspace/v1/calls/invites/?invitee_uuid=05000000-0000-4000-8000-000000000005&status=missed&page_limit=20
+```
+
+A new attempt cancels the previous ringing attempt for this meeting and
+recipient. Earlier missed calls remain usable. A duplicate UUID or an already
+connected recipient yields 409. Five attempts per inviter, recipient and
+project are allowed in a rolling minute. The sixth yields 429.
+
+### Answer on one or more devices
+
+Send `POST /meets/01000000-0000-4000-8000-000000000001/actions/join/invoke`.
+
+```json
+{
+  "device_uuid": "02000000-0000-4000-8000-000000000002",
+  "invite_uuid": "04000000-0000-4000-8000-000000000004"
+}
+```
+
+A successful admission marks the invitation `accepted` and stops ringing on
+the user's other devices. Each device can still join with its own `device_uuid`
+and the same `invite_uuid`. Failed admission rolls back the status change.
+An unanswered invitation becomes `missed` after 30 seconds. A ringing, missed
+or accepted invitation allows entry while `can_join` is true. Declining or
+cancelling is possible only while ringing. A conflicting action returns 409.
+
+The server checks the authenticated recipient, project and exact meet.
+An invitation does not grant stream membership, access to messages or access
+to the Meet resource. Hidden resources return 404. Removing a member
+invalidates earlier invitations and active grants, including those issued
+before the user became a member. Re-adding the user does not restore an old
+invitation. A participant can send a new one. The server checks guest
+admission against the project user, invite and meeting on media access.
+Pending invitations do not keep an empty meeting alive.
+
 ### Join and leave
 
-Send the same body to both actions. Use the existing Workspace device ID.
+For an ordinary join from a topic and for every leave, send only the existing
+Workspace device ID.
 
 ```json
 {"device_uuid":"02000000-0000-4000-8000-000000000002"}
@@ -150,7 +237,8 @@ The original card remains in the topic as an ended call.
 ## Deployment
 
 1. Apply Workspace migrations to HEAD, including `0323` for calls, `0324` for
-   parallel calls in one topic and `0325` for grant revocation. Drain calls
+   parallel calls in one topic, `0325` for grant revocation, `0326` for
+   invitations and `0327` for guests who later join a stream. Drain calls
    on earlier preview builds before upgrading. The new worker revokes legacy
    grants. Rolling back `0325` is blocked once a deleted topic has left a
    reserved room UUID or different users share a device ID. Preserve `ETag`
@@ -184,6 +272,17 @@ The original card remains in the topic as an ended call.
    rule before starting LiveKit. Only the nginx worker (`www-data`) and API
    (`workspace`) accounts can connect to the loopback listener on TCP 57882.
    Keep the `livekit.nft` include when replacing the host firewall policy.
+   The managed S3 deployment sets `[workspace_api] worker_user = workspace`
+   for the private listener. Configuring an RTC URL alone preserves the
+   original HTTP worker UID (`nobody` by default). For local storage keep
+   that UID when using an external media service. Before switching to the
+   dedicated local listener, migrate ownership of the configured local file
+   and sticker directories, including private objects and metadata, to
+   `workspace` during a maintenance window. Verify existing downloads and
+   new uploads as the target user before setting `worker_user`. Keep file
+   modes private. Check the effective worker UID and verify leave returns
+   204 after deployment. A successful browser handshake alone exercises only
+   the nginx path to LiveKit.
    Forward UDP 57885 and TCP 57881 to the media
    node using the advertised IP. Verify both media directions from the
    intended client network. This installation has no TURN relay.

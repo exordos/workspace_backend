@@ -44,6 +44,8 @@ def test_calls_manifest_supports_element_discovery_and_optional_media():
             "workspace_livekit_secret" in resources["$core.secret.passwords"]
         ) == bool(options)
         assert ("[calls]" in rendered) == bool(options)
+        assert ("worker_user = workspace" in rendered) == bool(options)
+        assert "default_type = s3" in rendered
         if options:
             assert ("allow_creation = true" in rendered) == (
                 options.get("calls_allow_creation") == "true"

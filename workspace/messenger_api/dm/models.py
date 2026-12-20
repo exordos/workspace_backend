@@ -537,6 +537,7 @@ WORKSPACE_EVENT_OBJECT_TYPES = (
     "mail_draft",
     "calendar",
     "calendar_event",
+    "call_invite",
 )
 WORKSPACE_EVENT_ACTIONS = (
     "created",

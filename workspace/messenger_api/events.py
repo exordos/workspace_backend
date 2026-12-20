@@ -172,6 +172,8 @@ EVENT_METADATA = {
     CALENDAR_CREATED_EVENT: (CALENDAR_OBJECT_TYPE, CREATED_ACTION),
     CALENDAR_UPDATED_EVENT: (CALENDAR_OBJECT_TYPE, UPDATED_ACTION),
     CALENDAR_DELETED_EVENT: (CALENDAR_OBJECT_TYPE, DELETED_ACTION),
+    event_payloads.CallInviteCreatedEventPayload.KIND: ("call_invite", CREATED_ACTION),
+    event_payloads.CallInviteUpdatedEventPayload.KIND: ("call_invite", UPDATED_ACTION),
     CALENDAR_EVENT_CREATED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, CREATED_ACTION),
     CALENDAR_EVENT_UPDATED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, UPDATED_ACTION),
     CALENDAR_EVENT_DELETED_EVENT: (CALENDAR_EVENT_OBJECT_TYPE, DELETED_ACTION),
@@ -1545,6 +1547,22 @@ def _external_snapshot(resource: typing.Any, hidden_fields: typing.Any) -> typin
             continue
         result[name] = _event_payload_value(name, prop.value)
     return result
+
+
+def create_call_invite_event(session: typing.Any, row: dict, *, created: bool) -> None:
+    kind = (
+        event_payloads.CallInviteCreatedEventPayload.KIND
+        if created
+        else event_payloads.CallInviteUpdatedEventPayload.KIND
+    )
+    create_broadcast_event(
+        row["project_id"],
+        row["uuid"],
+        [row["inviter_uuid"], row["invitee_uuid"]],
+        kind,
+        {name: _event_payload_value(name, value) for name, value in row.items()},
+        session=session,
+    )
 
 
 def create_external_resource_event(

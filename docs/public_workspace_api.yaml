@@ -54,6 +54,81 @@ components:
           code: 400
           type: ValidationErrorException
           message: Validation error occurred.
+    Invite_Get:
+      type: object
+      properties:
+        uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        project_id:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        created_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        updated_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        meet_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+        inviter_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        invitee_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+        status:
+          type: string
+          enum:
+          - accepted
+          - cancelled
+          - declined
+          - missed
+          - ringing
+          example: ringing
+          readOnly: true
+        ring_until:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+        can_join:
+          type: boolean
+          example: true
+          readOnly: true
+      required:
+      - uuid
+      - project_id
+      - created_at
+      - updated_at
+      - meet_uuid
+      - inviter_uuid
+      - invitee_uuid
+      - status
+      - ring_until
+      - can_join
+    Invite_Create:
+      $ref: '#/components/schemas/Invite_Get'
+    Invite_Filter:
+      $ref: '#/components/schemas/Invite_Get'
     Meet_Get:
       type: object
       properties:
@@ -390,6 +465,7 @@ components:
           enum:
           - calendar
           - calendar_event
+          - call_invite
           - external_account
           - file
           - folder
@@ -3093,6 +3169,98 @@ components:
       - duplicates
       - items
   parameters:
+    Invite_uuid:
+      name: uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    InviteUuid:
+      name: InviteUuid
+      in: path
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+      required: true
+    Invite_project_id:
+      name: project_id
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    Invite_created_at:
+      name: created_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Invite_updated_at:
+      name: updated_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Invite_meet_uuid:
+      name: meet_uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+    Invite_inviter_uuid:
+      name: inviter_uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+    Invite_invitee_uuid:
+      name: invitee_uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+    Invite_status:
+      name: status
+      in: query
+      schema:
+        type: string
+        enum:
+        - accepted
+        - cancelled
+        - declined
+        - missed
+        - ringing
+        example: ringing
+    Invite_ring_until:
+      name: ring_until
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+    Invite_can_join:
+      name: can_join
+      in: query
+      schema:
+        type: boolean
+        example: true
     Meet_uuid:
       name: uuid
       in: query
@@ -3423,6 +3591,7 @@ components:
         enum:
         - calendar
         - calendar_event
+        - call_invite
         - external_account
         - file
         - folder
@@ -6812,6 +6981,260 @@ paths:
       operationId: Filter_v1_calls
       security:
       - bearerAuth: []
+  /v1/calls/invites/:
+    get:
+      summary: Get Invites
+      tags:
+      - Invite
+      parameters:
+      - name: q
+        in: query
+        required: false
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
+        schema:
+          type: string
+        example: status = "missed"
+        x-ra-filter-fields:
+        - can_join
+        - created_at
+        - invitee_uuid
+        - inviter_uuid
+        - meet_uuid
+        - project_id
+        - ring_until
+        - status
+        - updated_at
+        - uuid
+      - $ref: '#/components/parameters/Invite_uuid'
+      - $ref: '#/components/parameters/Invite_project_id'
+      - $ref: '#/components/parameters/Invite_created_at'
+      - $ref: '#/components/parameters/Invite_updated_at'
+      - $ref: '#/components/parameters/Invite_meet_uuid'
+      - $ref: '#/components/parameters/Invite_inviter_uuid'
+      - $ref: '#/components/parameters/Invite_invitee_uuid'
+      - $ref: '#/components/parameters/Invite_status'
+      - $ref: '#/components/parameters/Invite_ring_until'
+      - $ref: '#/components/parameters/Invite_can_join'
+      - name: page_limit
+        in: query
+        description: Maximum resources returned in this page.
+        schema:
+          type: integer
+          minimum: 0
+      - name: page_marker
+        in: query
+        description: Last resource identifier from the previous page.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Invite_Filter
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Invite_Filter'
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource
+                exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_calls_invites
+      security:
+      - bearerAuth: []
+      description: Personal history and ringing invitations visible to connected members.
+    post:
+      summary: Create Invite
+      tags:
+      - Invite
+      parameters: []
+      responses:
+        201:
+          description: Invite_Create
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite_Create'
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+        409:
+          description: Duplicate UUID or connected user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        429:
+          description: Invitation rate exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Unavailable invitation, user or call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Create_v1_calls_invites
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                uuid:
+                  type: string
+                  format: uuid
+                meet_uuid:
+                  type: string
+                  format: uuid
+                invitee_uuid:
+                  type: string
+                  format: uuid
+              required:
+              - uuid
+              - meet_uuid
+              - invitee_uuid
+      security:
+      - bearerAuth: []
+  /v1/calls/invites/{InviteUuid}:
+    get:
+      summary: Get Invite
+      tags:
+      - Invite
+      parameters:
+      - $ref: '#/components/parameters/InviteUuid'
+      responses:
+        200:
+          description: Invite_Get
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite_Get'
+        default:
+          $ref: '#/components/responses/Error'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Unavailable invitation, user or call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Get_v1_calls_invites_InviteUuid
+      security:
+      - bearerAuth: []
+  /v1/calls/invites/{InviteUuid}/actions/cancel/invoke:
+    post:
+      summary: Cancel Invite
+      tags:
+      - Invite
+      parameters:
+      - $ref: '#/components/parameters/InviteUuid'
+      responses:
+        204:
+          description: Ringing stopped.
+        409:
+          description: Invitation is no longer ringing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Unavailable invitation, user or call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Cancel_v1_calls_invites_InviteUuid_actions_cancel_invoke
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+  /v1/calls/invites/{InviteUuid}/actions/decline/invoke:
+    post:
+      summary: Decline Invite
+      tags:
+      - Invite
+      parameters:
+      - $ref: '#/components/parameters/InviteUuid'
+      responses:
+        204:
+          description: Ringing stopped.
+        409:
+          description: Invitation is no longer ringing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        404:
+          description: Unavailable invitation, user or call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Decline_v1_calls_invites_InviteUuid_actions_decline_invoke
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
   /v1/calls/meets/:
     get:
       summary: Get Meets
@@ -6822,13 +7245,13 @@ paths:
         in: query
         required: false
         description: "Filter expression (a subset of AIP-160). Combines with the field\n\
-          parameters, which stay the typed way to ask for equality.\n\n    name = \"\
-          vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT\
-          \ (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators:\
-          \ `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\nor with `*`\
-          \ that the field is set), `AND` `OR` `NOT`, parentheses.\nThe keywords are\
-          \ uppercase, and `OR` binds tighter than `AND`. Values\ncarrying `:`, `.`\
-          \ or spaces must be quoted."
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: topic_uuid = "10000000-0000-4000-8000-000000000001"
@@ -6870,7 +7293,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7001,6 +7425,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RestAlchemyError'
+        409:
+          description: Invite declined or cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
         429:
           description: The device, user or project limit for call connections was
             reached.
@@ -7048,6 +7478,9 @@ paths:
               additionalProperties: false
               properties:
                 device_uuid:
+                  type: string
+                  format: uuid
+                invite_uuid:
                   type: string
                   format: uuid
               required:

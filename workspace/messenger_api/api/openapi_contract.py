@@ -1644,6 +1644,14 @@ def add_calls_contract(specification: dict, components: dict) -> dict:
         operation["responses"][503] = _restalchemy_error_response(
             "Media server unavailable."
         )
+    join["requestBody"] = _request_body(
+        _object_schema(
+            {"device_uuid": identifier, "invite_uuid": identifier}, ["device_uuid"]
+        )
+    )
+    join["responses"][409] = _restalchemy_error_response(
+        "Invite declined or cancelled."
+    )
     grant_tag = {"type": "string", "pattern": '^"[0-9a-f-]{36}"$'}
     join["responses"][429] = _restalchemy_error_response(
         "The device, user or project limit for call connections was reached."
@@ -1683,4 +1691,48 @@ def add_calls_contract(specification: dict, components: dict) -> dict:
         "This admission was replaced."
     )
     leave["responses"][428] = _restalchemy_error_response("If-Match is required.")
+    invites = "/v1/calls/invites/"
+    invite = invites + "{InviteUuid}"
+    schema = schemas["Invite_Get"]
+    schema["required"] = list(schema["properties"])
+    schemas["Invite_Create"] = {"$ref": "#/components/schemas/Invite_Get"}
+    components["components"]["parameters"].pop("Invite_viewer_uuid", None)
+    listing = paths[invites]["get"]
+    listing["description"] = (
+        "Personal history and ringing invitations visible to connected members."
+    )
+    listing["parameters"] = [
+        p
+        for p in listing["parameters"]
+        if p.get("$ref") != "#/components/parameters/Invite_viewer_uuid"
+    ]
+    for parameter in listing["parameters"]:
+        if parameter.get("name") == "q":
+            parameter["x-ra-filter-fields"] = sorted(schema["properties"])
+            parameter["example"] = 'status = "missed"'
+    send = paths[invites]["post"]
+    fields = {key: dict(identifier) for key in ("uuid", "meet_uuid", "invitee_uuid")}
+    send["requestBody"] = _request_body(_object_schema(fields, list(fields)))
+    send["responses"][201]["headers"] = {"Location": {"schema": {"type": "string"}}}
+    send["responses"][409] = _restalchemy_error_response(
+        "Duplicate UUID or connected user."
+    )
+    send["responses"][429] = _restalchemy_error_response("Invitation rate exceeded.")
+    for action_name in ("cancel", "decline"):
+        operation = paths[invite + f"/actions/{action_name}/invoke"]["post"]
+        operation["requestBody"] = _request_body(_object_schema({}, []))
+        operation["responses"] = {
+            204: {"description": "Ringing stopped."},
+            409: _restalchemy_error_response("Invitation is no longer ringing."),
+        }
+    for operation in (
+        send,
+        paths[invite]["get"],
+        paths[invite + "/actions/cancel/invoke"]["post"],
+        paths[invite + "/actions/decline/invoke"]["post"],
+    ):
+        operation["responses"][400] = _restalchemy_error_response("Invalid input.")
+        operation["responses"][404] = _restalchemy_error_response(
+            "Unavailable invitation, user or call."
+        )
     return specification

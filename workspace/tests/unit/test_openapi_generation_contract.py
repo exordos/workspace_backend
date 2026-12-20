@@ -874,6 +874,7 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     assert event_properties["object_type"]["enum"] == [
         "calendar",
         "calendar_event",
+        "call_invite",
         "external_account",
         "file",
         "folder",
@@ -1079,9 +1080,34 @@ def test_public_calls_contract_matches_restalchemy():
             "payload"
         ]["oneOf"]
         assert any(set(v["properties"]) == {"kind", "meet_uuid"} for v in variants)
+    for spec in (generated, published):
+        paths = spec["paths"]
+        invites = "/v1/calls/invites/"
+        invited = invites + "{InviteUuid}"
+        assert set(paths[invites]) == {"post", "get"}
+        assert set(paths[invited]) == {"get"}
+        body = paths[invites]["post"]["requestBody"]["content"]["application/json"][
+            "schema"
+        ]
+        assert set(body["required"]) == {"uuid", "meet_uuid", "invitee_uuid"}
+        assert "viewer_uuid" not in str(paths[invites]["get"])
+        assert (
+            "viewer_uuid"
+            not in spec["components"]["schemas"]["Invite_Get"]["properties"]
+        )
+        grant = paths[join]["post"]["requestBody"]["content"]["application/json"][
+            "schema"
+        ]
+        assert grant["required"] == ["device_uuid"]
+        assert set(grant["properties"]) == {"device_uuid", "invite_uuid"}
+        for action in ("cancel", "decline"):
+            target = invited + f"/actions/{action}/invoke"
+            assert {204, 409} <= paths[target]["post"]["responses"].keys()
+            expected.add(target)
+        expected.update((invites, invited))
     for path in expected:
         assert published["paths"][path] == generated["paths"][path]
     for kind in ("schemas", "parameters"):
         for name, value in generated["components"][kind].items():
-            if name.startswith("Meet"):
+            if name.startswith(("Meet", "Invite")):
                 assert published["components"][kind][name] == value

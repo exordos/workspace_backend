@@ -18,8 +18,21 @@ class MeetRoute(routes.Route):
     leave = routes.action(MeetAction, invoke=True)
 
 
+class InviteAction(routes.Action):
+    __controller__ = controllers.InviteController
+
+
+class InviteRoute(routes.Route):
+    __controller__ = controllers.InviteController
+    __allow_methods__ = [routes.CREATE, routes.FILTER, routes.GET]
+
+    decline = routes.action(InviteAction, invoke=True)
+    cancel = routes.action(InviteAction, invoke=True)
+
+
 class CallsRoute(routes.Route):
     __controller__ = controllers.CallsController
     __allow_methods__ = [routes.FILTER]
 
     meets = routes.route(MeetRoute)
+    invites = routes.route(InviteRoute)

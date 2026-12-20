@@ -6,6 +6,7 @@
 import concurrent.futures
 import threading
 import urllib.parse
+import uuid
 from unittest import mock
 
 import psycopg.conninfo
@@ -14,6 +15,7 @@ import webob
 
 from workspace.cmd import workspace_api
 from workspace.common import database
+from workspace.messenger_api import file_storage
 
 
 def test_api_starts_sixteen_workers_by_default():
@@ -132,3 +134,51 @@ def test_unified_app_serves_public_settings_without_iam(path):
     assert response.status_code == 200
     assert response.json["result"] == "success"
     assert not iam_driver.mock_calls
+
+
+def test_enabling_calls_preserves_local_attachment_owner(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        workspace_api.app, "build_wsgi_application", lambda driver: mock.Mock()
+    )
+    monkeypatch.setenv(file_storage.ENV_STORAGE_PATH, str(tmp_path))
+    storage = file_storage.LocalWorkspaceFileStorage()
+    identifier = uuid.uuid4()
+    storage.save(identifier, b"private attachment")
+    assert (
+        file_storage.get_workspace_file_path(identifier).stat().st_mode & 0o777 == 0o600
+    )
+    before = workspace_api.build_http_services(object())[0].__mp_downgrade_user__
+    workspace_api.CONF.set_override("rtc_url", "wss://rtc.invalid", group="calls")
+    try:
+        after = workspace_api.build_http_services(object())[0].__mp_downgrade_user__
+    finally:
+        workspace_api.CONF.clear_override("rtc_url", group="calls")
+    assert after == before == "nobody"
+    assert storage.read(identifier) == b"private attachment"
+
+
+@pytest.mark.parametrize("enabled", (True, False))
+def test_workers_can_use_private_livekit_control_port(monkeypatch, enabled):
+    monkeypatch.setattr(
+        workspace_api.app, "build_wsgi_application", lambda driver: mock.Mock()
+    )
+    workspace_api.CONF.set_override(
+        "rtc_url", "wss://rtc.invalid" if enabled else "", group="calls"
+    )
+    if enabled:
+        workspace_api.CONF.set_override(
+            "worker_user", "workspace", group="workspace_api"
+        )
+    try:
+        workers = workspace_api.build_http_services(object())
+    finally:
+        workspace_api.CONF.clear_override("rtc_url", group="calls")
+        workspace_api.CONF.clear_override("worker_user", group="workspace_api")
+    if enabled:
+        workers += (
+            workspace_api.CallAccessWorker(),
+            workspace_api.CallAttendanceWorker(),
+        )
+    assert {worker.__mp_downgrade_user__ for worker in workers} == {
+        "workspace" if enabled else "nobody"
+    }
