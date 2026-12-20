@@ -20,3 +20,7 @@ class MailApiEndpointController(ra_controllers.RoutesListController):
 
 class CalendarApiEndpointController(ra_controllers.RoutesListController):
     __TARGET_PATH__ = "/v1/calendar/"
+
+
+class PublicApiEndpointController(ra_controllers.RoutesListController):
+    __TARGET_PATH__ = "/v1/public/"

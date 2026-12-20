@@ -129,6 +129,53 @@ components:
       $ref: '#/components/schemas/Invite_Get'
     Invite_Filter:
       $ref: '#/components/schemas/Invite_Get'
+    Link_Get:
+      type: object
+      properties:
+        uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        project_id:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        created_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        updated_at:
+          type: string
+          x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+          example: '2006-01-02T15:04:05.000576Z'
+          format: date-time
+          readOnly: true
+          default: '2006-01-02T15:04:05.000576Z'
+        owner_user_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
+        allow_guests:
+          type: boolean
+          example: true
+          default: false
+      required:
+      - uuid
+      - project_id
+      - created_at
+      - updated_at
+      - owner_user_uuid
+      - allow_guests
+    Link_Create:
+      $ref: '#/components/schemas/Link_Get'
+    Link_Filter:
+      $ref: '#/components/schemas/Link_Get'
     Meet_Get:
       type: object
       properties:
@@ -3261,6 +3308,65 @@ components:
       schema:
         type: boolean
         example: true
+    Link_uuid:
+      name: uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    Link_project_id:
+      name: project_id
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    Link_created_at:
+      name: created_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Link_updated_at:
+      name: updated_at
+      in: query
+      schema:
+        type: string
+        x-ogen-time-format: '2006-01-02T15:04:05.000576Z'
+        example: '2006-01-02T15:04:05.000576Z'
+        format: date-time
+        readOnly: true
+        default: '2006-01-02T15:04:05.000576Z'
+    Link_owner_user_uuid:
+      name: owner_user_uuid
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+    Link_allow_guests:
+      name: allow_guests
+      in: query
+      schema:
+        type: boolean
+        example: true
+        default: false
+    LinkUuid:
+      name: LinkUuid
+      in: path
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+      required: true
     Meet_uuid:
       name: uuid
       in: query
@@ -3313,6 +3419,7 @@ components:
         type: string
         example: 00000000-0000-0000-0000-000000000000
         format: uuid
+        nullable: true
     Calendar_uuid:
       name: uuid
       in: query
@@ -6731,6 +6838,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    guestBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
 paths:
   /:
     get:
@@ -7225,6 +7336,205 @@ paths:
               schema:
                 $ref: '#/components/schemas/RestAlchemyError'
       operationId: Decline_v1_calls_invites_InviteUuid_actions_decline_invoke
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+  /v1/calls/links/:
+    get:
+      summary: Get Links
+      tags:
+      - Link
+      parameters:
+      - name: q
+        in: query
+        required: false
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name = \"\
+          vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT\
+          \ (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators:\
+          \ `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\nor with `*`\
+          \ that the field is set), `AND` `OR` `NOT`, parentheses.\nThe keywords are\
+          \ uppercase, and `OR` binds tighter than `AND`. Values\ncarrying `:`, `.`\
+          \ or spaces must be quoted."
+        schema:
+          type: string
+        example: name = "vm1"
+        x-ra-filter-fields:
+        - allow_guests
+        - created_at
+        - owner_user_uuid
+        - project_id
+        - updated_at
+        - uuid
+      - $ref: '#/components/parameters/Link_uuid'
+      - $ref: '#/components/parameters/Link_project_id'
+      - $ref: '#/components/parameters/Link_created_at'
+      - $ref: '#/components/parameters/Link_updated_at'
+      - $ref: '#/components/parameters/Link_owner_user_uuid'
+      - $ref: '#/components/parameters/Link_allow_guests'
+      - name: page_limit
+        in: query
+        description: Maximum resources returned in this page.
+        schema:
+          type: integer
+          minimum: 0
+      - name: page_marker
+        in: query
+        description: Last resource identifier from the previous page.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: Link_Filter
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Link_Filter'
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_calls_links
+      security:
+      - bearerAuth: []
+      description: My reusable call links, excluding revoked links.
+    post:
+      summary: Create Link
+      tags:
+      - Link
+      parameters: []
+      responses:
+        201:
+          description: Link_Create
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Link_Create'
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Create_v1_calls_links
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                allow_guests:
+                  type: boolean
+                  default: false
+      security:
+      - bearerAuth: []
+  /v1/calls/links/{LinkUuid}:
+    get:
+      summary: Get Link
+      tags:
+      - Link
+      parameters:
+      - $ref: '#/components/parameters/LinkUuid'
+      responses:
+        200:
+          description: Link_Get
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Link_Get'
+        default:
+          $ref: '#/components/responses/Error'
+        404:
+          description: Unavailable link or meeting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Get_v1_calls_links_LinkUuid
+      security:
+      - bearerAuth: []
+    delete:
+      summary: Delete Link
+      tags:
+      - Link
+      parameters:
+      - $ref: '#/components/parameters/LinkUuid'
+      responses:
+        204:
+          description: Link_Delete
+        default:
+          $ref: '#/components/responses/Error'
+        404:
+          description: Unavailable link or meeting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Delete_v1_calls_links_LinkUuid
+      security:
+      - bearerAuth: []
+      description: Owner only. Block new admissions and disconnect unregistered guests.
+  /v1/calls/meets/{MeetUuid}/actions/end/invoke:
+    post:
+      summary: End Meet
+      tags:
+      - Meet
+      parameters:
+      - $ref: '#/components/parameters/MeetUuid'
+      responses:
+        204:
+          description: Link owner ended this meeting. The link can be used again.
+        404:
+          description: Unavailable link or meeting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: End_v1_calls_meets_MeetUuid_actions_end_invoke
       security:
       - bearerAuth: []
       requestBody:
@@ -13497,6 +13807,324 @@ paths:
       operationId: Delete_v1_push_devices_PushDeviceUuid
       security:
       - bearerAuth: []
+  /v1/public/:
+    get:
+      summary: Returns a list of all routes in the main route that are collection
+      tags: []
+      parameters:
+      - name: filters
+        description: 'the filters to apply when filtering the routes (Is not
+
+          implemented now)
+
+          '
+        schema:
+          type: string
+        in: query
+      - name: order_by
+        description: 'fields to order the routes by (Is not implemented
+
+          now)
+
+          '
+        schema:
+          type: string
+        in: query
+      responses: &id001
+        200:
+          description: Get nested urls
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - epoch_version
+                - epoch_generation
+                - current_epoch_version
+                - minimum_epoch_version
+                properties:
+                  epoch_version:
+                    type: integer
+                    minimum: 0
+                  epoch_generation:
+                    type: string
+                  current_epoch_version:
+                    type: integer
+                    minimum: 0
+                  minimum_epoch_version:
+                    type: integer
+                    minimum: 1
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource
+                exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_public
+      security: []
+  /v1/public/calls/:
+    get:
+      summary: Returns a list of all routes in the main route that are collection
+      tags: []
+      parameters:
+      - name: filters
+        description: 'the filters to apply when filtering the routes (Is not
+
+          implemented now)
+
+          '
+        schema:
+          type: string
+        in: query
+      - name: order_by
+        description: 'fields to order the routes by (Is not implemented
+
+          now)
+
+          '
+        schema:
+          type: string
+        in: query
+      responses: *id001
+      operationId: Filter_v1_public_calls
+      security: []
+  /v1/public/calls/links/{LinkUuid}/actions/join/invoke:
+    post:
+      summary: Join Link
+      tags:
+      - Link
+      parameters:
+      - $ref: '#/components/parameters/LinkUuid'
+      responses:
+        404:
+          description: Unavailable link or meeting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        429:
+          description: The device, user or project limit for call connections was
+            reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        200:
+          description: Media credentials and a separate leave token for each guest
+            admission.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+            ETag:
+              description: Strong tag for this admission.
+              schema:
+                type: string
+                pattern: ^"[0-9a-f-]{36}"$
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  rtc_url:
+                    type: string
+                    format: uri
+                  access_token:
+                    type: string
+                  meet_uuid:
+                    type: string
+                    format: uuid
+                  identity:
+                    type: string
+                  can_end:
+                    type: boolean
+                  guest_token:
+                    type: string
+                    pattern: ^wsg_[A-Za-z0-9_-]{43}$
+                    description: Returned only to guests. Authorizes leave for this
+                      admission only.
+                required:
+                - rtc_url
+                - access_token
+                - meet_uuid
+                - identity
+                - can_end
+        412:
+          description: An equal or newer ordered member admission is active on this
+            device.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Join_v1_public_calls_links_LinkUuid_actions_join_invoke
+      security:
+      - bearerAuth: []
+      - {}
+      description: Atomically start or join the current call. Send a device UUID with
+        a project bearer. Use increasing join_order values across tabs to protect member
+        re-entry. Only anonymous guests supply a display name. Keep guest_token in memory
+        for leave.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                properties:
+                  device_uuid:
+                    type: string
+                    format: uuid
+                  join_order:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                required:
+                - device_uuid
+              - type: object
+                additionalProperties: false
+                properties:
+                  device_uuid:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                required:
+                - device_uuid
+                - name
+  /v1/public/calls/links/{LinkUuid}/actions/preview/invoke:
+    get:
+      summary: Preview Link
+      tags:
+      - Link
+      parameters:
+      - $ref: '#/components/parameters/LinkUuid'
+      responses:
+        200:
+          description: Guest policy and, for members only, the link project. Does
+            not start a meeting.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  allow_guests:
+                    type: boolean
+                  project_id:
+                    type: string
+                    format: uuid
+                required:
+                - allow_guests
+        404:
+          description: Unavailable link or meeting.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+      operationId: Preview_v1_public_calls_links_LinkUuid_actions_preview_invoke
+      security:
+      - bearerAuth: []
+      - {}
+  /v1/public/calls/meets/{MeetUuid}/actions/leave/invoke:
+    post:
+      summary: Leave Meet
+      tags:
+      - Meet
+      parameters:
+      - $ref: '#/components/parameters/MeetUuid'
+      - name: If-Match
+        in: header
+        required: true
+        description: Copy the ETag from the join response, including quotes.
+        schema:
+          type: string
+          pattern: ^"[0-9a-f-]{36}"$
+      responses:
+        404:
+          description: No visible topic or active call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        400:
+          description: Invalid input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        503:
+          description: Media server unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        204:
+          description: This device has left the call.
+        412:
+          description: This admission was replaced.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        428:
+          description: If-Match is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestAlchemyError'
+        401:
+          description: Invalid guest bearer format.
+      operationId: Leave_v1_public_calls_meets_MeetUuid_actions_leave_invoke
+      security:
+      - bearerAuth: []
+      - guestBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                device_uuid:
+                  type: string
+                  format: uuid
+              required:
+              - device_uuid
+      description: Send the project bearer or guest_token as Bearer, device UUID and
+        admission ETag.
   /v1/services/:
     get:
       summary: Get Services

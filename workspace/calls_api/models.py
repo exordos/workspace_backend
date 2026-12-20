@@ -16,8 +16,20 @@ class Meet(
 ):
     __tablename__ = "calls_visible_meets"
 
-    topic_uuid = properties.property(types.UUID(), required=True)
+    topic_uuid = properties.property(types.AllowNone(types.UUID()), default=None)
     user_uuid = properties.property(types.UUID(), required=True)
+
+
+class Link(
+    models.ModelWithRequiredUUID,
+    models.ModelWithProject,
+    models.ModelWithTimestamp,
+    orm.SQLStorableMixin,
+):
+    __tablename__ = "calls_visible_links"
+
+    owner_user_uuid = properties.property(types.UUID(), required=True)
+    allow_guests = properties.property(types.Boolean(), default=False)
 
 
 class UUIDConflict(exceptions.RestAlchemyException):

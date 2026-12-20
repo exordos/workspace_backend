@@ -1,15 +1,16 @@
-# Native topic calls
+# Native Workspace calls
 
 Workspace uses RestAlchemy for call discovery, creation and device access.
 LiveKit carries microphone and camera tracks over WebRTC. The UI starts with
 the camera off. Connected clients receive incoming calls over Workspace events.
-Recording, screen sharing and an end-for-everyone action remain out of scope.
+Recording and screen sharing remain out of scope. Only owners of reusable links can end a meeting for everyone.
 
 ## Public API
 
-Use the current Workspace project and bearer token. All paths below start
+Use the current Workspace project and bearer token. Unless otherwise specified, paths below start
 at `/api/workspace/v1/calls`. Meet discovery returns active calls in readable
-topics. Guests use the invitation collection and join action directly.
+topics. Invited project users outside a stream use the invitation collection.
+Unregistered guests use only the link flow below.
 
 | Method | Path | Successful result |
 | --- | --- | --- |
@@ -30,7 +31,91 @@ Use the standard optional RestAlchemy filters and pagination. For example,
 returns an empty array when the topic has no active call. Pass the
 `X-Pagination-Marker` header value as `page_marker` for the next page.
 
-### Start a call
+### Reusable links
+
+Share the browser URL `https://<server>/public/calls/links/<link_uuid>`.
+A link belongs to its creator in a single project. It can exist before a meeting starts and
+survives the end of each meeting. If a join webhook is delayed past the empty-room deadline, the server checks the current media roster before starting a new meeting. A timely connection keeps the existing meeting alive. A failed roster check returns 503 so the client can retry. There is no topic, call card or ringing
+invitation. Never put access tokens in the URL. Treat guest-enabled URLs as
+private invitations. Exclude requests with `/calls/links/` in their path or
+Referer from proxy and analytics logs at every TLS edge. Verify with a disposable
+link before enabling guests. The application and packaged nginx skip these
+access records. The proxy also checks the normalized path and conservatively
+omits raw access records containing a percent escape in the URL or Referer.
+Since nginx includes the Referer in raw upstream errors,
+the Workspace virtual host records HTTP failures with only the method,
+status, upstream status and duration. Apply both protections at external
+TLS proxies, including when the destination is not a call endpoint.
+
+Paths in this table start at `/api/workspace/v1`. Only the `/public/`
+actions support guests without an IAM session. Guest access still requires
+an enabled link and a valid guest admission for leave. Topic calls and link
+management remain under authenticated `/calls/` routes.
+
+| Method | Path | Successful result |
+| --- | --- | --- |
+| POST | `/calls/links/` | 201 and a server-generated link. Send `{}` for members only or `{"allow_guests":true}`. |
+| GET | `/calls/links/` | 200, the caller's non-revoked links with normal filters and pagination |
+| GET | `/calls/links/{link_uuid}` | 200, one link owned by the caller |
+| GET | `/public/calls/links/{link_uuid}/actions/preview/invoke` | 200, `allow_guests` and an optional `project_id` for authenticated project members. No meeting changes. |
+| POST | `/public/calls/links/{link_uuid}/actions/join/invoke` | 200, current meeting and a device grant |
+| POST | `/public/calls/meets/{meet_uuid}/actions/leave/invoke` | 204, leave one device with the join `ETag` and `device_uuid` |
+| POST | `/calls/meets/{meet_uuid}/actions/end/invoke` | Owner sends `{}`. 204 ends just this meeting. |
+| DELETE | `/calls/links/{link_uuid}` | 204, revoke this link as its owner |
+
+A signed-in visitor first calls preview with their current bearer on the link
+server. If the visitor belongs to the target project, preview includes its UUID
+even when another project is selected. Anonymous visitors and non-members only
+receive `allow_guests`. Use the session for the same user and target project
+for join, leave and end. A bearer for another project still gets 404 on join.
+
+The first join locks the link and creates one meeting. Concurrent joins use
+the same meeting. A project member sends their bearer token and a body such as
+`{"device_uuid":"06000000-0000-4000-8000-000000000006","join_order":2}`.
+The server supplies their display name.
+
+For member re-entry, allocate an increasing integer (1 to 9007199254740991)
+before each join, shared across tabs on the same device. If a browser times
+out, its request can still reach the server after a newer join. An active
+ordered grant for that meeting, member and device can only be replaced by
+a greater `join_order`. Older, duplicate or missing values return 412 and
+leave that connection intact. Clients omitting the optional field retain
+arrival ordering when the active grant has no order. Guests omit the field.
+
+Guest entry is opt-in. An unregistered visitor omits
+Authorization and sends the following after choosing to join.
+
+```json
+{
+  "device_uuid": "07000000-0000-4000-8000-000000000007",
+  "name": "Alex"
+}
+```
+
+Guest names must have 1–64 characters after trimming. The server rejects
+control and formatting characters. Join returns `meet_uuid`, `rtc_url`,
+`access_token`, `identity` and `can_end` with `Cache-Control: no-store` and
+a quoted `ETag`. Identity starts with `guest:` or `member:` and contains a
+unique admission ID. The media client uses `access_token` only with LiveKit.
+
+Guest joins also return a fresh opaque `guest_token`. Keep it only in memory
+for that connection. For public leave send `Authorization: Bearer <guest_token>`,
+the original quoted `ETag` in `If-Match` and the same `device_uuid` in the body.
+This bearer grants no other access. A reload or another tab gets a new
+admission, even if it supplies the same device UUID. A late leave can only
+release its original admission. Repeating leave after a departure webhook
+is safe. No IAM account is created. Link access grants no chat or directory access.
+
+Leave sends `If-Match` with the admission tag. A superseded tag returns 412.
+A confirmed return within 60 seconds of the last departure continues the
+meeting. After the timeout or an explicit end, the next join starts a fresh
+meeting under the same link. A late end cannot affect the new meeting.
+Revocation returns 404 on subsequent entry. The attendance worker disconnects
+guests, while connected project members can stay. The server permits up to 32
+guest grants and 60 guest join requests per minute per link, subject to the
+usual account and project limits. Limit errors return 429.
+
+### Start a topic call
 
 Generate the meet UUID once for the creation attempt. Send this body to
 `POST /meets/`.
@@ -238,7 +323,9 @@ The original card remains in the topic as an ended call.
 
 1. Apply Workspace migrations to HEAD, including `0323` for calls, `0324` for
    parallel calls in one topic, `0325` for grant revocation, `0326` for
-   invitations and `0327` for guests who later join a stream. Drain calls
+   invitations, `0327` for guests who later join a stream and `0328`–`0329` for
+   reusable links and ordered member admission. Drain link grants before
+   rolling back the link migrations. Drain calls
    on earlier preview builds before upgrading. The new worker revokes legacy
    grants. Rolling back `0325` is blocked once a deleted topic has left a
    reserved room UUID or different users share a device ID. Preserve `ETag`
@@ -292,6 +379,18 @@ The original card remains in the topic as an ended call.
    leave, membership removal and expiry after the last disconnect. Monitor
    signed participant events and the reconciliation worker. Losing both
    event delivery and room inventory delays recovery.
+
+5. Keep `[calls] allow_links = false` (the default) during a rolling upgrade,
+   even when topic calls already have `allow_creation = true`. Older attendance
+   workers treat link identities as unknown and disconnect them. Replace and
+   drain **all** old API, webhook and attendance workers for the media service.
+   Verify the invitation logging policy through each proxy, including encoded
+   requests and referrers. Then enable `--manifest-var calls_allow_links=true`
+   alongside `calls_allow_creation=true` on all instances before deploying the UI.
+   With links off, creation and member or guest joins return 503, and new link
+   handshakes fail. Existing participants can still leave. Before rollback,
+   disable links, end or drain linked meetings and verify that no link grants
+   remain before starting an older worker.
 
 ## Check calls from the gateway machine
 

@@ -23,6 +23,7 @@ def register_opts(conf: cfg.ConfigOpts) -> None:
             cfg.StrOpt("api-key", default="", secret=True),
             cfg.StrOpt("api-secret", default="", secret=True),
             cfg.BoolOpt("allow-creation", default=False),
+            cfg.BoolOpt("allow-links", default=False),
             cfg.IntOpt("project-room-limit", default=256, min=1),
             cfg.IntOpt("project-grant-limit", default=256, min=1),
             cfg.IntOpt("user-grant-limit", default=32, min=1),
@@ -56,7 +57,14 @@ def _token(video: dict, **claims: str) -> str:
     )
 
 
-def credentials(meet: models.Meet, device: uuid.UUID, generation: uuid.UUID) -> dict:
+def credentials(
+    meet: models.Meet,
+    device: uuid.UUID,
+    generation: uuid.UUID,
+    *,
+    identity: str | None = None,
+    name: str | None = None,
+) -> dict:
     token = _token(
         {
             "room": str(meet.uuid),
@@ -67,7 +75,8 @@ def credentials(meet: models.Meet, device: uuid.UUID, generation: uuid.UUID) -> 
             "canPublishData": False,
             "canUpdateOwnMetadata": False,
         },
-        sub=f"{meet.user_uuid}:{device}:{generation}",
+        sub=identity or f"{meet.user_uuid}:{device}:{generation}",
+        **({"name": name} if name else {}),
     )
     return {"rtc_url": settings().rtc_url, "access_token": token}
 
@@ -122,6 +131,12 @@ def current_sid(meet_uuid: uuid.UUID, identity: str) -> str | None:
     return participant_info(meet_uuid, identity).get("sid")
 
 
+def room_participants(meet_uuid: uuid.UUID) -> list[dict]:
+    return _room_request("ListParticipants", room=str(meet_uuid)).get(
+        "participants", []
+    )
+
+
 def participants() -> dict[uuid.UUID, dict[str, str] | None]:
     """Read the dedicated media service, including arrivals without webhooks."""
     online: dict[uuid.UUID, dict[str, str] | None] = {}
@@ -131,14 +146,13 @@ def participants() -> dict[uuid.UUID, dict[str, str] | None]:
         except (KeyError, ValueError):
             continue
         try:
-            roster = _room_request("ListParticipants", room=str(meet_uuid))
+            roster = room_participants(meet_uuid)
         except models.MediaUnavailable:
             # One failed room lookup must not block removals in other rooms.
             logging.getLogger(__name__).warning("Will retry call roster lookup")
             online[meet_uuid] = None
             continue
         online[meet_uuid] = {
-            participant["identity"]: participant["sid"]
-            for participant in roster.get("participants", [])
+            participant["identity"]: participant["sid"] for participant in roster
         }
     return online

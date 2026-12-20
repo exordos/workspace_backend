@@ -416,6 +416,7 @@ resources:
 
           [calls]
           allow_creation = {{ 'true' if calls_allow_creation | default(false) | string | lower == 'true' else 'false' }}
+          allow_links = {{ 'true' if calls_allow_links | default(false) | string | lower == 'true' else 'false' }}
           rtc_url = {{ calls_rtc_url }}
           service_url = http://127.0.0.1:57882
           api_key = workspace
@@ -501,8 +502,24 @@ resources:
         kind: text
         content: |
           f"
+          map "$uri:$request_uri:$http_referer" $workspace_loggable {
+              default 1;
+              ~*/calls/links/ 0;
+              ~% 0;
+          }
+
+          # Nginx appends raw request and Referer to proxy errors.
+          map $status $workspace_failed {
+              default 0;
+              ~^[45] 1;
+          }
+          log_format workspace_failure '$request_method $status upstream=$upstream_status time=$request_time';
+
           server {
               listen 80;
+              error_log /dev/null;
+              access_log /var/log/nginx/error.log workspace_failure if=$workspace_failed;
+              access_log /var/log/nginx/access.log combined if=$workspace_loggable;
               include /etc/nginx/workspace.d/locations/*.conf;
               server_name _;
               client_max_body_size 50m;

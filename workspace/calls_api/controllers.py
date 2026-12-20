@@ -14,6 +14,7 @@ import restalchemy.dm.filters as filters
 import restalchemy.dm.types as types
 import restalchemy.storage.exceptions as storage_exceptions
 
+import workspace.calls_api.links as links
 import workspace.calls_api.media as media
 import workspace.calls_api.models as models
 import workspace.calls_api.store as store
@@ -45,6 +46,10 @@ def _uuid(value: typing.Any) -> typing.Any:
         raise exceptions.ValidationErrorException() from exc
 
 
+class PublicCallsController(controllers.RoutesListController):
+    __TARGET_PATH__ = "/v1/public/calls/"
+
+
 class MeetController(controllers.BaseResourceControllerPaginated):
     __resource__ = resources.ResourceByRAModel(
         models.Meet,
@@ -71,6 +76,7 @@ class MeetController(controllers.BaseResourceControllerPaginated):
         if kwargs.keys() != {"uuid", "topic_uuid"}:
             raise exceptions.ValidationErrorException()
         context = _scope(self)
+        kwargs["topic_uuid"] = _uuid(kwargs["topic_uuid"])
         meet = models.Meet(
             **kwargs, project_id=context.project_id, user_uuid=context.user_uuid
         )
@@ -96,7 +102,17 @@ class MeetController(controllers.BaseResourceControllerPaginated):
     def get_resource_by_uuid(
         self, uuid: str, parent_resource: typing.Any = None
     ) -> models.Meet:
-        # Only action dispatch takes this path. Ordinary GET/list keep topic ACLs.
+        if self.request.path_info_peek() == "actions":
+            context = _scope(self)
+            linked = links.for_action(
+                contexts.Context().get_session(),
+                self.request,
+                context,
+                _uuid(uuid),
+            )
+            if linked is not None:
+                return linked
+        # Ordinary GET/list keep topic ACLs.
         try:
             return super().get_resource_by_uuid(uuid, parent_resource)
         except storage_exceptions.RecordNotFound:
@@ -112,6 +128,8 @@ class MeetController(controllers.BaseResourceControllerPaginated):
 
     @actions.post
     def join(self, resource: models.Meet, **kwargs: typing.Any) -> tuple:
+        if resource.topic_uuid is None:
+            raise links.unavailable()
         invite = _uuid(kwargs.pop("invite_uuid")) if "invite_uuid" in kwargs else None
         device = _device(kwargs)
         generation = store.join(
@@ -129,8 +147,135 @@ class MeetController(controllers.BaseResourceControllerPaginated):
         match = self.request.headers.get("If-Match")
         if not match:
             raise models.MissingGrant()
-        store.leave(contexts.Context().get_session(), resource, device, match)
+        store.leave(
+            contexts.Context().get_session(),
+            resource,
+            device,
+            match,
+            guest=self.get_context().project_id is None,
+        )
         return None, 204
+
+    @actions.post
+    def end(self, resource: models.Meet, **kwargs: typing.Any) -> tuple:
+        context = _scope(self)
+        if resource.topic_uuid is not None:
+            raise links.unavailable()
+        if kwargs:
+            raise exceptions.ValidationErrorException()
+        links.end(contexts.Context().get_session(), resource, context.user_uuid)
+        return None, 204
+
+
+class PublicMeetController(MeetController):
+    def get_resource_by_uuid(
+        self, uuid: str, parent_resource: typing.Any = None
+    ) -> models.Meet:
+        linked = links.for_action(
+            contexts.Context().get_session(),
+            self.request,
+            self.get_context(),
+            _uuid(uuid),
+        )
+        if linked is None:
+            raise links.unavailable()
+        return linked
+
+
+class LinkController(controllers.BaseResourceControllerPaginated):
+    __resource__ = resources.ResourceByRAModel(
+        models.Link,
+        convert_underscore=False,
+        process_filters=True,
+        fields_permissions=field_permissions.FieldsPermissions(
+            {
+                name: {constants.ALL: field_permissions.Permissions.RO}
+                for name in (
+                    "uuid",
+                    "owner_user_uuid",
+                    "project_id",
+                    "created_at",
+                    "updated_at",
+                )
+            }
+        ),
+    )
+
+    def get_autofilters(self) -> dict[str, typing.Any]:
+        context = _scope(self)
+        return {
+            "project_id": filters.EQ(context.project_id),
+            "owner_user_uuid": filters.EQ(context.user_uuid),
+        }
+
+    def create(self, **kwargs: typing.Any) -> models.Link:
+        context = _scope(self)
+        guests = kwargs.pop("allow_guests", False)
+        if kwargs or not isinstance(guests, bool):
+            raise exceptions.ValidationErrorException()
+        links.require_enabled()
+        identifier = links.create(
+            contexts.Context().get_session(),
+            context.project_id,
+            context.user_uuid,
+            guests,
+        )
+        return self.get(identifier)
+
+    def delete(self, uuid: object) -> None:
+        context = _scope(self)
+        row = (
+            contexts.Context()
+            .get_session()
+            .execute(
+                """UPDATE calls_links SET revoked=true,updated_at=statement_timestamp()
+            WHERE uuid=%s AND owner_user_uuid=%s AND project_id=%s AND NOT revoked
+            AND uuid IN (SELECT uuid FROM calls_visible_links) RETURNING uuid""",
+                (_uuid(uuid), context.user_uuid, context.project_id),
+            )
+            .fetchone()
+        )
+        if not row:
+            raise links.unavailable()
+
+
+class PublicLinkController(LinkController):
+    def get_resource_by_uuid(
+        self, uuid: str, parent_resource: typing.Any = None
+    ) -> models.Link:
+        return links.resolve(
+            contexts.Context().get_session(),
+            _uuid(uuid),
+            lock=self.request.method == "POST",
+        )
+
+    @actions.get
+    def preview(self, resource: models.Link, **kwargs: typing.Any) -> tuple:
+        context = self.get_context()
+        session = contexts.Context().get_session()
+        result: dict[str, bool | str] = {"allow_guests": resource.allow_guests}
+        # Only a member can resolve the project before selecting its session.
+        if (
+            context.project_id is not None
+            and session.execute(
+                "SELECT 1 FROM calls_project_users WHERE project_id=%s AND user_uuid=%s",
+                (resource.project_id, context.user_uuid),
+            ).fetchone()
+        ):
+            result["project_id"] = str(resource.project_id)
+        return result, 200, {"Cache-Control": "no-store"}
+
+    @actions.post
+    def join(self, resource: models.Link, **kwargs: typing.Any) -> tuple:
+        device = _uuid(kwargs.pop("device_uuid", None))
+        return links.join(
+            contexts.Context().get_session(),
+            self.request,
+            self.get_context(),
+            resource,
+            device,
+            kwargs,
+        )
 
 
 class InviteController(controllers.BaseResourceControllerPaginated):
