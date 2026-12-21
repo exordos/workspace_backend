@@ -4,7 +4,12 @@
 import importlib.util
 import uuid
 
+import pytest
+
 from workspace.tests.integration import conftest
+
+# Both tests rebuild historical tables. Keep later calendar constraints intact.
+pytestmark = pytest.mark.isolated_schema("0321")
 
 
 def _load_migration(pattern):

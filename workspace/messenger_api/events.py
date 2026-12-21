@@ -451,6 +451,7 @@ def pack_workspace_event(
     ).pack(event)
     if result["object_type"] in (CALENDAR_OBJECT_TYPE, CALENDAR_EVENT_OBJECT_TYPE):
         result["payload"].pop("_internal_calendar", None)
+        result["payload"].pop("_calendar_invitation", None)
     if (
         result["object_type"] == FOLDER_OBJECT_TYPE
         and "folder_items" in result["payload"]
@@ -1572,6 +1573,8 @@ def create_external_resource_event(
     kind: typing.Any,
     hidden_fields: typing.Any = (),
     session: typing.Any = None,
+    recipients: typing.Iterable[object] | None = None,
+    recipient_calendars: dict[str, tuple[str, str | None]] | None = None,
 ) -> typing.Any:
     if kind in {
         EXTERNAL_ACCOUNT_CREATED_EVENT,
@@ -1587,6 +1590,23 @@ def create_external_resource_event(
     # outlive the calendar, including after a meeting was moved elsewhere.
     if kind.startswith("calendar."):
         payload["_internal_calendar"] = True
+    if recipients is not None:
+        overrides = {
+            user: {
+                "snapshot": {**payload["snapshot"], "calendar_uuid": calendar},
+                "_calendar_invitation": generation,
+            }
+            for user, (calendar, generation) in (recipient_calendars or {}).items()
+        }
+        return create_broadcast_event(
+            project_id,
+            resource.uuid,
+            recipients,
+            kind,
+            payload,
+            recipient_payloads=overrides,
+            session=session,
+        )
     return _create_workspace_event(
         project_id=project_id,
         user_uuid=user_uuid,

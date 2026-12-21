@@ -244,6 +244,11 @@ components:
           format: date-time
           readOnly: true
           default: '2006-01-02T15:04:05.000576Z'
+        owner_user_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
         name:
           type: string
           example: any_string
@@ -261,6 +266,7 @@ components:
           default: false
       required:
       - project_id
+      - owner_user_uuid
       - name
     Calendar_Create:
       type: object
@@ -318,10 +324,28 @@ components:
           format: date-time
           readOnly: true
           default: '2006-01-02T15:04:05.000576Z'
+        owner_user_uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
         calendar_uuid:
           type: string
           example: 00000000-0000-0000-0000-000000000000
           format: uuid
+        participant_uuids:
+          type: array
+          items:
+            type: string
+            example: 00000000-0000-0000-0000-000000000000
+            format: uuid
+          example:
+          - 00000000-0000-0000-0000-000000000000
+          default: []
+        participants_can_edit:
+          type: boolean
+          example: true
+          default: false
         payload:
           type: object
           oneOf:
@@ -363,6 +387,7 @@ components:
             additionalProperties: false
       required:
       - project_id
+      - owner_user_uuid
       - calendar_uuid
       - payload
     CalendarEvent_Create:
@@ -377,6 +402,19 @@ components:
           type: string
           example: 00000000-0000-0000-0000-000000000000
           format: uuid
+        participant_uuids:
+          type: array
+          items:
+            type: string
+            example: 00000000-0000-0000-0000-000000000000
+            format: uuid
+          example:
+          - 00000000-0000-0000-0000-000000000000
+          default: []
+        participants_can_edit:
+          type: boolean
+          example: true
+          default: false
         payload:
           type: object
           oneOf:
@@ -423,6 +461,19 @@ components:
       type: object
       additionalProperties: false
       properties:
+        participant_uuids:
+          type: array
+          items:
+            type: string
+            example: 00000000-0000-0000-0000-000000000000
+            format: uuid
+          example:
+          - 00000000-0000-0000-0000-000000000000
+          default: []
+        participants_can_edit:
+          type: boolean
+          example: true
+          default: false
         payload:
           type: object
           oneOf:
@@ -615,8 +666,7 @@ components:
             key: value
           description: Provider-specific settings. IMAP/SMTP uses email, optional
             username, and imap/smtp objects with host, port, and tls (implicit or
-            starttls). Password is required to connect or reconnect and is never
-            returned.
+            starttls). Password is required to connect or reconnect and is never returned.
           properties:
             password:
               type: string
@@ -3215,6 +3265,14 @@ components:
       - created
       - duplicates
       - items
+    CalendarParticipant_Filter:
+      type: object
+      properties:
+        uuid:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+          readOnly: true
   parameters:
     Invite_uuid:
       name: uuid
@@ -3557,6 +3615,25 @@ components:
         type: string
         example: 00000000-0000-0000-0000-000000000000
         format: uuid
+    CalendarEvent_participant_uuids:
+      name: participant_uuids
+      in: query
+      schema:
+        type: array
+        items:
+          type: string
+          example: 00000000-0000-0000-0000-000000000000
+          format: uuid
+        example:
+        - 00000000-0000-0000-0000-000000000000
+        default: []
+    CalendarEvent_participants_can_edit:
+      name: participants_can_edit
+      in: query
+      schema:
+        type: boolean
+        example: true
+        default: false
     CalendarEvent_payload:
       name: payload
       in: query
@@ -6833,6 +6910,27 @@ components:
         pattern: ^(?:http|ftp)s?://(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,6}\.?|[A-Za-z0-9-]{2,}\.?)|localhost|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/?|[/?]\S+)$
         example: http://example.com
         nullable: true
+    CalendarParticipant_uuid:
+      name: uuid
+      in: query
+      schema: &id001
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
+    CalendarParticipantUuid:
+      name: CalendarParticipantUuid
+      in: path
+      schema: *id001
+      required: true
+    CalendarParticipant_project_id:
+      name: project_id
+      in: query
+      schema:
+        type: string
+        example: 00000000-0000-0000-0000-000000000000
+        format: uuid
+        readOnly: true
   securitySchemes:
     bearerAuth:
       type: http
@@ -7083,7 +7181,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7356,13 +7455,13 @@ paths:
         in: query
         required: false
         description: "Filter expression (a subset of AIP-160). Combines with the field\n\
-          parameters, which stay the typed way to ask for equality.\n\n    name = \"\
-          vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n    NOT\
-          \ (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\nOperators:\
-          \ `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\nor with `*`\
-          \ that the field is set), `AND` `OR` `NOT`, parentheses.\nThe keywords are\
-          \ uppercase, and `OR` binds tighter than `AND`. Values\ncarrying `:`, `.`\
-          \ or spaces must be quoted."
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
         schema:
           type: string
         example: name = "vm1"
@@ -7406,7 +7505,8 @@ paths:
               schema:
                 type: integer
             X-Pagination-Marker:
-              description: Continuation marker. Present only when another resource exists.
+              description: Continuation marker. Present only when another resource
+                exists.
               schema:
                 type: string
                 format: uuid
@@ -7943,7 +8043,6 @@ paths:
         example: name = "vm1"
         x-ra-filter-fields:
         - created_at
-        - external_account_uuid
         - name
         - owner_user_uuid
         - primary
@@ -8103,6 +8202,8 @@ paths:
         - created_at
         - ends_at
         - owner_user_uuid
+        - participant_uuids
+        - participants_can_edit
         - payload
         - project_id
         - starts_at
@@ -8114,6 +8215,7 @@ paths:
       - $ref: '#/components/parameters/CalendarEvent_updated_at'
       - $ref: '#/components/parameters/CalendarEvent_owner_user_uuid'
       - $ref: '#/components/parameters/CalendarEvent_calendar_uuid'
+      - $ref: '#/components/parameters/CalendarEvent_participants_can_edit'
       - $ref: '#/components/parameters/CalendarEvent_starts_at'
       - $ref: '#/components/parameters/CalendarEvent_ends_at'
       - name: page_limit
@@ -13830,7 +13932,7 @@ paths:
         schema:
           type: string
         in: query
-      responses: &id001
+      responses: &id002
         200:
           description: Get nested urls
           content:
@@ -13892,7 +13994,7 @@ paths:
         schema:
           type: string
         in: query
-      responses: *id001
+      responses: *id002
       operationId: Filter_v1_public_calls
       security: []
   /v1/public/calls/links/{LinkUuid}/actions/join/invoke:
@@ -13983,9 +14085,9 @@ paths:
       - bearerAuth: []
       - {}
       description: Atomically start or join the current call. Send a device UUID with
-        a project bearer. Use increasing join_order values across tabs to protect member
-        re-entry. Only anonymous guests supply a display name. Keep guest_token in memory
-        for leave.
+        a project bearer. Use increasing join_order values across tabs to protect
+        member re-entry. Only anonymous guests supply a display name. Keep guest_token
+        in memory for leave.
       requestBody:
         required: true
         content:
@@ -14681,6 +14783,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RestAlchemyError'
+  /v1/calendar/participants/:
+    get:
+      summary: Get CalendarParticipants
+      tags:
+      - CalendarParticipant
+      parameters:
+      - name: q
+        in: query
+        required: false
+        description: "Filter expression (a subset of AIP-160). Combines with the field\n\
+          parameters, which stay the typed way to ask for equality.\n\n    name =\
+          \ \"vm1\" AND size > 10\n    tags:\"env:prod\" OR tags:\"env:staging\"\n\
+          \    NOT (state = error) AND created_at >= \"2026-07-01T00:00:00Z\"\n\n\
+          Operators: `=` `!=` `<` `<=` `>` `>=`, `:` (an array holds the element,\n\
+          or with `*` that the field is set), `AND` `OR` `NOT`, parentheses.\nThe\
+          \ keywords are uppercase, and `OR` binds tighter than `AND`. Values\ncarrying\
+          \ `:`, `.` or spaces must be quoted."
+        schema:
+          type: string
+        example: name = "vm1"
+        x-ra-filter-fields:
+        - project_id
+        - uuid
+      - $ref: '#/components/parameters/CalendarParticipant_uuid'
+      - $ref: '#/components/parameters/CalendarParticipant_project_id'
+      - name: page_limit
+        in: query
+        description: Maximum resources returned in this page.
+        schema:
+          type: integer
+          minimum: 0
+      - name: page_marker
+        in: query
+        description: Last resource identifier from the previous page.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        200:
+          description: CalendarParticipant_Filter
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CalendarParticipant_Filter'
+          headers:
+            X-Pagination-Limit:
+              description: Requested page limit.
+              schema:
+                type: integer
+            X-Pagination-Marker:
+              description: Continuation marker. Present only when another resource
+                exists.
+              schema:
+                type: string
+                format: uuid
+        default:
+          $ref: '#/components/responses/Error'
+      operationId: Filter_v1_calendar_participants
+      security:
+      - bearerAuth: []
 servers:
 - url: http://localhost
   description: ''

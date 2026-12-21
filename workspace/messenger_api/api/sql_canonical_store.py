@@ -54,6 +54,12 @@ _RECIPIENT_POLL_PREVIEWS_SQL = """
     END
 """
 
+_MEETING_VISIBLE_SQL = """
+    (event.object_type <> 'calendar_event' OR workspace_can_replay_meeting(
+        event.project_id, event.user_uuid, event.uuid, event.payload
+    ))
+"""
+
 BOUNDED_VISIBLE_EVENTS_SQL = f"""
     WITH direct_events AS (
         SELECT
@@ -66,7 +72,7 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
         WHERE event."project_id" = %s
           AND event."user_uuid" = %s
           AND event."epoch_version" > %s
-
+          AND {_MEETING_VISIBLE_SQL}
 
           AND (
               NOT EXISTS (
@@ -137,7 +143,7 @@ BOUNDED_VISIBLE_EVENTS_SQL = f"""
     broadcast_events AS (
         SELECT event.*
         FROM broadcast_payloads AS event
-        WHERE TRUE
+        WHERE {_MEETING_VISIBLE_SQL}
           AND (
               NOT EXISTS (
                   SELECT 1

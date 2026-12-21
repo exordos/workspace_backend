@@ -4,9 +4,14 @@
 import datetime
 import typing
 
-from restalchemy.common import exceptions
-from restalchemy.dm import models, properties, types, types_dynamic
+import restalchemy.common.exceptions as exceptions
+import restalchemy.dm.models as models
+import restalchemy.dm.properties as properties
+import restalchemy.dm.types as types
+import restalchemy.dm.types_dynamic as types_dynamic
 from restalchemy.storage.sql import orm
+
+from workspace.common import types as common_types
 
 
 class EventTimestamp(types.UTCDateTimeZ):
@@ -43,15 +48,16 @@ EVENT_PAYLOAD_TYPE = types_dynamic.KindModelSelectorType(
 )
 
 
-class OwnedResource(
+class CalendarResource(
     models.ModelWithUUID, models.ModelWithProject, models.ModelWithTimestamp
 ):
-    owner_user_uuid = properties.property(types.UUID(), required=True, read_only=True)
+    pass
 
 
-class Calendar(OwnedResource, orm.SQLStorableMixin):
+class Calendar(CalendarResource, orm.SQLStorableMixin):
     __tablename__ = "m_workspace_internal_calendars"
 
+    owner_user_uuid = properties.property(types.UUID(), required=True, read_only=True)
     name = properties.property(
         types.String(min_length=1, max_length=256), required=True
     )
@@ -59,14 +65,47 @@ class Calendar(OwnedResource, orm.SQLStorableMixin):
     read_only = properties.property(types.Boolean(), default=False, read_only=True)
 
 
-class CalendarEvent(OwnedResource, orm.SQLStorableWithJSONFieldsMixin):
+class CalendarParticipant(
+    models.ModelWithUUID, models.ModelWithProject, orm.SQLStorableMixin
+):
+    __tablename__ = "m_workspace_calendar_participants"
+
+
+class Participants(types.TypedList):
+    def __init__(self) -> None:
+        super().__init__(types.UUID())
+
+    def from_simple_type(self, value: typing.Any) -> list:
+        if not isinstance(value, list):
+            raise exceptions.ValidationErrorException()
+        try:
+            people = super().from_simple_type(value)
+        except (AttributeError, TypeError, ValueError) as error:
+            raise exceptions.ValidationErrorException() from error
+        if len(people) != len(set(people)):
+            raise exceptions.ValidationErrorException()
+        return people
+
+
+class CalendarEvent(CalendarResource, orm.SQLStorableWithJSONFieldsMixin):
     __tablename__ = "m_workspace_internal_calendar_events"
     __jsonfields__ = {"payload"}
 
+    owner_user_uuid = properties.property(types.UUID(), required=True, read_only=True)
     calendar_uuid = properties.property(types.UUID(), required=True)
+    participant_uuids = properties.property(Participants(), default=list)
+    participants_can_edit = properties.property(
+        common_types.StrictBoolean(), default=False
+    )
     payload = properties.property(EVENT_PAYLOAD_TYPE, required=True)
     starts_at = properties.property(types.UTCDateTimeZ(), required=True, read_only=True)
     ends_at = properties.property(types.UTCDateTimeZ(), required=True, read_only=True)
+
+
+class CalendarAgenda(CalendarEvent):
+    __tablename__ = "m_workspace_calendar_agenda"
+
+    viewer_uuid = properties.property(types.UUID(), read_only=True, required=True)
 
 
 def event_times(payload: EventPayload) -> dict[str, typing.Any]:

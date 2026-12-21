@@ -61,6 +61,7 @@ class CalendarRoute(routes.Route):
 
     calendars = routes.route(calendar_routes.CalendarRoute)
     events = routes.route(calendar_routes.CalendarEventRoute)
+    participants = routes.route(calendar_routes.CalendarParticipantRoute)
 
 
 class PublicRoute(routes.Route):
