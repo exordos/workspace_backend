@@ -1,9 +1,14 @@
 # Native Workspace calls
 
 Workspace uses RestAlchemy for call discovery, creation and device access.
-LiveKit carries microphone and camera tracks over WebRTC. The UI starts with
-the camera off. Connected clients receive incoming calls over Workspace events.
-Recording and screen sharing remain out of scope. Only owners of reusable links can end a meeting for everyone.
+LiveKit carries microphone, camera and screen video over WebRTC. Both members
+and admitted guests can publish these three sources in their meeting. Screen
+audio, data publishing and recording are not granted. The camera and screen
+start off. Each screen share requires a new user selection. Deploy the backend
+before enabling screen sharing in clients. Existing participants must rejoin
+for new media permissions to apply.
+
+Connected clients receive incoming calls over Workspace events. Only owners of reusable links can end a meeting for everyone.
 
 ## Public API
 

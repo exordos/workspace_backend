@@ -779,7 +779,7 @@ def test_grant_scope_and_invalid_media_events(api, db, topic):
         "roomJoin": True,
         "canSubscribe": True,
         "canPublish": True,
-        "canPublishSources": ["microphone", "camera"],
+        "canPublishSources": ["microphone", "camera", "screen_share"],
         "canPublishData": False,
         "canUpdateOwnMetadata": False,
     }
@@ -927,6 +927,11 @@ def test_link_guest_first_join_then_owner_end(api, topic):
     assert guest.json()["can_end"] is False
     token = guest.json()["access_token"]
     assert media.decode(token)["name"] == "Alex"
+    assert media.decode(token)["video"]["canPublishSources"] == [
+        "microphone",
+        "camera",
+        "screen_share",
+    ]
     assert authorize(api, token) == 204
     event(api, token, "participant_joined")
     meet = guest.json()["meet_uuid"]
