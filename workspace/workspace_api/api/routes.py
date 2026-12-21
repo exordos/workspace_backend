@@ -63,6 +63,13 @@ class CalendarRoute(routes.Route):
     events = routes.route(calendar_routes.CalendarEventRoute)
 
 
+class PublicRoute(routes.Route):
+    __controller__ = controllers.PublicApiEndpointController
+    __allow_methods__ = [routes.FILTER]
+
+    calls = routes.route(calls_routes.PublicCallsRoute)
+
+
 class WorkspaceApiEndpointRoute(routes.Route):
     __controller__ = controllers.WorkspaceApiEndpointController
     __allow_methods__ = [routes.FILTER]
@@ -78,3 +85,4 @@ class WorkspaceApiEndpointRoute(routes.Route):
     mail = routes.route(MailRoute)
     calendar = routes.route(CalendarRoute)
     calls = routes.route(calls_routes.CallsRoute)
+    public = routes.route(PublicRoute)

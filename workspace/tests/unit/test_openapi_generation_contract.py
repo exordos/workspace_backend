@@ -1049,7 +1049,8 @@ def test_public_calls_contract_matches_restalchemy():
     item = collection + "{MeetUuid}"
     join = item + "/actions/join/invoke"
     leave = item + "/actions/leave/invoke"
-    expected = {collection, item, join, leave}
+    end = item + "/actions/end/invoke"
+    expected = {collection, item, join, leave, end}
     for spec in (generated, published):
         paths = spec["paths"]
         assert {k for k in paths if k.startswith(collection)} == expected
@@ -1082,6 +1083,58 @@ def test_public_calls_contract_matches_restalchemy():
         assert any(set(v["properties"]) == {"kind", "meet_uuid"} for v in variants)
     for spec in (generated, published):
         paths = spec["paths"]
+        links = "/v1/calls/links/"
+        link = links + "{LinkUuid}"
+        public = "/v1/public/calls/"
+        enter = public + "links/{LinkUuid}/actions/join/invoke"
+        preview = public + "links/{LinkUuid}/actions/preview/invoke"
+        exit_call = public + "meets/{MeetUuid}/actions/leave/invoke"
+        assert {k for k in paths if k.startswith("/v1/public/")} == {
+            "/v1/public/",
+            public,
+            enter,
+            preview,
+            exit_call,
+        }
+        assert all(paths[p]["get"]["security"] == [] for p in ("/v1/public/", public))
+        assert paths[leave]["post"]["security"] == [{"bearerAuth": []}]
+        assert paths[exit_call]["post"]["security"] == [
+            {"bearerAuth": []},
+            {"guestBearer": []},
+        ]
+        assert (
+            spec["components"]["securitySchemes"]["guestBearer"]["scheme"] == "bearer"
+        )
+        assert 412 in paths[enter]["post"]["responses"]
+        member, guest = paths[enter]["post"]["requestBody"]["content"][
+            "application/json"
+        ]["schema"]["oneOf"]
+        assert member["properties"]["join_order"]["maximum"] == 2**53 - 1
+        assert "join_order" not in guest["properties"]
+        admission = paths[enter]["post"]["responses"][200]["content"][
+            "application/json"
+        ]["schema"]
+        assert "guest_token" in admission["properties"]
+        assert "guest_token" not in admission["required"]
+        assert (
+            paths[exit_call]["post"]["parameters"] == paths[leave]["post"]["parameters"]
+        )
+        assert link + "/actions/join/invoke" not in paths
+        assert link + "/actions/preview/invoke" not in paths
+        expected.update(("/v1/public/", public, exit_call))
+        assert set(paths[link]) == {"get", "delete"}
+        assert paths[preview]["get"]["security"] == [{"bearerAuth": []}, {}]
+        policy = paths[preview]["get"]["responses"][200]["content"]["application/json"][
+            "schema"
+        ]
+        assert policy["required"] == ["allow_guests"]
+        assert policy["properties"]["project_id"] == {
+            "type": "string",
+            "format": "uuid",
+        }
+        assert paths[enter]["post"]["security"] == [{"bearerAuth": []}, {}]
+        assert 204 in paths[end]["post"]["responses"]
+        expected.update((links, link, enter, preview))
         invites = "/v1/calls/invites/"
         invited = invites + "{InviteUuid}"
         assert set(paths[invites]) == {"post", "get"}
@@ -1109,5 +1162,5 @@ def test_public_calls_contract_matches_restalchemy():
         assert published["paths"][path] == generated["paths"][path]
     for kind in ("schemas", "parameters"):
         for name, value in generated["components"][kind].items():
-            if name.startswith(("Meet", "Invite")):
+            if name.startswith(("Meet", "Invite", "Link")):
                 assert published["components"][kind][name] == value

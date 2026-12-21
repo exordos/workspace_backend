@@ -28,11 +28,18 @@ def test_calls_manifest_supports_element_discovery_and_optional_media():
             "calls_rtc_url": "wss://rtc.example.org",
             "calls_node_ip": "192.0.2.1",
             "calls_allow_creation": "false",
+            "calls_allow_links": "false",
         },
         {
             "calls_rtc_url": "wss://rtc.example.org",
             "calls_node_ip": "192.0.2.1",
             "calls_allow_creation": "true",
+        },
+        {
+            "calls_rtc_url": "wss://rtc.example.org",
+            "calls_node_ip": "192.0.2.1",
+            "calls_allow_creation": "true",
+            "calls_allow_links": "true",
         },
     ):
         rendered = template.render(version="1.0", images=images, **options)
@@ -47,6 +54,8 @@ def test_calls_manifest_supports_element_discovery_and_optional_media():
         assert ("worker_user = workspace" in rendered) == bool(options)
         assert "default_type = s3" in rendered
         if options:
+            enabled = options.get("calls_allow_links") == "true"
+            assert f"allow_links = {str(enabled).lower()}" in rendered
             assert ("allow_creation = true" in rendered) == (
                 options.get("calls_allow_creation") == "true"
             )
@@ -75,3 +84,30 @@ def test_nginx_blocks_do_not_look_like_core_resource_links():
     assert not re.findall(r"\{[^{}\n]*;[^{}\n]*\}", nginx)
     assert "auth_request /allow_call;" in nginx
     assert "proxy_set_header Authorization $grant;" in nginx
+
+
+def test_nginx_excludes_call_links_in_paths_and_referrers():
+    nginx = _manifest().split("    workspace_backend_nginx:", 1)[1]
+    assert 'map "$uri:$request_uri:$http_referer" $workspace_loggable' in nginx
+    assert "~% 0;" in nginx
+    assert "~*/calls/links/ 0;" in nginx
+    assert (
+        "access_log /var/log/nginx/access.log combined if=$workspace_loggable;" in nginx
+    )
+
+
+def test_nginx_proxy_failures_do_not_log_raw_request_headers():
+    nginx = _manifest().split("    workspace_backend_nginx:", 1)[1]
+    server = nginx.split("server {", 1)[1].split("location ", 1)[0]
+    assert "error_log /dev/null;" in server
+    # Link requests must inherit both the conditional access log and safe failures.
+    for prefix in ("", "public/"):
+        assert f"location /api/workspace/v1/{prefix}calls/links/" not in nginx
+    assert (
+        "access_log /var/log/nginx/error.log workspace_failure if=$workspace_failed;"
+        in server
+    )
+    assert (
+        "log_format workspace_failure '$request_method $status upstream=$upstream_status time=$request_time';"
+        in nginx
+    )

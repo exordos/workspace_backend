@@ -2,16 +2,21 @@
 # Licensed under the Apache License, Version 2.0 (the "License").
 
 import base64
+import concurrent.futures
 import hashlib
 import json
+import logging
 import secrets
+import threading
 import time
 import types
 import uuid
 
 import jwt
+import psycopg
 import pytest
 
+import workspace.calls_api.links as links
 import workspace.calls_api.media as media
 import workspace.calls_api.models as models
 import workspace.calls_api.store as store
@@ -30,6 +35,7 @@ def topic(api, db, monkeypatch):
         rtc_url="wss://rtc.invalid",
         service_url="https://rtc.invalid",
         allow_creation=True,
+        allow_links=True,
         project_room_limit=256,
         project_grant_limit=256,
         user_grant_limit=32,
@@ -334,6 +340,9 @@ def test_inventory_crosses_empty_meet_deadline(api, db, topic, monkeypatch, arri
 
     def lookup(method, **kwargs):
         assert method == "GetParticipant"
+        # Inventory also checks unrelated rooms in this test database.
+        if kwargs["room"] != str(room):
+            return {}
         if unavailable:
             raise models.MediaUnavailable()
         if arrival == "absent":
@@ -798,3 +807,461 @@ def test_grant_scope_and_invalid_media_events(api, db, topic):
         )
         assert response.status_code == 401
     assert empty_since(db, fields) == start
+
+
+LINKS = "/v1/calls/links/"
+PUBLIC_LINKS = "/v1/public/calls/links/"
+PUBLIC_MEETS = "/v1/public/calls/meets/"
+ANONYMOUS = {conftest.HEADER_USER: ""}
+
+
+def test_public_calls_expose_only_link_admission(api, topic):
+    assert api.get("/v1/public/", headers=ANONYMOUS).json() == ["calls"]
+    assert set(api.get("/v1/public/calls/", headers=ANONYMOUS).json()) == {
+        "links",
+        "meets",
+    }
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"]
+    for headers in (ANONYMOUS, {}):
+        assert api.get(PUBLIC_LINKS, headers=headers).status_code in (404, 405)
+        assert api.post(PUBLIC_LINKS, headers=headers, json={}).status_code in (
+            404,
+            405,
+        )
+        assert api.get(path, headers=headers).status_code in (404, 405)
+        assert api.delete(path, headers=headers).status_code in (404, 405)
+    assert api.get(LINKS + link["uuid"]).json() == link
+    guest = api.post(
+        path + "/actions/join/invoke",
+        headers=ANONYMOUS,
+        json={"name": "Alex", "device_uuid": str(uuid.uuid4())},
+    )
+    assert guest.status_code == 200
+    meet_path = PUBLIC_MEETS + guest.json()["meet_uuid"]
+    assert api.post(meet_path + "/actions/end/invoke", json={}).status_code in (
+        404,
+        405,
+    )
+    assert api.get(meet_path, headers=ANONYMOUS).status_code in (404, 405)
+    topic_meet = create(api, topic)
+    assert (
+        api.post(
+            PUBLIC_MEETS + topic_meet["uuid"] + "/actions/leave/invoke",
+            json={"device_uuid": str(uuid.uuid4())},
+        ).status_code
+        == 404
+    )
+    assert api.get(
+        LINKS + link["uuid"] + "/actions/preview/invoke", headers=ANONYMOUS
+    ).status_code in (400, 404, 405)
+
+
+def test_link_admission_waits_for_worker_rollout(api, topic, monkeypatch):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    guest = {**device, "name": "Alex"}
+    issued = api.post(path, headers=ANONYMOUS, json=guest).json()
+    monkeypatch.setattr(media.settings(), "allow_links", False)
+    assert api.post(LINKS, json={}).status_code == 503
+    assert api.post(path, json=device).status_code == 503
+    assert api.post(path, headers=ANONYMOUS, json=guest).status_code == 503
+    assert authorize(api, issued["access_token"]) == 403
+    assert authorize(api, join(api, create(api, topic), str(uuid.uuid4()))) == 204
+    monkeypatch.setattr(media.settings(), "allow_links", True)
+    assert api.post(path, headers=ANONYMOUS, json=guest).status_code == 200
+    assert api.post(path, json=device).status_code == 200
+
+
+def test_delayed_member_join_cannot_replace_active_reentry(api, topic, monkeypatch):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    # The first POST timed out in the browser and reaches the server last.
+    latest = api.post(path, json={**device, "join_order": 2})
+    assert latest.status_code == 200
+    token = latest.json()["access_token"]
+    event(api, token, "participant_joined")
+    disconnected = []
+    monkeypatch.setattr(media, "disconnect", lambda *args: disconnected.append(args))
+    for stale in ({"join_order": 1}, {"join_order": 2}, {}):
+        assert api.post(path, json={**device, **stale}).status_code == 412
+        assert authorize(api, token) == 204
+    assert not disconnected
+    other = {"device_uuid": str(uuid.uuid4()), "join_order": 1}
+    assert api.post(path, json=other).status_code == 200
+    assert api.post(path, json={**device, "join_order": 3}).status_code == 200
+    assert len(disconnected) == 1
+    assert authorize(api, token) == 403
+
+
+def test_link_order_is_a_positive_safe_integer_for_members_only(api, topic):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    for invalid in (0, -1, True, 0.5, "1", None, 2**53):
+        assert api.post(path, json={**device, "join_order": invalid}).status_code == 400
+    guest = {**device, "name": "Alex", "join_order": 1}
+    assert api.post(path, headers=ANONYMOUS, json=guest).status_code == 400
+
+
+def test_link_guest_first_join_then_owner_end(api, topic):
+    result = api.post(LINKS, json={"allow_guests": True})
+    assert result.status_code == 201, result.text
+    link = result.json()
+    path = LINKS + link["uuid"]
+    public = PUBLIC_LINKS + link["uuid"]
+    assert api.get(path).json() == link
+    assert api.get(path, user=topic[1]).status_code == 404
+    assert api.get(LINKS, user=topic[1]).json() == []
+    assert api.get(public + "/actions/preview/invoke", headers=ANONYMOUS).json() == {
+        "allow_guests": True
+    }
+    join_url = public + "/actions/join/invoke"
+    d = str(uuid.uuid4())
+    guest = api.post(
+        join_url, headers=ANONYMOUS, json={"device_uuid": d, "name": "Alex"}
+    )
+    assert guest.status_code == 200, guest.text
+    assert guest.json()["can_end"] is False
+    token = guest.json()["access_token"]
+    assert media.decode(token)["name"] == "Alex"
+    assert authorize(api, token) == 204
+    event(api, token, "participant_joined")
+    meet = guest.json()["meet_uuid"]
+    assert api.get(MEETS + meet).status_code == 404
+    owner = api.post(join_url, json={"device_uuid": d})
+    assert owner.status_code == 200, owner.text
+    assert owner.json()["meet_uuid"] == meet and owner.json()["can_end"]
+    end = MEETS + meet + "/actions/end/invoke"
+    assert api.post(end, json={}, user=topic[1]).status_code == 404
+    assert api.post(end, json={}).status_code == 204
+    assert authorize(api, token) == 403
+    new = api.post(join_url, headers=ANONYMOUS, json={"device_uuid": d, "name": "Alex"})
+    assert new.status_code == 200, new.text
+    assert new.json()["meet_uuid"] != meet
+    assert api.post(end, json={}).status_code == 204
+    assert authorize(api, new.json()["access_token"]) == 204
+    assert api.delete(path, user=topic[1]).status_code == 404
+    assert api.delete(path).status_code == 204
+    assert authorize(api, new.json()["access_token"]) == 403
+    assert api.post(join_url, json={"device_uuid": d}).status_code == 404
+
+
+def test_link_preview_scope_and_validation(api, topic, db):
+    private = api.post(LINKS, json={}).json()
+    path = LINKS + private["uuid"]
+    public = PUBLIC_LINKS + private["uuid"]
+    preview = public + "/actions/preview/invoke"
+    assert api.get(preview, headers=ANONYMOUS).json() == {"allow_guests": False}
+    assert api.get(path, headers=ANONYMOUS).status_code in (400, 404)
+    assert api.get(LINKS, headers=ANONYMOUS).status_code in (400, 404)
+    assert api.post(LINKS, headers=ANONYMOUS, json={}).status_code == 400
+    assert api.get(LINKS, params={"uuid": private["uuid"]}).json() == [private]
+    device = {"device_uuid": str(uuid.uuid4())}
+    join_url = public + "/actions/join/invoke"
+    assert (
+        api.post(
+            join_url, headers=ANONYMOUS, json={**device, "name": "Alex"}
+        ).status_code
+        == 404
+    )
+    assert api.post(join_url, json={**device, "name": "Alex"}).status_code == 400
+    assert api.post(join_url, project=str(uuid.uuid4()), json=device).status_code == 404
+    assert not db.execute(
+        "SELECT FROM calls_meets WHERE link_uuid=%s", (private["uuid"],)
+    ).fetchone()
+    assert api.post(join_url, user=topic[1], json=device).status_code == 200
+
+
+def test_link_preview_routes_only_members_to_the_link_project(api, topic, db):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    public = PUBLIC_LINKS + link["uuid"]
+    preview = public + "/actions/preview/invoke"
+    other = str(uuid.uuid4())
+    native._register_project_user(db, other, topic[1])
+    member = api.get(preview, user=topic[1], project=other)
+    assert member.status_code == 200
+    assert member.headers["Cache-Control"] == "no-store"
+    assert member.json() == {"allow_guests": True, "project_id": api.project_id}
+    assert api.get(preview).json() == member.json()
+    assert api.get(preview, headers=ANONYMOUS).json() == {"allow_guests": True}
+    outsider = uuid.uuid4()
+    assert api.get(preview, user=outsider, project=other).json() == {
+        "allow_guests": True
+    }
+    join = public + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    assert api.post(join, user=topic[1], project=other, json=device).status_code == 404
+    assert not db.execute(
+        "SELECT FROM calls_meets WHERE link_uuid=%s", (link["uuid"],)
+    ).fetchone()
+    assert api.post(join, user=topic[1], json=device).status_code == 200
+    db.execute("UPDATE m_workspace_users SET disabled=true WHERE uuid=%s", (topic[1],))
+    assert api.get(preview, user=topic[1], project=other).json() == {
+        "allow_guests": True
+    }
+
+
+def test_link_guest_grants_and_timeout(api, topic, db, monkeypatch):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = LINKS + link["uuid"]
+    public = PUBLIC_LINKS + link["uuid"]
+    target = public + "/actions/join/invoke"
+    device = str(uuid.uuid4())
+    data = {"device_uuid": device, "name": "Alex"}
+    for invalid in ("   ", "a" * 65, "name\nspoof", 42, None):
+        assert (
+            api.post(
+                target, json={**data, "name": invalid}, headers=ANONYMOUS
+            ).status_code
+            == 400
+        )
+    guest = api.post(target, json=data, headers=ANONYMOUS)
+    assert "Set-Cookie" not in guest.headers
+    headers = guest_auth(guest)
+    token = guest.json()["access_token"]
+    mid = guest.json()["meet_uuid"]
+    assert media.decode(token)["sub"].startswith("guest:")
+    event(api, token, "participant_joined")
+    assert empty_since(db, {"uuid": mid}) is None
+    leave_url = PUBLIC_MEETS + mid + "/actions/leave/invoke"
+
+    def exit_call(response, h):
+        return api.post(
+            leave_url,
+            json={"device_uuid": device},
+            headers={**h, "If-Match": response.headers["ETag"]},
+        ).status_code
+
+    assert exit_call(guest, ANONYMOUS) == 404
+    assert exit_call(guest, headers) == 204
+    assert authorize(api, token) == 403
+    assert empty_since(db, {"uuid": mid}) is not None
+    assert api.post(target, json=data, headers=ANONYMOUS).json()["meet_uuid"] == mid
+    expire(db, {"uuid": mid})
+    next_guest = api.post(target, json=data, headers=ANONYMOUS).json()
+    assert next_guest["meet_uuid"] != mid
+    member = api.post(target, json={"device_uuid": device}).json()
+    assert member["meet_uuid"] == next_guest["meet_uuid"]
+    assert member["identity"].startswith("member:") and device not in member["identity"]
+    assert api.delete(path).status_code == 204
+    assert (
+        api.get(public + "/actions/preview/invoke", headers=ANONYMOUS).status_code
+        == 404
+    )
+    assert authorize(api, member["access_token"]) == 204
+    assert authorize(api, next_guest["access_token"]) == 403
+    disconnected = []
+    monkeypatch.setattr(
+        media, "disconnect", lambda room, identity: disconnected.append(identity)
+    )
+    store.revoke_invisible()
+    assert (
+        next_guest["identity"] in disconnected
+        and member["identity"] not in disconnected
+    )
+
+
+@pytest.mark.parametrize("arrival", ["timely", "late", "absent", "retry"])
+def test_link_join_recovers_pending_media_before_replacing_room(
+    api, topic, db, monkeypatch, arrival
+):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    guest = api.post(
+        path, headers=ANONYMOUS, json={"name": "Alex", "device_uuid": str(uuid.uuid4())}
+    ).json()
+    room = guest["meet_uuid"]
+    fields = {"uuid": room}
+    expire(db, fields)
+    since = empty_since(db, fields).timestamp()
+    unavailable = arrival == "retry"
+
+    def lookup(method, **kwargs):
+        assert method == "ListParticipants"
+        assert kwargs["room"] == room
+        if unavailable:
+            raise models.MediaUnavailable()
+        if arrival == "absent":
+            return {}
+        offset = 61 if arrival == "late" else 59
+        return {
+            "participants": [
+                {
+                    "identity": guest["identity"],
+                    "sid": "seen",
+                    "joined_at_ms": str(int((since + offset) * 1000)),
+                }
+            ]
+        }
+
+    monkeypatch.setattr(media, "_room_request", lookup)
+    device = {"device_uuid": str(uuid.uuid4())}
+    if unavailable:
+        assert api.post(path, json=device).status_code == 503
+        unavailable = False
+    next_join = api.post(path, json=device)
+    assert next_join.status_code == 200
+    if arrival in ("timely", "retry"):
+        assert next_join.json()["meet_uuid"] == room
+        assert empty_since(db, fields) is None
+        event(api, guest["access_token"], "participant_joined", "seen")
+        assert authorize(api, guest["access_token"]) == 204
+    else:
+        assert next_join.json()["meet_uuid"] != room
+        assert authorize(api, guest["access_token"]) == 403
+
+
+@pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
+@pytest.mark.parametrize(
+    "prefix",
+    ["/public/calls/links/", "/public/%63alls/links/", "%2Fpublic%2Fcalls%2Flinks%2F"],
+)
+def test_link_referrer_is_not_logged(api, caplog, level, prefix):
+    identifier = str(uuid.uuid4())
+    referer = "https://example.org" + prefix + identifier
+    with caplog.at_level(level, logger="restalchemy.api.middlewares.logging"):
+        api.get("/v1/public/calls/")
+        api.get("/v1/public/calls/", headers={"Referer": referer})
+    assert "/v1/public/calls/" in caplog.text
+    assert identifier not in caplog.text
+
+
+def guest_auth(response):
+    return {**ANONYMOUS, "Authorization": "Bearer " + response.json()["guest_token"]}
+
+
+@pytest.mark.parametrize("webhook_first", [False, True])
+def test_guest_tabs_use_independent_leave_tokens(api, topic, webhook_first, caplog):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    device = str(uuid.uuid4())
+    data = {"name": "Alex", "device_uuid": device}
+    # Reordering the first two replies cannot affect the third admission.
+    first, second, third = [
+        api.post(path, headers=ANONYMOUS, json=data) for _ in range(3)
+    ]
+    admissions = (first, second, third)
+    assert all("Set-Cookie" not in a.headers for a in admissions)
+    assert len({a.json()["guest_token"] for a in admissions}) == 3
+    meet = first.json()["meet_uuid"]
+    leave = PUBLIC_MEETS + meet + "/actions/leave/invoke"
+
+    def exit_call(admission, credential, dev=device):
+        return api.post(
+            leave,
+            headers={**guest_auth(credential), "If-Match": admission.headers["ETag"]},
+            json={"device_uuid": dev},
+        ).status_code
+
+    assert exit_call(third, first) in (404, 412)
+    assert exit_call(third, third, str(uuid.uuid4())) == 404
+    assert all(authorize(api, a.json()["access_token"]) == 204 for a in admissions)
+    if webhook_first:
+        token = third.json()["access_token"]
+        event(api, token, "participant_joined")
+        event(api, token, "participant_left")
+        assert authorize(api, token) == 403
+    assert exit_call(third, third) == 204
+    assert exit_call(third, third) == 204
+    assert authorize(api, third.json()["access_token"]) == 403
+    assert exit_call(second, third) == 404
+    assert authorize(api, first.json()["access_token"]) == 204
+    assert authorize(api, second.json()["access_token"]) == 204
+    assert exit_call(first, first) == 204
+    assert authorize(api, second.json()["access_token"]) == 204
+    assert exit_call(second, second) == 204
+    assert all(a.json()["guest_token"] not in caplog.text for a in admissions)
+
+
+def test_guest_token_only_works_on_its_public_leave(api, topic):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    path = PUBLIC_LINKS + link["uuid"] + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    data = {**device, "name": "Alex"}
+    guest = api.post(path, headers=ANONYMOUS, json=data)
+    bearer = guest_auth(guest)
+    mid = guest.json()["meet_uuid"]
+    assert api.get(LINKS, headers=bearer).status_code == 401
+    assert api.post(path, json=data, headers=bearer).status_code == 401
+    assert (
+        api.post(
+            MEETS + mid + "/actions/end/invoke", json={}, headers=bearer
+        ).status_code
+        == 401
+    )
+    leave = PUBLIC_MEETS + mid + "/actions/leave/invoke"
+    tag = {"If-Match": guest.headers["ETag"]}
+    for value, expected in (("bad", 401), ("A" * 43, 404)):
+        headers = {**ANONYMOUS, **tag, "Authorization": "Bearer wsg_" + value}
+        assert api.post(leave, json=device, headers=headers).status_code == expected
+    assert api.post(leave, json=device, headers=bearer).status_code == 428
+    assert authorize(api, guest.json()["access_token"]) == 204
+    member = api.post(path, json=device)
+    assert "guest_token" not in member.json()
+    assert "Set-Cookie" not in member.headers
+    wrong = {**bearer, "If-Match": member.headers["ETag"]}
+    assert api.post(leave, json=device, headers=wrong).status_code in (404, 412)
+    assert authorize(api, member.json()["access_token"]) == 204
+    assert api.post(leave, json=device, headers={**bearer, **tag}).status_code == 204
+    assert authorize(api, member.json()["access_token"]) == 204
+    assert (
+        api.post(
+            leave, json=device, headers={"If-Match": member.headers["ETag"]}
+        ).status_code
+        == 204
+    )
+    assert authorize(api, member.json()["access_token"]) == 403
+
+
+def test_concurrent_first_link_joins(api, topic):
+    identifier = uuid.UUID(api.post(LINKS, json={"allow_guests": True}).json()["uuid"])
+    barrier = threading.Barrier(2, timeout=10)
+
+    def admit(device):
+        with psycopg.connect(
+            conftest.TEST_DB_URL, row_factory=psycopg.rows.dict_row
+        ) as session:
+            session.execute("SET LOCAL statement_timeout = '10s'")
+            barrier.wait()
+            link = links.resolve(session, identifier, lock=True)
+            ctx = types.SimpleNamespace(project_id=None)
+            req = types.SimpleNamespace(headers={})
+            return links.join(session, req, ctx, link, device, {"name": "Guest"})[0]
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(admit, [uuid.uuid4(), uuid.uuid4()])
+    assert a["meet_uuid"] == b["meet_uuid"]
+    assert a["identity"] != b["identity"]
+    assert authorize(api, a["access_token"]) == authorize(api, b["access_token"]) == 204
+
+
+def test_link_access_follows_project_membership_and_guest_budget(api, topic, db):
+    link = api.post(LINKS, json={"allow_guests": True}).json()
+    public = PUBLIC_LINKS + link["uuid"]
+    target = public + "/actions/join/invoke"
+    device = {"device_uuid": str(uuid.uuid4())}
+    visitor = {**device, "name": "Alex"}
+    guest = api.post(target, json=visitor, headers=ANONYMOUS).json()
+    db.execute(
+        "UPDATE calls_links SET guest_joins=60, guest_window=now() WHERE uuid=%s",
+        (link["uuid"],),
+    )
+    assert api.post(target, json=visitor, headers=ANONYMOUS).status_code == 429
+    member = api.post(target, json=device, user=topic[1]).json()
+    assert authorize(api, member["access_token"]) == 204
+    db.execute("UPDATE m_workspace_users SET disabled=true WHERE uuid=%s", (topic[1],))
+    assert authorize(api, member["access_token"]) == 403
+    assert authorize(api, guest["access_token"]) == 204
+    assert api.post(target, json=device, user=topic[1]).status_code == 404
+    db.execute(
+        "UPDATE m_workspace_users SET disabled=true WHERE uuid=%s",
+        (link["owner_user_uuid"],),
+    )
+    assert (
+        api.get(public + "/actions/preview/invoke", headers=ANONYMOUS).status_code
+        == 404
+    )
+    assert authorize(api, guest["access_token"]) == 403

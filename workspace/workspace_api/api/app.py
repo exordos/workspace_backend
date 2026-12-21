@@ -4,6 +4,7 @@
 # you may not use this file except in compliance with the License.
 
 import typing
+import urllib.parse
 
 from gcl_iam import middlewares as iam_mw
 from restalchemy.api import applications, middlewares, routes
@@ -140,6 +141,21 @@ def get_openapi_engine() -> openapi_engines.OpenApiEngine:
 
 
 class MetadataOnlyLoggingMiddleware(logging_mw.LoggingMiddleware):
+    SENSITIVE_HEADERS = logging_mw.LoggingMiddleware.SENSITIVE_HEADERS | {
+        "COOKIE",
+        "SET-COOKIE",
+    }
+
+    def process_request(self, req: typing.Any) -> typing.Any:
+        # A reusable guest link also grants admission. Never log its path or Location.
+        if (
+            "/calls/links/" in urllib.parse.unquote(req.url).lower()
+            or "/calls/links/" in (req.referer or "").lower()
+            or "%" in (req.referer or "")
+        ):
+            return req.get_response(self.application)
+        return super().process_request(req)
+
     def _truncate_body(
         self, body: typing.Any, max_size: int | None = None
     ) -> str | None:

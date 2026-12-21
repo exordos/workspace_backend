@@ -193,6 +193,9 @@ class MockedIamAuthMiddleware(iam_mw.GenesisCoreAuthMiddleware):
         )
 
     def _get_response(self, ctx, req):
+        if req.headers.get(HEADER_USER) == "":
+            # Explicitly exercise the actual IAM anonymous path.
+            return super()._get_response(ctx, req)
         user_uuid = req.headers.get(HEADER_USER) or self.DEFAULT_USER
         project_id = req.headers.get(HEADER_PROJECT) or self.DEFAULT_PROJECT
         permissions = tuple(

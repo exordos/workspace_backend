@@ -34,7 +34,8 @@ def _lock(session: typing.Any, meet_uuid: uuid.UUID) -> bool:
     )
     return (
         session.execute(
-            "SELECT 1 FROM calls_active_meets WHERE uuid = %s AND topic_uuid IS NOT NULL",
+            """SELECT 1 FROM calls_active_meets a JOIN calls_meets m USING (uuid) WHERE uuid = %s
+            AND (a.topic_uuid IS NOT NULL OR m.link_uuid IS NOT NULL)""",
             (meet_uuid,),
         ).fetchone()
         is not None
@@ -60,10 +61,21 @@ def join(
     meet: models.Meet,
     device: uuid.UUID,
     invite_uuid: uuid.UUID | None = None,
+    *,
+    link_guest: bool | None = None,
+    join_order: int | None = None,
 ) -> uuid.UUID:
     # Retire the row transactionally. A refusal rolls it back, so postpone the
     # irreversible media disconnect until the replacement has been admitted.
     previous = _take_grant(session, meet, device)
+    # A browser timeout cannot cancel a POST already on its way to the
+    # server. Never replace a newer live member grant with an older retry.
+    if (
+        previous
+        and previous["join_order"] is not None
+        and (join_order is None or join_order <= previous["join_order"])
+    ):
+        raise models.ReplacedGrant()
     if invite_uuid is not None:
         _check_invite(session, meet, invite_uuid)
     if not previous:
@@ -103,6 +115,40 @@ def join(
     ):
         raise models.GrantLimitReached()
     generation = uuid.uuid4()
+    if link_guest is not None:
+        if (
+            link_guest
+            and session.execute(
+                "SELECT 1 FROM calls_connections WHERE meet_uuid=%s AND link_guest OFFSET 31 LIMIT 1",
+                (meet.uuid,),
+            ).fetchone()
+        ):
+            raise models.GrantLimitReached()
+        session.execute(
+            """INSERT INTO calls_connections
+            (meet_uuid, user_uuid, device_uuid, generation, link_guest, join_order)
+            VALUES (%s,%s,%s,%s,%s,%s)""",
+            (meet.uuid, meet.user_uuid, device, generation, link_guest, join_order),
+        )
+    else:
+        _topic_grant(session, meet, device, generation, invite_uuid)
+    session.execute(
+        "UPDATE calls_meets SET last_grant_at = statement_timestamp() WHERE uuid = %s",
+        (meet.uuid,),
+    )
+    if previous:
+        media.disconnect(meet.uuid, _identity(previous))
+        _empty_if_last(session, meet.uuid)
+    return generation
+
+
+def _topic_grant(
+    session: typing.Any,
+    meet: models.Meet,
+    device: uuid.UUID,
+    generation: uuid.UUID,
+    invite_uuid: uuid.UUID | None,
+) -> None:
     inserted = session.execute(
         """
         INSERT INTO calls_connections
@@ -127,15 +173,7 @@ def join(
     ).fetchone()
     if not inserted:
         raise exceptions.NotFoundError(path=str(meet.uuid))
-    session.execute(
-        "UPDATE calls_meets SET last_grant_at = statement_timestamp() WHERE uuid = %s",
-        (meet.uuid,),
-    )
     _accept(session, meet, invite_uuid)
-    if previous:
-        media.disconnect(meet.uuid, _identity(previous))
-        _empty_if_last(session, meet.uuid)
-    return generation
 
 
 def _take_grant(
@@ -146,15 +184,28 @@ def _take_grant(
     return session.execute(
         """DELETE FROM calls_connections
            WHERE meet_uuid = %s AND user_uuid = %s AND device_uuid = %s
-           RETURNING user_uuid, device_uuid, generation, membership_uuid, invite_uuid""",
+           RETURNING user_uuid, device_uuid, generation, membership_uuid, invite_uuid, link_guest, join_order""",
         (meet.uuid, meet.user_uuid, device),
     ).fetchone()
 
 
 def leave(
-    session: typing.Any, meet: models.Meet, device: uuid.UUID, match: str
+    session: typing.Any,
+    meet: models.Meet,
+    device: uuid.UUID,
+    match: str,
+    *,
+    guest: bool = False,
 ) -> None:
     previous = _take_grant(session, meet, device)
+    if guest and not previous:
+        # A webhook may already have retired this admission. A live admission
+        # under another identity or device must never look like a successful exit.
+        if session.execute(
+            "SELECT 1 FROM calls_connections WHERE meet_uuid=%s AND generation::text=%s",
+            (meet.uuid, match.strip('"')),
+        ).fetchone():
+            raise exceptions.NotFoundError(path="call")
     if previous:
         if match != f'"{previous["generation"]}"':
             raise models.ReplacedGrant()
@@ -162,13 +213,28 @@ def leave(
         _empty_if_last(session, meet.uuid)
 
 
+def _key(session: typing.Any, room: uuid.UUID, identity: str) -> tuple | None:
+    # Public link rooms must not disclose Workspace account or device IDs.
+    parts = identity.split(":")
+    if len(parts) == 2 and parts[0] in ("member", "guest"):
+        row = session.execute(
+            """SELECT user_uuid,device_uuid,generation FROM calls_connections
+            WHERE meet_uuid=%s AND generation=%s AND link_guest=%s""",
+            (room, uuid.UUID(parts[1]), parts[0] == "guest"),
+        ).fetchone()
+        if row:
+            return room, row["user_uuid"], row["device_uuid"], row["generation"]
+    elif len(parts) == 3:
+        return (room, *map(uuid.UUID, parts))
+    return None
+
+
 def _permitted(
     session: typing.Any, meet_uuid: uuid.UUID, identity: str, *, require_active: bool
 ) -> bool:
-    parts = identity.split(":")
-    if len(parts) != 3:
+    key = _key(session, meet_uuid, identity)
+    if not key:
         return False
-    user, device, generation = map(uuid.UUID, parts)
     return (
         session.execute(
             """
@@ -176,7 +242,7 @@ def _permitted(
             WHERE meet_uuid = %s AND user_uuid = %s AND device_uuid = %s AND generation = %s
               AND (NOT %s OR EXISTS (SELECT FROM calls_active_meets WHERE uuid = meet_uuid))
             """,
-            (meet_uuid, user, device, generation, require_active),
+            (*key, require_active),
         ).fetchone()
         is not None
     )
@@ -184,25 +250,57 @@ def _permitted(
 
 def admitted(session: typing.Any, claims: dict) -> bool:
     video = claims["video"]
+    if (
+        claims["sub"].startswith(("guest:", "member:"))
+        and not media.settings().allow_links
+    ):
+        return False
     return bool(video.get("roomJoin")) and _permitted(
         session, uuid.UUID(video["room"]), claims["sub"], require_active=True
     )
 
 
+def _timely(session: typing.Any, room: uuid.UUID, participant: dict) -> bool:
+    joined = int(participant.get("joined_at_ms") or 0)
+    return (
+        joined > 0
+        and session.execute(
+            """SELECT 1 FROM calls_meets WHERE uuid = %s
+        AND to_timestamp(%s / 1000.0) < empty_since + interval '60 seconds'""",
+            (room, joined),
+        ).fetchone()
+        is not None
+    )
+
+
+def recover_link_room(session: typing.Any, room: uuid.UUID) -> bool:
+    # Under the meet lock, check one live roster before replacing a room.
+    # A failed lookup must leave the pending meeting intact for a retry.
+    grants = session.execute(
+        """SELECT c.* FROM calls_connections c JOIN calls_permitted_grants g
+        USING (meet_uuid, user_uuid, device_uuid, generation) WHERE meet_uuid=%s""",
+        (room,),
+    ).fetchall()
+    if not grants:
+        return False
+    pending = {_identity(row): row for row in grants}
+    for participant in media.room_participants(room):
+        grant = pending.get(participant["identity"])
+        if grant and _timely(session, room, participant):
+            key = (room, grant["user_uuid"], grant["device_uuid"], grant["generation"])
+            _joined(session, key, participant["sid"])
+            return True
+    return False
+
+
 def _check_deadline(session: typing.Any, room: uuid.UUID, identity: str) -> None:
     """Under the meet lock, accept only an existing, timely media connection."""
-    key = (room, *map(uuid.UUID, identity.split(":")))
+    key = _key(session, room, identity)
+    if not key:
+        return
     participant = media.participant_info(room, identity)
     if participant:
-        joined = int(participant.get("joined_at_ms") or 0)
-        if (
-            joined > 0
-            and session.execute(
-                """SELECT 1 FROM calls_meets WHERE uuid = %s
-               AND to_timestamp(%s / 1000.0) < empty_since + interval '60 seconds'""",
-                (room, joined),
-            ).fetchone()
-        ):
+        if _timely(session, room, participant):
             _joined(session, key, participant["sid"])
             return
         media.disconnect(room, identity)
@@ -273,7 +371,13 @@ def _remove(session: typing.Any, key: tuple) -> None:
     _empty_if_last(session, key[0])
 
 
+def link_identity(guest: bool, generation: uuid.UUID) -> str:
+    return f"{'guest' if guest else 'member'}:{generation}"
+
+
 def _identity(row: dict) -> str:
+    if row.get("link_guest") is not None:
+        return link_identity(row["link_guest"], row["generation"])
     identity = f"{row['user_uuid']}:{row['device_uuid']}"
     return (
         f"{identity}:{row['generation']}"
@@ -381,9 +485,9 @@ def observe(session: typing.Any, event: dict) -> None:
         if not active:
             _check_deadline(session, meet_uuid, identity)
             return
-    if not active or len(identity.split(":")) != 3:
+    key = _key(session, meet_uuid, identity)
+    if not active or not key:
         return
-    key = (meet_uuid, *map(uuid.UUID, identity.split(":")))
     sid = participant["sid"]
     current = session.execute(
         """SELECT participant_sid FROM calls_connections

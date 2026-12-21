@@ -1600,6 +1600,7 @@ def add_calls_contract(specification: dict, components: dict) -> dict:
     item = collection + "{MeetUuid}"
     schemas = components["components"]["schemas"]
     meet = schemas["Meet_Get"]
+    meet["properties"]["topic_uuid"].pop("nullable", None)
     meet["required"] = list(meet["properties"])
     schemas["Meet_Create"] = {"$ref": "#/components/schemas/Meet_Get"}
     components["components"]["parameters"].pop("Meet_user_uuid", None)
@@ -1691,6 +1692,120 @@ def add_calls_contract(specification: dict, components: dict) -> dict:
         "This admission was replaced."
     )
     leave["responses"][428] = _restalchemy_error_response("If-Match is required.")
+    links = "/v1/calls/links/"
+    link = links + "{LinkUuid}"
+    schema = schemas["Link_Get"]
+    schema["required"] = list(schema["properties"])
+    schemas["Link_Create"] = {"$ref": "#/components/schemas/Link_Get"}
+    paths[links]["get"]["description"] = (
+        "My reusable call links, excluding revoked links."
+    )
+    make_link = paths[links]["post"]
+    make_link["requestBody"] = _request_body(
+        _object_schema({"allow_guests": {"type": "boolean", "default": False}}, [])
+    )
+    make_link["responses"][201]["headers"] = {
+        "Location": {"schema": {"type": "string"}}
+    }
+    make_link["responses"][503] = copy.deepcopy(create["responses"][503])
+    paths[link]["delete"]["description"] = (
+        "Owner only. Block new admissions and disconnect unregistered guests."
+    )
+    for root in ("/v1/public/", "/v1/public/calls/"):
+        paths[root]["get"]["security"] = []
+    public_link = "/v1/public/calls/links/{LinkUuid}"
+    preview = paths[public_link + "/actions/preview/invoke"]["get"]
+    preview.pop("requestBody", None)
+    preview["security"] = [{"bearerAuth": []}, {}]
+    preview["responses"] = {
+        200: {
+            "description": "Guest policy and, for members only, the link project. Does not start a meeting.",
+            "content": {
+                "application/json": {
+                    "schema": _object_schema(
+                        {"allow_guests": {"type": "boolean"}, "project_id": identifier},
+                        ["allow_guests"],
+                    )
+                }
+            },
+        }
+    }
+    enter = paths[public_link + "/actions/join/invoke"]["post"]
+    enter["description"] = (
+        "Atomically start or join the current call. Send a device UUID with a project bearer. "
+        "Use increasing join_order values across tabs to protect member re-entry. "
+        "Only anonymous guests supply a display name. Keep guest_token in memory for leave."
+    )
+    enter["security"] = [{"bearerAuth": []}, {}]
+    enter["requestBody"] = _request_body(
+        {
+            "oneOf": [
+                _object_schema(
+                    {
+                        "device_uuid": identifier,
+                        "join_order": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2**53 - 1,
+                        },
+                    },
+                    ["device_uuid"],
+                ),
+                _object_schema(
+                    {
+                        "device_uuid": identifier,
+                        "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                    },
+                    ["device_uuid", "name"],
+                ),
+            ]
+        }
+    )
+    enter["responses"] = copy.deepcopy(join["responses"])
+    enter["responses"].pop(409)
+    enter["responses"][412] = _restalchemy_error_response(
+        "An equal or newer ordered member admission is active on this device."
+    )
+    enter["responses"][200]["description"] = (
+        "Media credentials and a separate leave token for each guest admission."
+    )
+    grant = enter["responses"][200]["content"]["application/json"]["schema"]
+    grant["properties"].update(
+        meet_uuid=identifier, identity={"type": "string"}, can_end={"type": "boolean"}
+    )
+    grant["required"] = list(grant["properties"])
+    grant["properties"]["guest_token"] = {
+        "type": "string",
+        "pattern": "^wsg_[A-Za-z0-9_-]{43}$",
+        "description": "Returned only to guests. Authorizes leave for this admission only.",
+    }
+    components["components"]["securitySchemes"]["guestBearer"] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+    }
+    public_leave = paths["/v1/public/calls/meets/{MeetUuid}/actions/leave/invoke"][
+        "post"
+    ]
+    for field in ("parameters", "responses", "requestBody"):
+        public_leave[field] = copy.deepcopy(leave[field])
+    public_leave["security"] = [{"bearerAuth": []}, {"guestBearer": []}]
+    public_leave["responses"][401] = {"description": "Invalid guest bearer format."}
+    public_leave["description"] = (
+        "Send the project bearer or guest_token as Bearer, device UUID and admission ETag."
+    )
+    end = paths[item + "/actions/end/invoke"]["post"]
+    end["requestBody"] = _request_body(_object_schema({}, []))
+    end["responses"] = {
+        204: {
+            "description": "Link owner ended this meeting. The link can be used again."
+        }
+    }
+    for operation in (paths[link]["get"], paths[link]["delete"], preview, enter, end):
+        operation["responses"][404] = _restalchemy_error_response(
+            "Unavailable link or meeting."
+        )
+        operation["responses"][400] = _restalchemy_error_response("Invalid input.")
     invites = "/v1/calls/invites/"
     invite = invites + "{InviteUuid}"
     schema = schemas["Invite_Get"]

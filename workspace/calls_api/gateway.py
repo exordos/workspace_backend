@@ -1,12 +1,13 @@
 # Copyright 2026 Genesis Corporation.
 # Licensed under the Apache License, Version 2.0 (the "License").
 
-"""Private LiveKit integration. Neither path is a public Workspace resource."""
+"""Route call-specific credentials before IAM handles Workspace sessions."""
 
 import base64
 import hashlib
 import hmac
 import json
+import re
 
 import jwt
 import restalchemy.api.middlewares as middlewares
@@ -19,6 +20,21 @@ import workspace.calls_api.store as store
 
 class MediaGateway(middlewares.Middleware):
     def process_request(self, req: webob.Request) -> webob.Response | None:
+        scheme, _, bearer = req.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() == "bearer" and bearer.startswith("wsg_"):
+            # Never send guest credentials to IAM or turn them into a project session.
+            if (
+                req.method != "POST"
+                or not re.fullmatch(
+                    r"/v1/public/calls/meets/[0-9a-fA-F-]{36}/actions/leave/invoke",
+                    req.path_info,
+                )
+                or not re.fullmatch(r"wsg_[A-Za-z0-9_-]{43}", bearer)
+            ):
+                return webob.Response(status=401)
+            req.environ["workspace.guest_token"] = bearer
+            del req.headers["Authorization"]
+            return None
         if req.path_info not in ("/internal/calls/authorize", "/internal/calls/events"):
             return None
         try:
