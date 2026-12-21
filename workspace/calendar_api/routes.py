@@ -24,3 +24,8 @@ class CalendarEventMoveAction(routes.Action):
 class CalendarEventRoute(CalendarRoute):
     __controller__ = controllers.CalendarEventController
     move = routes.action(CalendarEventMoveAction, invoke=True)
+
+
+class CalendarParticipantRoute(routes.Route):
+    __controller__ = controllers.CalendarParticipantController
+    __allow_methods__ = [routes.FILTER]

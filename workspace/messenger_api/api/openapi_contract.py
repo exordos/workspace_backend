@@ -1175,10 +1175,22 @@ def add_calendar_contract(
         schemas,
         "CalendarEvent",
         "Create",
-        ("uuid", "calendar_uuid", "payload"),
+        (
+            "uuid",
+            "calendar_uuid",
+            "participant_uuids",
+            "participants_can_edit",
+            "payload",
+        ),
         ["calendar_uuid", "payload"],
     )
-    _write_fields(schemas, "CalendarEvent", "Update", ("payload",), ["payload"])
+    _write_fields(
+        schemas,
+        "CalendarEvent",
+        "Update",
+        ("participant_uuids", "participants_can_edit", "payload"),
+        ["payload"],
+    )
     operation = specification["paths"]["/v1/calendar/events/"]["get"]
     operation["parameters"].extend(
         {

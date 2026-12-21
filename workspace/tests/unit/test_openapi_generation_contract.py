@@ -719,6 +719,7 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     assert "folder_uuid" not in update["properties"]
     calendar_root = "/v1/calendar"
     assert set(paths[f"{calendar_root}/calendars/"]) == {"get", "post"}
+    assert set(paths[f"{calendar_root}/participants/"]) == {"get"}
     event_collection = paths[f"{calendar_root}/events/"]
     assert set(event_collection) == {"get", "post"}
     assert set(
@@ -732,6 +733,14 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
         "name",
     }
     calendar_event = _component_schema(specification, "CalendarEvent_Create")
+    for operation in ("Get", "Create", "Update"):
+        schema = _component_schema(specification, "CalendarEvent_" + operation)
+        field = schema["properties"]["participant_uuids"]
+        assert field["type"] == "array"
+        assert field["items"]["format"] == "uuid"
+        assert "participant_uuids" not in schema.get("required", [])
+        assert schema["properties"]["participants_can_edit"]["type"] == "boolean"
+        assert "participants_can_edit" not in schema.get("required", [])
     event = calendar_event["properties"]["payload"]["oneOf"][0]
     assert set(event["properties"]) == {
         "kind",
