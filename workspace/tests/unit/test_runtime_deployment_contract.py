@@ -46,6 +46,19 @@ def test_manifest_has_one_postgresql_messenger_runtime():
     assert manifest.count("command: /usr/local/bin/workspace-bootstrap") >= 3
 
 
+def test_workspace_requires_s3aas_with_rustfs_version_ref():
+    manifest = yaml.safe_load(
+        jinja2.Template(_read("exordos/manifests/workspace.yaml.j2")).render(
+            version="test", images={"workspace_backend": "fixture-image"}
+        )
+    )
+    minimum = manifest["requirements"]["s3aas"]["from_version"]
+    assert tuple(map(int, minimum.split("."))) >= (0, 3, 1)
+    instance = manifest["resources"]["$s3aas.types.s3.instances"]["workspace_s3"]
+    assert instance["version"] == "$workspace.imports.$rustfs_1:uuid"
+    assert instance["version_ref"] == "$workspace.imports.$rustfs_1:version_ref"
+
+
 def test_manifest_scales_s3_disk_size_by_core_profile():
     manifest = _read("exordos/manifests/workspace.yaml.j2")
     expected_profile_sizes = {
