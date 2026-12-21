@@ -71,7 +71,7 @@ def credentials(
             "roomJoin": True,
             "canSubscribe": True,
             "canPublish": True,
-            "canPublishSources": ["microphone", "camera"],
+            "canPublishSources": ["microphone", "camera", "screen_share"],
             "canPublishData": False,
             "canUpdateOwnMetadata": False,
         },
