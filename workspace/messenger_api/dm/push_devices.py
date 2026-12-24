@@ -18,6 +18,8 @@ from workspace.messenger_api.dm import base
 HPKE_KIND = "HPKE"
 HPKE_ALGORITHM = "HPKE-v1-BASE-X25519-HKDF-SHA256-AES-256-GCM"
 X25519_PUBLIC_KEY_BYTES = 32
+LEGACY_APNS_APP = "com.exordos.workspace"
+IOS_APNS_APP = "com.exordos.workspace.desktop"
 
 
 class PushDeviceTransport(str, enum.Enum):
@@ -97,6 +99,10 @@ class PushDevice(
 ):
     __tablename__ = "m_workspace_push_devices"
 
+    app_id = properties.property(
+        types.AllowNone(types.Enum([LEGACY_APNS_APP, IOS_APNS_APP])),
+        default=None,
+    )
     transport = properties.property(
         types.Enum([value.value for value in PushDeviceTransport]),
         required=True,
@@ -125,6 +131,8 @@ class PushDevice(
             raise ra_exc.ValidationErrorException() from None
 
     def validate_registration(self) -> None:
+        if self.app_id is not None and self.transport not in APNS_ENVIRONMENTS:
+            raise ra_exc.ValidationErrorException()
         if self.transport in APNS_ENVIRONMENTS and (
             self.platform != PushDevicePlatform.IOS.value
             or not re.fullmatch(r"(?:[0-9a-f]{2})+", self.registration_token)

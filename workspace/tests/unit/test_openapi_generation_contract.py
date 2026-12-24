@@ -771,6 +771,10 @@ def test_workspace_openapi_exposes_messenger_and_rest_events():
     ]["$ref"]
     assert request_reference == "#/components/schemas/PushDevice_Update"
     push_device_request = _component_schema(specification, "PushDevice_Update")
+    assert push_device_request["properties"]["app_id"]["enum"] == [
+        "com.exordos.workspace",
+        "com.exordos.workspace.desktop",
+    ]
     assert push_device_request["required"] == [
         "transport",
         "platform",

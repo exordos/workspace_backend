@@ -41,13 +41,19 @@ def _devices(
         session=session,
     )
     if mobile_push_opts.apns_enabled():
-        devices += push_devices.PushDevice.objects.get_all(
+        ios_devices = push_devices.PushDevice.objects.get_all(
             filters=dict(
                 owner,
                 platform=dm_filters.EQ("ios"),
                 transport=dm_filters.In(tuple(push_devices.APNS_ENVIRONMENTS)),
             ),
             session=session,
+        )
+        devices.extend(
+            device
+            for device in ios_devices
+            if device.app_id != push_devices.IOS_APNS_APP
+            or cfg.CONF.mobile_push.apns_ios_app_enabled
         )
     return devices
 
@@ -230,6 +236,12 @@ def _registration_matches(
     ):
         return False
     if _is_apns(body):
+        route = push_notifications.apns_event_type(device)
+        if (
+            body["event_type"]
+            != f"/v1/event_types/{push_notifications.EVENT_TYPES[route]}"
+        ):
+            return False
         public_key = body.get("_registration_public_key")
         if public_key is None:
             # Older queued snapshots only carry the registration timestamp.
@@ -262,8 +274,15 @@ def _suppression_reason(body: dict[str, typing.Any]) -> str | None:
     params = body["event_params"]
     if not params["payload"]:
         return "device_registration_changed"
-    if _is_apns(body) and not mobile_push_opts.apns_enabled():
-        return "apns_disabled"
+    if _is_apns(body):
+        ios_event = push_notifications.EVENT_TYPES[
+            push_notifications.APNS_IOS_TOPIC_UPDATE
+        ]
+        if not mobile_push_opts.apns_enabled() or (
+            body["event_type"] == f"/v1/event_types/{ios_event}"
+            and not cfg.CONF.mobile_push.apns_ios_app_enabled
+        ):
+            return "apns_disabled"
     return None
 
 

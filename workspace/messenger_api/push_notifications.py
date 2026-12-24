@@ -18,9 +18,16 @@ MESSAGE_CREATE = "notification_message_create"
 MESSAGE_CANCELLED = "notification_message_cancel"
 TOPIC_UPDATE = "notification_topic_update"
 APNS_TOPIC_UPDATE = "notification_apns_topic_update"
+APNS_IOS_TOPIC_UPDATE = "notification_apns_ios_topic_update"
 EVENT_TYPES = {
     kind: sys_uuid.uuid5(sys_uuid.NAMESPACE_URL, f"urn:exordos:notification:{kind}")
-    for kind in (MESSAGE_CREATE, MESSAGE_CANCELLED, TOPIC_UPDATE, APNS_TOPIC_UPDATE)
+    for kind in (
+        MESSAGE_CREATE,
+        MESSAGE_CANCELLED,
+        TOPIC_UPDATE,
+        APNS_TOPIC_UPDATE,
+        APNS_IOS_TOPIC_UPDATE,
+    )
 }
 HPKE_INFO = b"workspace-mobile-push"
 # Leave room for Base64 expansion, HPKE and the fixed APNs/Workspace envelope.
@@ -61,6 +68,12 @@ def associated_data(
     return json.dumps(values, separators=(",", ":")).encode("ascii")
 
 
+def apns_event_type(device: push_devices.PushDevice) -> str:
+    if device.app_id == push_devices.IOS_APNS_APP:
+        return APNS_IOS_TOPIC_UPDATE
+    return APNS_TOPIC_UPDATE
+
+
 def build_event(
     *,
     event_uuid: sys_uuid.UUID,
@@ -77,7 +90,7 @@ def build_event(
 ) -> dict[str, typing.Any] | None:
     """Prepare an opaque, self-contained event before it leaves Workspace."""
     apns_environment = push_devices.APNS_ENVIRONMENTS.get(device.transport)
-    event_type = APNS_TOPIC_UPDATE if apns_environment else kind
+    event_type = apns_event_type(device) if apns_environment else kind
     event: dict[str, typing.Any] = {
         "uuid": str(event_uuid),
         "project_id": str(project_uuid),

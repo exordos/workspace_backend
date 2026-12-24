@@ -366,11 +366,79 @@ def test_retiring_one_device_keeps_the_other_encrypted_delivery(api, workspace_a
     )
 
 
+@pytest.mark.parametrize("route", ["disabled", "enabled", "disabled_after_queue"])
+def test_separate_ios_route_keeps_existing_recipients(api, workspace_api, db, route):
+    domain = mobile_push_opts.DOMAIN
+    cfg.CONF.set_override("apns_enabled", True, group=domain)
+    cfg.CONF.set_override("apns_ios_app_enabled", route != "disabled", group=domain)
+    try:
+        _, peer, android, message = prepared_message(
+            api, workspace_api, db, prepare_push=False
+        )
+        encryption = db.execute(
+            "SELECT encryption FROM m_workspace_push_devices WHERE uuid=%s", (android,)
+        ).fetchone()[0]
+        old, new = sys_uuid.uuid4(), sys_uuid.uuid4()
+        registration = {
+            "platform": "ios",
+            "transport": "apns_sandbox",
+            "registration_token": "01" * 32,
+            "encryption": encryption,
+        }
+        for device in (old, new):
+            if device == new:
+                registration.update(
+                    app_id="com.exordos.workspace.desktop", registration_token="02" * 32
+                )
+            result = workspace_api.put(
+                f"/v1/push_devices/{device}", user=peer, json=registration
+            )
+            assert result.status_code == 201
+        prepare_deliveries()
+        if route == "disabled_after_queue":
+            cfg.CONF.set_override("apns_ios_app_enabled", False, group=domain)
+        client = mock.Mock()
+        client.get_event.return_value = client.get_apns_event.return_value = {
+            "status": "ACTIVE"
+        }
+        _run_sender(client)
+        expected = {
+            str(android): push_notifications.TOPIC_UPDATE,
+            str(old): push_notifications.APNS_TOPIC_UPDATE,
+        }
+        if route == "enabled":
+            expected[str(new)] = push_notifications.APNS_IOS_TOPIC_UPDATE
+        assert client.send_event.call_count == len(expected)
+        for call in client.send_event.call_args_list:
+            body = call.args[0].event_data.body
+            params = body["event_params"]
+            kind = expected.pop(params["device_uuid"])
+            assert (
+                body["event_type"]
+                == f"/v1/event_types/{push_notifications.EVENT_TYPES[kind]}"
+            )
+            assert params["message_uuid"] == message["uuid"]
+            assert body["exchange"]["user_uuid"] == str(peer)
+        assert not expected
+    finally:
+        cfg.CONF.clear_override("apns_enabled", group=domain)
+        cfg.CONF.clear_override("apns_ios_app_enabled", group=domain)
+
+
 @pytest.mark.parametrize(
-    "change", ["none", "refresh_before_send", "refresh_in_flight", "rotate_public_key"]
+    "change",
+    [
+        "none",
+        "refresh_before_send",
+        "refresh_in_flight",
+        "rotate_public_key",
+        "new_app",
+        "switch_app",
+    ],
 )
 def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, change):
     cfg.CONF.set_override("apns_enabled", True, group=mobile_push_opts.DOMAIN)
+    cfg.CONF.set_override("apns_ios_app_enabled", True, group=mobile_push_opts.DOMAIN)
     cfg.CONF.set_override(
         "apns_notification_token", "synthetic-apns-iam", group=mobile_push_opts.DOMAIN
     )
@@ -388,13 +456,17 @@ def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, 
             "registration_token": "ab" * 32,
             "encryption": encryption,
         }
+        if change == "new_app":
+            registration["app_id"] = "com.exordos.workspace.desktop"
         registered = workspace_api.put(
             f"/v1/push_devices/{iphone}", user=peer, json=registration
         )
         assert registered.status_code == 201, registered.text
 
-        if change in ("refresh_before_send", "rotate_public_key"):
+        if change in ("refresh_before_send", "rotate_public_key", "switch_app"):
             prepare_deliveries()
+            if change == "switch_app":
+                registration["app_id"] = "com.exordos.workspace.desktop"
             if change == "rotate_public_key":
                 key = x25519.X25519PrivateKey.generate().public_key()
                 encryption["public_key"] = (
@@ -435,7 +507,7 @@ def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, 
             ].event_data.body
             for call in client.send_event.call_args_list
         }
-        if change == "rotate_public_key":
+        if change in ("rotate_public_key", "switch_app"):
             assert sent.keys() == {str(android)}
             client.get_apns_event.assert_not_called()
             assert db.execute(
@@ -446,8 +518,13 @@ def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, 
         assert sent.keys() == {str(android), str(iphone)}
         event = sent[str(iphone)]
         params = event["event_params"]
+        expected = (
+            "notification_apns_ios_topic_update"
+            if change == "new_app"
+            else push_notifications.APNS_TOPIC_UPDATE
+        )
         assert event["event_type"].endswith(
-            str(push_notifications.EVENT_TYPES[push_notifications.APNS_TOPIC_UPDATE])
+            str(push_notifications.EVENT_TYPES[expected])
         )
         assert params["apns_environment"] == "sandbox"
         assert params["priority"] == "high"
@@ -457,9 +534,10 @@ def test_apns_fanout_and_inactive_registration_feedback(api, workspace_api, db, 
         client.get_apns_event.assert_called_once_with(event["uuid"])
         assert db.execute(
             "SELECT count(*) FROM m_workspace_push_devices WHERE uuid=%s", (iphone,)
-        ).fetchone() == (int(change != "none"),)
+        ).fetchone() == (int(change not in ("none", "new_app")),)
     finally:
         cfg.CONF.clear_override("apns_enabled", group=mobile_push_opts.DOMAIN)
+        cfg.CONF.clear_override("apns_ios_app_enabled", group=mobile_push_opts.DOMAIN)
         cfg.CONF.clear_override(
             "apns_notification_token", group=mobile_push_opts.DOMAIN
         )

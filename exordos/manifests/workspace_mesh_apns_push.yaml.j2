@@ -44,6 +44,14 @@ resources:
       protocol:
         kind: notification_relay
         transport: apns
+    apns_relay_ios:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      name: workspace-apns-ios-relay
+      description: Forward Workspace APNs events to their delivery node
+      protocol:
+        kind: notification_relay
+        transport: apns_app
+        apns_app_id: com.exordos.workspace.desktop
 
   $exordos_notification.types.email.event_types:
     notification_apns_topic_update:
@@ -51,6 +59,12 @@ resources:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
       name: notification_apns_topic_update
       description: Encrypted Workspace topic snapshot for one iOS device
+      status: ACTIVE
+    notification_apns_ios_topic_update:
+      uuid: "30815c78-7ba0-58f2-9f2f-c93ab1090442"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      name: notification_apns_ios_topic_update
+      description: Encrypted Workspace topic snapshot for the separate iOS app
       status: ACTIVE
 
   $exordos_notification.types.email.templates:
@@ -64,12 +78,26 @@ resources:
       params: {}
       content:
         kind: apns
+    notification_apns_ios_topic_update:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      name: "Workspace Desktop iOS topic update"
+      status: ACTIVE
+      provider: $exordos_notification.types.email.providers.$apns_relay_ios:uuid
+      event_type: $exordos_notification.types.email.event_types.$notification_apns_ios_topic_update:uuid
+      is_default: true
+      params: {}
+      content:
+        kind: apns
 
   $core.iam.permissions:
     topic_update_create:
       name: exordos_notification.event_type_7e5ec373-6d60-5c40-a362-3f72ee88f905.create
+    ios_topic_update_create:
+      name: exordos_notification.event_type_30815c78-7ba0-58f2-9f2f-c93ab1090442.create
     topic_update_read:
       name: exordos_notification.event_type_7e5ec373-6d60-5c40-a362-3f72ee88f905.read
+    ios_topic_update_read:
+      name: exordos_notification.event_type_30815c78-7ba0-58f2-9f2f-c93ab1090442.read
 
   $core.iam.roles:
     push_sender:
@@ -84,6 +112,14 @@ resources:
     topic_update_read:
       role: $core.iam.roles.$push_sender:uuid
       permission: $core.iam.permissions.$topic_update_read:uuid
+      project_id: null
+    ios_topic_update_create:
+      role: $core.iam.roles.$push_sender:uuid
+      permission: $core.iam.permissions.$ios_topic_update_create:uuid
+      project_id: null
+    ios_topic_update_read:
+      role: $core.iam.roles.$push_sender:uuid
+      permission: $core.iam.permissions.$ios_topic_update_read:uuid
       project_id: null
     event_type_read:
       role: $core.iam.roles.$push_sender:uuid
@@ -155,6 +191,7 @@ resources:
         content: |
           [mobile_push]
           apns_enabled = true
+          apns_ios_app_enabled = true
 
     authentication:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
