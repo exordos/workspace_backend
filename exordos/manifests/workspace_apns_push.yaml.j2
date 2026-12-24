@@ -28,6 +28,14 @@ imports:
     element: "$workspace_apns_receiver"
     kind: resource
     link: "$core.iam.permissions.$topic_update_read"
+  ios_topic_update_create:
+    element: "$workspace_apns_receiver"
+    kind: resource
+    link: "$core.iam.permissions.$ios_topic_update_create"
+  ios_topic_update_read:
+    element: "$workspace_apns_receiver"
+    kind: resource
+    link: "$core.iam.permissions.$ios_topic_update_read"
   event_type_read:
     element: "$exordos_notification"
     kind: resource
@@ -55,6 +63,14 @@ resources:
     topic_update_read:
       role: $core.iam.roles.$push_sender:uuid
       permission: $workspace_apns_push.imports.$topic_update_read:uuid
+      project_id: null
+    ios_topic_update_create:
+      role: $core.iam.roles.$push_sender:uuid
+      permission: $workspace_apns_push.imports.$ios_topic_update_create:uuid
+      project_id: null
+    ios_topic_update_read:
+      role: $core.iam.roles.$push_sender:uuid
+      permission: $workspace_apns_push.imports.$ios_topic_update_read:uuid
       project_id: null
     event_type_read:
       role: $core.iam.roles.$push_sender:uuid
@@ -102,6 +118,7 @@ resources:
         content: |
           [mobile_push]
           apns_enabled = true
+          apns_ios_app_enabled = true
 
     authentication:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"

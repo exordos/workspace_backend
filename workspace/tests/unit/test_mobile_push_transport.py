@@ -239,13 +239,46 @@ def test_apns_companion_uses_a_separate_event_and_existing_sender(mode):
             "$exordos_notification.types.email.providers.$apns_relay:uuid"
         )
         assert "apns_credentials" not in delivery["$core.secret.secrets"]
+    ios_name = push_notifications.APNS_IOS_TOPIC_UPDATE
+    ios_id = str(push_notifications.EVENT_TYPES[ios_name])
+    assert (
+        delivery["$exordos_notification.types.email.event_types"][ios_name]["uuid"]
+        == ios_id
+    )
+    ios_template = delivery["$exordos_notification.types.email.templates"][ios_name]
+    assert ios_template["content"] == {"kind": "apns"}
+    assert (
+        ios_template["event_type"]
+        == f"$exordos_notification.types.email.event_types.${ios_name}:uuid"
+    )
+    assert ios_template["is_default"] is True
+    ios_provider = "apns_ios" if mode == "direct" else "apns_relay_ios"
+    assert (
+        ios_template["provider"]
+        == f"$exordos_notification.types.email.providers.${ios_provider}:uuid"
+    )
+    if mode == "direct":
+        assert providers["apns"]["protocol"]["topic"] == "com.exordos.workspace"
+        assert providers[ios_provider]["protocol"] == {
+            "kind": "apns",
+            "topic": "com.exordos.workspace.desktop",
+        }
+    else:
+        assert providers[ios_provider]["protocol"] == {
+            "kind": "notification_relay",
+            "transport": "apns_app",
+            "apns_app_id": "com.exordos.workspace.desktop",
+        }
     permissions = delivery["$core.iam.permissions"]
     assert {item["name"] for item in permissions.values()} == {
-        f"exordos_notification.event_type_{event_id}.{action}"
+        f"exordos_notification.event_type_{route}.{action}"
+        for route in (event_id, ios_id)
         for action in ("create", "read")
     }
     source = directory / f"{connector}.yaml.j2"
-    resources = yaml.safe_load(jinja2.Template(source.read_text()).render())["resources"]
+    resources = yaml.safe_load(jinja2.Template(source.read_text()).render())[
+        "resources"
+    ]
     assert (
         "apns_notification_token"
         in resources["$core.config.configs"]["authentication"]["body"]["content"]
@@ -258,6 +291,13 @@ def test_apns_companion_uses_a_separate_event_and_existing_sender(mode):
         in resources["$core.config.configs"]["enable_apns"]["body"]["content"]
     )
     assert "$core.em.services" not in resources
+    assert (
+        "apns_ios_app_enabled = true"
+        in resources["$core.config.configs"]["enable_apns"]["body"]["content"]
+    )
+    for action in ("create", "read"):
+        binding = resources["$core.iam.permissionbinding"][f"ios_topic_update_{action}"]
+        assert binding["permission"].endswith(f".$ios_topic_update_{action}:uuid")
 
 
 def test_sender_reads_managed_token_at_startup_and_redacts_it(

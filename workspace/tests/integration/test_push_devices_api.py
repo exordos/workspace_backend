@@ -51,6 +51,44 @@ def test_apns_registration(workspace_api, transport, platform, token, status):
         assert workspace_api.delete(f"{PUSH_DEVICES}{device}").status_code == 204
 
 
+def test_push_device_app_id_is_scoped_to_known_apns_apps(workspace_api, db):
+    device = sys_uuid.uuid4()
+    url = f"{PUSH_DEVICES}{device}"
+    payload = _payload(sys_uuid.uuid4(), _public_key(bytes(range(32))), "ab" * 32)
+    app_id = "com.exordos.workspace.desktop"
+    payload["app_id"] = app_id
+    assert workspace_api.put(url, json=payload).status_code == 400  # FCM
+    payload["transport"] = "apns_sandbox"
+    for unknown in (
+        "",
+        "com.other.app",
+        "com.exordos.workspace.ios.dev",
+        "com.exordos.workspace.ios",
+        "com.exordos.workspace.mobile",
+        "com.exordos.workspace-desktop",
+    ):
+        invalid = dict(payload, app_id=unknown)
+        assert workspace_api.put(url, json=invalid).status_code == 400
+    created = workspace_api.put(url, json=payload)
+    assert created.status_code == 201, created.text
+    assert created.json()["app_id"] == app_id
+    assert db.execute(
+        "SELECT app_id FROM m_workspace_push_devices WHERE uuid = %s", (device,)
+    ).fetchone() == (app_id,)
+    payload["app_id"] = "com.exordos.workspace"
+    explicit = workspace_api.put(url, json=payload)
+    assert explicit.status_code == 200
+    assert explicit.json()["app_id"] == "com.exordos.workspace"
+    payload.pop("app_id")
+    for body in (dict(payload, app_id=None), payload):
+        legacy = workspace_api.put(url, json=body)
+        assert legacy.status_code == 200
+        assert "app_id" not in legacy.json()
+    assert db.execute(
+        "SELECT app_id FROM m_workspace_push_devices WHERE uuid = %s", (device,)
+    ).fetchone() == (None,)
+
+
 def test_apns_registration_normalizes_public_key_padding(workspace_api, db):
     device = sys_uuid.uuid4()
     public_key = _public_key(b"\xfb\xff" + bytes(range(30)))

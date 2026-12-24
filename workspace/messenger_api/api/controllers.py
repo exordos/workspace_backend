@@ -434,10 +434,13 @@ class PushDeviceController(ra_controllers.BaseResourceController):
         }
 
     def _response(self, device: typing.Any) -> dict[str, typing.Any]:
-        return ra_packers.BaseResourcePacker(
+        response = ra_packers.BaseResourcePacker(
             PUSH_DEVICE_RESOURCE,
             self.request,
         ).pack_resource(device)
+        if device.app_id is None:
+            response.pop("app_id", None)
+        return response
 
     @oa_utils.extend_schema(
         summary="Register or rotate a push device",
@@ -477,6 +480,7 @@ class PushDeviceController(ra_controllers.BaseResourceController):
         device.update_dm(
             values={
                 "transport": candidate.transport,
+                "app_id": candidate.app_id,
                 "platform": candidate.platform,
                 "registration_token": candidate.registration_token,
                 "encryption": candidate.encryption,

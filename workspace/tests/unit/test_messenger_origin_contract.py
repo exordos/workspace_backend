@@ -308,6 +308,7 @@ def test_server_settings_origin_path_and_fields_are_preserved():
         "authentication_methods",
         "push_notifications_enabled",
         "apns_push_notifications_enabled",
+        "apns_app_ids",
         "organization_uuid",
         "email_auth_enabled",
         "require_email_format_usernames",
@@ -345,8 +346,20 @@ def test_apns_discovery_is_independent_of_firebase(monkeypatch):
     settings = middlewares.build_server_settings(request)
     assert settings["push_notifications_enabled"] is True
     assert settings["apns_push_notifications_enabled"] is False
+    assert settings["apns_app_ids"] == []
 
     monkeypatch.setattr(middlewares.mobile_push_opts, "apns_enabled", lambda: True)
+    assert middlewares.build_server_settings(request)["apns_app_ids"] == [
+        "com.exordos.workspace"
+    ]
+    middlewares.cfg.CONF.set_override("apns_ios_app_enabled", True, group="mobile_push")
+    try:
+        assert middlewares.build_server_settings(request)["apns_app_ids"] == [
+            "com.exordos.workspace",
+            "com.exordos.workspace.desktop",
+        ]
+    finally:
+        middlewares.cfg.CONF.clear_override("apns_ios_app_enabled", group="mobile_push")
     assert (
         middlewares.build_server_settings(request)["apns_push_notifications_enabled"]
         is True

@@ -29,6 +29,7 @@ from restalchemy.api import middlewares
 from workspace.common import mobile_push_opts
 from workspace.messenger_api import exceptions as messenger_exceptions
 from workspace.messenger_api.api import versions
+from workspace.messenger_api.dm import push_devices
 
 SERVER_SETTINGS_PATH = f"/{versions.API_VERSION_1_0}/messenger/server_settings"
 DATABASE_DEADLOCK_MAX_ATTEMPTS = 3
@@ -53,6 +54,11 @@ def _get_realm_url(req: typing.Any) -> str:
 
 def build_server_settings(req: typing.Any) -> dict[str, typing.Any]:
     realm_url = _get_realm_url(req)
+    apns_apps = []
+    if mobile_push_opts.apns_enabled():
+        apns_apps.append(push_devices.LEGACY_APNS_APP)
+        if cfg.CONF.mobile_push.apns_ios_app_enabled:
+            apns_apps.append(push_devices.IOS_APNS_APP)
     result = {
         "result": "success",
         "msg": "Welcome to Exordos Workspace",
@@ -71,7 +77,8 @@ def build_server_settings(req: typing.Any) -> dict[str, typing.Any]:
             "openid connect": False,
         },
         "push_notifications_enabled": mobile_push_opts.enabled(),
-        "apns_push_notifications_enabled": mobile_push_opts.apns_enabled(),
+        "apns_push_notifications_enabled": bool(apns_apps),
+        "apns_app_ids": apns_apps,
         "organization_uuid": cfg.CONF.mobile_push.organization_uuid,
         "email_auth_enabled": True,
         "require_email_format_usernames": True,

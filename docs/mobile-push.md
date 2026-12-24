@@ -1,6 +1,6 @@
 # Native encrypted Workspace push
 
-Workspace registers one FCM token and one HPKE public key per authenticated
+Workspace registers one FCM or APNs token and one HPKE public key per authenticated
 user, project and device through `PUT /api/workspace/v1/push_devices/{uuid}`.
 The private X25519 key never leaves the phone. Updating the same UUID rotates
 the token or key; deleting it unregisters the device.
@@ -13,7 +13,7 @@ Topic counter changes create a minimal `WorkspaceTopicSignal` in the same
 transaction as the ordinary projection. The independent
 `workspace-push-handler` waits until counters and the WebSocket publication
 agree, reads the current notification policy and first unread preview, and
-creates one encrypted SDK event per current Android device. No device lookup,
+creates one encrypted SDK event per eligible device. No device lookup,
 encryption or network request runs in the counter transaction.
 
 The handler reads the topic, membership, published counters and preview within
@@ -21,7 +21,7 @@ one PostgreSQL statement snapshot. Pending counter or publication work skips
 the preview lookup. The chosen message must still belong to that topic and be
 accessible to that user before its UUID or contents are sent.
 
-Each event contains one compact Android payload. The routing envelope and
+Each event contains one compact payload. The routing envelope and
 preview are bound with HPKE associated data and the preview is encrypted with
 `HPKE-v1-BASE-X25519-HKDF-SHA256-AES-256-GCM`. Muted topics are suppressed;
 mentions-only topics produce updates only for active unread changes. An
@@ -135,16 +135,57 @@ to the receiver's `notification_endpoint`, `iam_endpoint`, `event_type_uuid`,
 `project_uuid` and either an `access_token` or a `refresh_token` from the
 receiving Core. Use `tls_trust_pem` as for Firebase mesh when the receiver or
 its IAM uses a private or self-signed CA. This connection secret stays on the
-forwarding Notification node. The Apple credential stays on the receiving node. Both routes use the
-same app bundle ID and encrypted payload.
+forwarding Notification node. The Apple credential stays on the receiving node.
 
 The iOS app uses the same
 device registration endpoint and HPKE wire format. It registers platform
 `ios` with transport `apns_sandbox` for a development-signed app or
 `apns` for distribution. The token is the lowercase hexadecimal APNs
-address. Discovery uses `apns_push_notifications_enabled` from server settings.
-For APNs, the delivery snapshot includes the environment and registration
-timestamp, so a delayed invalidation cannot remove a fresh registration.
+address. The optional `app_id` selects the app independently of the environment.
+Use a distinct registration UUID for each app. PUT replaces the registration.
+The response echoes an explicit app ID and omits the field for legacy requests.
+Unknown IDs and an app ID on an FCM registration return HTTP 400.
+
+| PUT `app_id` | Notification event | APNs topic |
+| --- | --- | --- |
+| Omitted, null or `com.exordos.workspace` | `notification_apns_topic_update` | `com.exordos.workspace` |
+| `com.exordos.workspace.desktop` | `notification_apns_ios_topic_update` | `com.exordos.workspace.desktop` |
+
+The event type selects a fixed provider. The client cannot supply an arbitrary
+APNs topic. The sender checks the route, environment and current registration
+before delivery and checks the timestamp before applying inactive-token feedback.
+
+#### Enable the separate iOS app
+
+1. Apply migration 0335 and upgrade all Backend API, handler and sender workers.
+   Existing records keep their original route. Leave `[mobile_push]`
+   `apns_ios_app_enabled` at its default of false until both routes are ready.
+2. Update `workspace_apns_receiver`. Verify the Apple credential covers the new
+   topic in each required environment. The two providers share the receiver's
+   per-environment credentials. Grant create and read for both event types.
+3. For mesh, upgrade the forwarding Notification to support `apns_app`. Preserve
+   `event_type_uuid` for the original app. Add this field to the existing
+   `workspace-apns-mesh-upstream` object for the standard receiver manifest.
+
+   ```json
+   {
+     "apns_event_types": {
+       "com.exordos.workspace.desktop": "30815c78-7ba0-58f2-9f2f-c93ab1090442"
+     }
+   }
+   ```
+
+4. Update the selected APNs connector last. Both updated connectors set
+   `apns_enabled` and `apns_ios_app_enabled` to true. Check that
+   `messenger/server_settings` returns `apns_push_notifications_enabled: true`
+   and includes both IDs in `apns_app_ids`. New clients must check their own
+   ID before PUT. Verify Apple connectivity separately.
+
+To pause the new route, turn off `apns_ios_app_enabled`. This stops advertising
+the app and suppresses queued sends for it. Keep the updated sender while new
+registrations exist. Drain outstanding events and retire the new registrations
+before reverting the application or schema. The migration refuses to drop the
+column while any `com.exordos.workspace.desktop` registration remains.
 
 Verify a normal alert and an authenticated tap-through on the target iPhone.
 Test read-state updates while the app is active. iOS schedules those updates
@@ -159,6 +200,8 @@ counter snapshots, policy, retries, membership fencing and stale-token cleanup:
 ```bash
 WORKSPACE_TEST_DB_URL='<DEDICATED_TEST_POSTGRES_URL>' \
   .tox/develop/bin/python -m pytest \
+  workspace/tests/integration/test_apns_app_migration.py \
+  workspace/tests/integration/test_push_devices_api.py \
   workspace/tests/integration/test_mobile_push.py \
   workspace/tests/integration/test_topic_push.py
 ```

@@ -25,6 +25,11 @@ OPTS = [
         default=False,
         help="Enable native Workspace push to iOS devices",
     ),
+    cfg.BoolOpt(
+        "apns-ios-app-enabled",
+        default=False,
+        help="Advertise and use the additional com.exordos.workspace.desktop provider",
+    ),
     cfg.StrOpt(
         "apns-notification-token",
         default="",
