@@ -66,12 +66,13 @@ def test_first_unread_anchor_then_last_message_after_full_read(
     cfg.CONF.set_override("enabled", journal, group=mutation_journal_opts.DOMAIN)
     try:
         stream, user, _, first = prepared_message(api, workspace_api, db)
+        reply = f"[Alice](urn:quote:{first['uuid']})\n\nsecond private preview"
         second = api.post(
             "/v1/messenger/messages/",
             json={
                 "stream_uuid": stream["uuid"],
                 "topic_uuid": first["topic_uuid"],
-                "payload": {"kind": "markdown", "content": "second private preview"},
+                "payload": {"kind": "markdown", "content": reply},
             },
         )
         assert second.status_code == 201, second.text
@@ -97,6 +98,8 @@ def test_first_unread_anchor_then_last_message_after_full_read(
         (content,) = expand()
         assert content["unread_count"] == 1
         assert content["text"] == "second private preview"
+        stored = api.get(f"/v1/messenger/messages/{second.json()['uuid']}")
+        assert stored.json()["payload"]["content"] == reply
         assert (
             queued(db, user)[-1]["event_params"]["message_uuid"]
             == second.json()["uuid"]

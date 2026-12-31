@@ -21,6 +21,10 @@ one PostgreSQL statement snapshot. Pending counter or publication work skips
 the preview lookup. The chosen message must still belong to that topic and be
 accessible to that user before its UUID or contents are sent.
 
+For replies, the handler removes standalone Workspace quote headers before
+applying the preview byte limit. The notification shows the reply text or a
+generic quote label if there is no reply text. The stored message is unchanged.
+
 Each event contains one compact Android payload. The routing envelope and
 preview are bound with HPKE associated data and the preview is encrypted with
 `HPKE-v1-BASE-X25519-HKDF-SHA256-AES-256-GCM`. Muted topics are suppressed;

@@ -4,6 +4,7 @@
 
 import datetime
 import logging
+import re
 import time
 import typing
 import uuid as sys_uuid
@@ -13,12 +14,34 @@ from gcl_sdk.events.dm import models as event_models
 from oslo_config import cfg
 from restalchemy.common import contexts
 
+import workspace.messenger_api.dm.message_payloads as message_payloads
+import workspace.messenger_api.dm.push_events as event_payloads
+import workspace.messenger_api.dm.schema as schema
+import workspace.messenger_api.push_events as push_events
+import workspace.messenger_api.push_notifications as push_notifications
 from workspace.common import mobile_push_opts
-from workspace.messenger_api import push_events, push_notifications
-from workspace.messenger_api.dm import message_payloads, schema
-from workspace.messenger_api.dm import push_events as event_payloads
+
+
+def _preview_text(payload: dict[str, typing.Any] | None) -> str:
+    if not payload:
+        return ""
+    if payload["kind"] == "e2ee":
+        return "Зашифрованное сообщение"
+    text = str(message_payloads.markdown_content(payload) or "")
+    # Strip reply headers before a long selected quote can consume the byte budget.
+    if _QUOTE_HEADER.match(text):
+        text = _QUOTE_HEADER.sub("", text).strip() or "Цитата"
+    return text.encode()[:768].decode(errors="ignore")
+
 
 LOG = logging.getLogger(__name__)
+
+_QUOTE_HEADER = re.compile(
+    r"^\[(?:\\.|[^\]\\\r\n])+\]\(urn:quote:"
+    r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    r"(?:\?text=[^\s)&#]*)?\)[ \t]*(?:\r?\n\s*|\Z)",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 # One snapshot for access, the published counters and the preview. The unread
 # facts already reference the user's message binding (messenger_unread_access_fk).
@@ -196,13 +219,6 @@ class TopicPushHandler(basic.BasicService):
             )
         # No counter transaction, schema/device lock or database connection is
         # held while preparing/encrypting previews or talking to Notification.
-        text = (
-            message_payloads.markdown_content(route["payload"])
-            if route["payload"]
-            else ""
-        )
-        if route["payload"] and route["payload"]["kind"] == "e2ee":
-            text = "Зашифрованное сообщение"
         content = {
             "kind": "topic",
             "stream_name": route["stream_name"].encode()[:256].decode(errors="ignore"),
@@ -216,7 +232,7 @@ class TopicPushHandler(basic.BasicService):
             )
             .encode()[:128]
             .decode(errors="ignore"),
-            "text": str(text or "").encode()[:768].decode(errors="ignore"),
+            "text": _preview_text(route["payload"]),
             "created_at": route["created_at"].isoformat()
             if route["created_at"]
             else None,
